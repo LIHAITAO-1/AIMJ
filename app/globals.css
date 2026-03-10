@@ -1,0 +1,51 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --stage-bg: #0d0d12;
+  --stage-panel: #16161d;
+  --stage-border: #2a2a35;
+  --stage-accent: #c9a227;
+  --stage-muted: #6b6b7a;
+}
+
+body {
+  background: var(--stage-bg);
+  color: #e8e8ed;
+}
+
+@layer base {
+  button {
+    @apply transition duration-150;
+  }
+  button:not(:disabled):hover {
+    filter: brightness(1.16) saturate(1.1);
+    box-shadow: 0 0 0 1px rgba(143, 212, 255, 0.35), 0 6px 16px rgba(44, 108, 255, 0.22);
+  }
+  button:not(:disabled):active {
+    transform: translateY(1px) scale(0.96);
+  }
+  button[aria-pressed="true"],
+  button[data-selected="true"] {
+    box-shadow: 0 0 0 2px rgba(143, 212, 255, 0.55) inset, 0 0 0 1px rgba(143, 212, 255, 0.4);
+  }
+  button:focus-visible {
+    @apply outline-none ring-2 ring-[#66a3ff] ring-offset-2 ring-offset-[#070f24];
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply px-4 py-2 rounded-lg bg-stage-accent text-stage-bg font-medium hover:opacity-90 transition;
+  }
+  .btn-secondary {
+    @apply px-4 py-2 rounded-lg border border-stage-border text-stage-muted hover:border-stage-accent hover:text-stage-accent transition;
+  }
+  .card {
+    @apply rounded-xl border border-stage-border bg-stage-panel p-4;
+  }
+  .input {
+    @apply w-full rounded-lg border border-stage-border bg-stage-bg px-3 py-2 text-white placeholder-stage-muted focus:border-stage-accent focus:outline-none;
+  }
+}
