@@ -12,6 +12,17 @@ export interface JimengVideoRequest {
   duration?: number;
 }
 
+export interface JimengVideoSubmitResult {
+  raw: unknown;
+  videoUrl: string | null;
+  taskId: string | null;
+}
+
+export interface JimengVideoResultPoll {
+  raw: unknown;
+  videoUrl: string | null;
+}
+
 interface OpenApiConfig {
   host: string;
   region: string;
@@ -130,6 +141,18 @@ async function signedInvoke(params: {
   return json;
 }
 
+function pickFirstMp4(raw: unknown): string | null {
+  const text = JSON.stringify(raw || {});
+  const match = text.match(/https?:\/\/[^\s"']+\.mp4/);
+  return match?.[0] || null;
+}
+
+function pickTaskId(raw: unknown): string | null {
+  const text = JSON.stringify(raw || {});
+  const match = text.match(/"task_id"\s*:\s*"([^"]+)"/i) || text.match(/"id"\s*:\s*"([^"]+)"/i);
+  return match?.[1] || null;
+}
+
 export async function callJimengVideoApi(input: JimengVideoRequest) {
   const av = getSubmitActionVersion();
   const reqKey = getReqKeyByMode(input.mode);
@@ -139,6 +162,32 @@ export async function callJimengVideoApi(input: JimengVideoRequest) {
     version: av.version,
     body,
   });
+}
+
+export async function submitJimengVideo(input: JimengVideoRequest): Promise<JimengVideoSubmitResult> {
+  const raw = await callJimengVideoApi(input);
+  return {
+    raw,
+    videoUrl: pickFirstMp4(raw),
+    taskId: pickTaskId(raw),
+  };
+}
+
+export async function getJimengVideoResult(taskId: string, mode?: JimengVideoMode): Promise<JimengVideoResultPoll> {
+  const av = getGetResultActionVersion();
+  const body: Record<string, unknown> = { task_id: taskId };
+  if (mode) {
+    body.req_key = getReqKeyByMode(mode);
+  }
+  const raw = await signedInvoke({
+    action: av.action,
+    version: av.version,
+    body,
+  });
+  return {
+    raw,
+    videoUrl: pickFirstMp4(raw),
+  };
 }
 
 function containsInvalidActionOrVersion(text: string): boolean {

@@ -11,7 +11,6 @@ const STEPS = ["剧本", "角色", "场景", "分镜", "制作", "作品"] as co
 const STEP_KEYS = ["script", "characters", "scenes", "storyboard", "production", "works"] as const;
 type StepKey = (typeof STEP_KEYS)[number];
 
-const SAMPLE_VIDEO = "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4";
 const AGE_OPTIONS = ["婴儿", "幼儿", "儿童", "青少年", "青年", "成年", "中年", "年长者", "老年"];
 const GENDER_OPTIONS = ["男", "女", "其他"];
 const LENS_OPTIONS = ["特写", "中景", "远景", "超远景", "主观视角", "过肩"];
@@ -39,6 +38,7 @@ type FrameType = "keyframe" | "startFrame" | "endFrame";
 type RefMode = "single" | "first-last";
 type Resolution = "480p" | "720p" | "1080p";
 type VideoAspectRatio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
+type JimengMode = "text2video" | "image2video-first" | "image2video-first-last" | "image2video-camera";
 
 type ShotAssetState = {
   keyframeUrl?: string;
@@ -138,15 +138,28 @@ export default function EpisodePage() {
   const [generatingSceneIds, setGeneratingSceneIds] = useState<string[]>([]);
   const [draftCharacterGenerating, setDraftCharacterGenerating] = useState(false);
   const [draftSceneGenerating, setDraftSceneGenerating] = useState(false);
+  const [videoGeneratingShotIds, setVideoGeneratingShotIds] = useState<string[]>([]);
+  const [pendingVideoTasks, setPendingVideoTasks] = useState<Record<string, { taskId: string; mode: JimengMode }>>({});
+  const [videoGeneratingStartedAt, setVideoGeneratingStartedAt] = useState<Record<string, number>>({});
+  const [videoGeneratingNow, setVideoGeneratingNow] = useState<number>(Date.now());
+  const [characterLibrary, setCharacterLibrary] = useState<Character[]>([]);
+  const [sceneLibrary, setSceneLibrary] = useState<Scene[]>([]);
+  const [characterLibraryOpen, setCharacterLibraryOpen] = useState(false);
+  const [sceneLibraryOpen, setSceneLibraryOpen] = useState(false);
+  const [characterLibraryMode, setCharacterLibraryMode] = useState<"add" | "draft">("add");
+  const [sceneLibraryMode, setSceneLibraryMode] = useState<"add" | "draft">("add");
+  const [materialPreview, setMaterialPreview] = useState<{ url: string; label: string } | null>(null);
 
   async function refreshAll() {
-    const [p, ep, chars, scs, sts, wks] = await Promise.all([
+    const [p, ep, chars, scs, sts, wks, allChars, allScenes] = await Promise.all([
       db.dramas.get(projectId),
       db.chapters.get(episodeId),
       db.characters.where("dramaId").equals(projectId).toArray(),
       db.scenes.where("chapterId").equals(episodeId).toArray(),
       db.shots.where("chapterId").equals(episodeId).sortBy("order"),
       db.works.where("chapterId").equals(episodeId).reverse().sortBy("createdAt"),
+      db.characters.toArray(),
+      db.scenes.toArray(),
     ]);
     setProject(p ?? null);
     setEpisode(ep ?? null);
@@ -154,6 +167,8 @@ export default function EpisodePage() {
     setScenes(scs);
     setShots(sts);
     setWorks(wks);
+    setCharacterLibrary(allChars);
+    setSceneLibrary(allScenes);
     if (ep) setScriptText(ep.script || "");
     if (sts.length && !selectedShotId) setSelectedShotId(sts[0].id);
   }
@@ -220,6 +235,51 @@ export default function EpisodePage() {
     if (Object.keys(patch).length) updateShotAsset(selectedShot.id, patch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedShot?.id, shotAssets]);
+
+  useEffect(() => {
+    const entries = Object.entries(pendingVideoTasks);
+    if (!entries.length) return;
+    const timer = setInterval(async () => {
+      for (const [shotId, task] of entries) {
+        try {
+          const res = await fetch("/api/jimeng/video/result", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ taskId: task.taskId, mode: task.mode }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) continue;
+          if (data.status === "ready" && data.videoUrl) {
+            const now = new Date().toISOString();
+            await db.shots.update(shotId, { videoFragmentUrl: data.videoUrl, updatedAt: now });
+            setShots((prev) => prev.map((s) => (s.id === shotId ? { ...s, videoFragmentUrl: data.videoUrl, updatedAt: now } : s)));
+            setPendingVideoTasks((prev) => {
+              const next = { ...prev };
+              delete next[shotId];
+              return next;
+            });
+            setVideoGeneratingShotIds((prev) => prev.filter((id) => id !== shotId));
+            setVideoGeneratingStartedAt((prev) => {
+              const next = { ...prev };
+              delete next[shotId];
+              return next;
+            });
+          }
+        } catch {
+          // ignore polling errors and retry next tick
+        }
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [pendingVideoTasks]);
+
+  useEffect(() => {
+    if (!videoGeneratingShotIds.length) return;
+    const timer = setInterval(() => {
+      setVideoGeneratingNow(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [videoGeneratingShotIds.length]);
 
   function buildShotImagePrompt(shot: Shot, frameKind: "关键帧" | "首帧" | "尾帧") {
     const scene = scenes.find((x) => x.id === shot.sceneId);
@@ -475,6 +535,52 @@ export default function EpisodePage() {
     await refreshAll();
   }
 
+  async function addCharacterFromLibrary(source: Character) {
+    const exists = characters.some((x) => x.name.trim() === source.name.trim());
+    if (exists) {
+      alert(`角色「${source.name}」已存在于当前项目`);
+      return;
+    }
+    const now = new Date().toISOString();
+    await db.characters.add({
+      id: crypto.randomUUID(),
+      dramaId: projectId,
+      name: source.name,
+      styleId: source.styleId || project?.artStylePresetId || "",
+      images: source.images.map((img) => ({ ...img, id: crypto.randomUUID(), createdAt: now })),
+      ageGroup: source.ageGroup,
+      gender: source.gender,
+      description: source.description || "",
+      backstory: source.backstory || "",
+      personaSummary: source.personaSummary || "",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await refreshAll();
+  }
+
+  async function addSceneFromLibrary(source: Scene) {
+    const exists = scenes.some((x) => x.name.trim() === source.name.trim());
+    if (exists) {
+      alert(`场景「${source.name}」已存在于当前分集`);
+      return;
+    }
+    const now = new Date().toISOString();
+    await db.scenes.add({
+      id: crypto.randomUUID(),
+      dramaId: projectId,
+      chapterId: episodeId,
+      name: source.name,
+      description: source.description || "",
+      imageUrl: source.imageUrl,
+      prompt: source.prompt,
+      tags: source.tags,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await refreshAll();
+  }
+
   async function generateAllCharacterImages() {
     if (!characters.length) return;
     setBatchGeneratingCharacters(true);
@@ -675,7 +781,7 @@ export default function EpisodePage() {
   async function generateShotVideo(shot: Shot) {
     const asset = getShotAsset(shot);
     if (!asset) return;
-    const mode =
+    const mode: JimengMode =
       asset.refMode === "first-last" && asset.startRefUrl && asset.endRefUrl
         ? "image2video-first-last"
         : asset.singleRefUrl
@@ -708,6 +814,9 @@ export default function EpisodePage() {
       reqBody.endImageUrl = asset.endRefUrl;
     }
     setGeneratingVideo(true);
+    setVideoGeneratingShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
+    setVideoGeneratingStartedAt((prev) => (prev[shot.id] ? prev : { ...prev, [shot.id]: Date.now() }));
+    let keepGenerating = false;
     try {
       const res = await fetch("/api/jimeng/video", {
         method: "POST",
@@ -716,21 +825,30 @@ export default function EpisodePage() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "视频生成失败");
-      const resultText = JSON.stringify(data.result || {});
-      const match = resultText.match(/https?:\/\/[^\s"']+\.mp4/);
-      const videoUrl = match?.[0] || SAMPLE_VIDEO;
-      await db.shots.update(shot.id, {
-        videoFragmentUrl: videoUrl,
-        updatedAt: new Date().toISOString(),
-      });
-      await refreshAll();
-      if (!match) {
-        alert("已提交即梦任务，当前先使用示例视频占位。你可以稍后替换为回调结果。");
+      if (data.status === "ready" && data.videoUrl) {
+        await db.shots.update(shot.id, {
+          videoFragmentUrl: data.videoUrl,
+          updatedAt: new Date().toISOString(),
+        });
+        await refreshAll();
+      } else if (data.status === "processing" && data.taskId) {
+        keepGenerating = true;
+        setPendingVideoTasks((prev) => ({ ...prev, [shot.id]: { taskId: data.taskId, mode } }));
+      } else {
+        throw new Error("已提交任务，但未返回可用 taskId");
       }
     } catch (e) {
       alert(`视频生成失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setGeneratingVideo(false);
+      if (!keepGenerating) {
+        setVideoGeneratingShotIds((prev) => prev.filter((id) => id !== shot.id));
+        setVideoGeneratingStartedAt((prev) => {
+          const next = { ...prev };
+          delete next[shot.id];
+          return next;
+        });
+      }
     }
   }
 
@@ -748,7 +866,7 @@ export default function EpisodePage() {
         dramaId: projectId,
         chapterId: episodeId,
         title: episode?.title || "新作品",
-        videoUrl: clips[0].videoFragmentUrl || SAMPLE_VIDEO,
+        videoUrl: clips[0].videoFragmentUrl || "",
         durationSec: Math.round(clips.reduce((s, c) => s + c.durationMs, 0) / 1000),
         clipCount: clips.length,
         status: "done",
@@ -769,13 +887,12 @@ export default function EpisodePage() {
   return (
     <div className="min-h-screen bg-[#020917] text-white">
       <header className="sticky top-0 z-20 border-b border-[#1a2744] bg-[#070f24]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1500px] items-center justify-between px-4 py-3">
+        <div className="mx-auto flex max-w-[1500px] items-center px-4 py-3">
           <div className="flex items-center gap-3">
             <button type="button" className="text-sm text-[#93a6cc] hover:text-white" onClick={() => router.push(`/project/${projectId}`)}>←</button>
             <div className="text-sm font-medium">{project.title}</div>
             <div className="text-xs text-[#6f86b6]">{episode.title}</div>
           </div>
-          <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={goNext}>下一步</button>
         </div>
         <div className="mx-auto flex max-w-[1500px] items-center gap-6 px-4 pb-3 text-sm">
           {STEPS.map((s, i) => (
@@ -823,9 +940,19 @@ export default function EpisodePage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <button type="button" className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left" onClick={() => setCharacterDraft({ name: "", ageGroup: "青年", gender: "其他", description: "", backstory: "" })}>＋ 设置角色</button>
+              <button
+                type="button"
+                className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left"
+                onClick={() => {
+                  setCharacterLibraryMode("add");
+                  setCharacterLibraryOpen(true);
+                }}
+              >
+                ＋ 从角色库添加
+              </button>
               {characters.map((c) => (
                 <div key={c.id} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}</div>
+                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}</div>
                   <div className="mt-2 text-sm font-semibold">{c.name}</div>
                   <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{c.description || c.backstory || "暂无描述"}</div>
                   <div className="mt-2 flex gap-1">
@@ -852,9 +979,19 @@ export default function EpisodePage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <button type="button" className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left" onClick={() => setSceneDraft({ name: "", description: "" })}>＋ 设置场景</button>
+              <button
+                type="button"
+                className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left"
+                onClick={() => {
+                  setSceneLibraryMode("add");
+                  setSceneLibraryOpen(true);
+                }}
+              >
+                ＋ 从场景库添加
+              </button>
               {scenes.map((s) => (
                 <div key={s.id} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(s.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无场景图</div>}</div>
+                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(s.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无场景图</div>}</div>
                   <div className="mt-2 text-sm font-semibold">{s.name}</div>
                   <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{s.description || "暂无描述"}</div>
                   <div className="mt-2 flex gap-1">
@@ -922,7 +1059,27 @@ export default function EpisodePage() {
               {productionTab === "media" && (
                 <div className="space-y-3">
                   <div className="aspect-video overflow-hidden rounded-xl border border-[#1a2744] bg-black">
-                    {selectedShot?.videoFragmentUrl ? <video src={selectedShot.videoFragmentUrl} controls className="h-full w-full" /> : <div className="flex h-full items-center justify-center text-sm text-[#93a6cc]">当前镜头暂无视频</div>}
+                    {selectedShot?.videoFragmentUrl ? (
+                      <video src={selectedShot.videoFragmentUrl} controls className="h-full w-full" />
+                    ) : videoGeneratingShotIds.includes(selectedShotId) ? (
+                      <div className="flex h-full items-center justify-center p-3">
+                        <div className="flex items-center gap-3 rounded-lg border border-[#2b416e] bg-[#0a1228]/90 px-4 py-3 text-sm text-[#c7d8fb]">
+                          <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#7db4ff] border-t-transparent" />
+                          <span>
+                            视频生成中... 已耗时{" "}
+                            {Math.max(
+                              0,
+                              Math.floor(
+                                (videoGeneratingNow - (videoGeneratingStartedAt[selectedShotId] || videoGeneratingNow)) / 1000
+                              )
+                            )}
+                            s
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-sm text-[#93a6cc]">当前镜头暂无视频</div>
+                    )}
                   </div>
                   <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-2 text-xs text-[#9fb4df]">
                     <div className="mb-2 font-medium text-white">分镜素材</div>
@@ -939,13 +1096,11 @@ export default function EpisodePage() {
                             type="button"
                             className="overflow-hidden rounded border border-[#1a2744] bg-[#0a1228] text-left"
                             onClick={() => {
-                              if (!selectedShot || !url) return;
-                              if (item.key === "keyframeUrl") updateShotAsset(selectedShot.id, { singleRefUrl: url });
-                              if (item.key === "startFrameUrl") updateShotAsset(selectedShot.id, { startRefUrl: url });
-                              if (item.key === "endFrameUrl") updateShotAsset(selectedShot.id, { endRefUrl: url });
+                              if (!url) return;
+                              setMaterialPreview({ url, label: item.label });
                             }}
                           >
-                            <div className="h-16">{url ? <img src={url} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(item.label, 180, 100); }} /> : <div className="flex h-full items-center justify-center text-[10px] text-[#6f86b6]">未生成</div>}</div>
+                            <div className="aspect-video bg-[#070f24]">{url ? <img src={url} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(item.label, 180, 100); }} /> : <div className="flex h-full items-center justify-center text-[10px] text-[#6f86b6]">未生成</div>}</div>
                             <div className="px-1 py-1 text-[10px]">{item.label}</div>
                           </button>
                         );
@@ -1179,10 +1334,20 @@ export default function EpisodePage() {
             <div className="mb-3 flex items-center justify-between"><div className="text-lg font-semibold">角色设计</div><button type="button" className="text-[#93a6cc]" onClick={() => setCharacterDraft(null)}>✕</button></div>
             <div className="grid gap-4 md:grid-cols-[1fr_320px]">
               <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-4">
-                <div className="relative mb-2 h-64 overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{characterDraft.imageUrl ? <img src={characterDraft.imageUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(characterDraft.name || "角色", 768, 1024); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置头像</div>}{draftCharacterGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
+                <div className="relative mb-2 aspect-square overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{characterDraft.imageUrl ? <img src={characterDraft.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(characterDraft.name || "角色", 768, 1024); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置头像</div>}{draftCharacterGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
                 <div className="flex gap-2">
                   <label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setCharacterDraft({ ...characterDraft, imageUrl: await readFileAsDataURL(f) }); input.value = ""; }} /></label>
                   <button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftCharacterGenerating} onClick={async () => { setDraftCharacterGenerating(true); const aiUrl = await generateAIImage("character", { name: characterDraft.name, description: characterDraft.description, ageGroup: characterDraft.ageGroup, gender: characterDraft.gender, backstory: characterDraft.backstory }); if (aiUrl) setCharacterDraft({ ...characterDraft, imageUrl: aiUrl }); setDraftCharacterGenerating(false); }}>✦ {draftCharacterGenerating ? "生成中..." : "智能生成 40"}</button>
+                  <button
+                    type="button"
+                    className="rounded-lg bg-[#12264f] px-3 py-2 text-sm font-medium"
+                    onClick={() => {
+                      setCharacterLibraryMode("draft");
+                      setCharacterLibraryOpen(true);
+                    }}
+                  >
+                    从角色库添加
+                  </button>
                 </div>
               </div>
               <div className="space-y-2">
@@ -1320,7 +1485,7 @@ export default function EpisodePage() {
                 return (
                   <div key={item.key} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-2">
                     <div className="h-28 overflow-hidden rounded-lg border border-[#1a2744]">
-                      {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-xs text-[#6f86b6]">未生成</div>}
+                      {url ? <img src={url} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-xs text-[#6f86b6]">未生成</div>}
                     </div>
                     <div className="mt-2 text-xs text-[#c7d8fb]">{item.label}</div>
                     <div className="mt-2 flex gap-1 text-[11px]">
@@ -1362,14 +1527,111 @@ export default function EpisodePage() {
         </div>
       )}
 
+      {characterLibraryOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-6xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-lg font-semibold">从角色库添加</div>
+              <button type="button" className="text-[#93a6cc]" onClick={() => setCharacterLibraryOpen(false)}>✕</button>
+            </div>
+            <div className="grid max-h-[65vh] gap-3 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
+              {characterLibrary.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3 text-left hover:border-[#3f66b5]"
+                  onClick={async () => {
+                    if (characterLibraryMode === "add") {
+                      await addCharacterFromLibrary(c);
+                    } else {
+                      setCharacterDraft({
+                        id: characterDraft?.id,
+                        name: c.name,
+                        ageGroup: c.ageGroup || "青年",
+                        gender: c.gender || "其他",
+                        description: c.description || "",
+                        backstory: c.backstory || "",
+                        imageUrl: c.images[0]?.url,
+                      });
+                    }
+                    setCharacterLibraryOpen(false);
+                  }}
+                >
+                  <div className="aspect-square overflow-hidden rounded-lg bg-[#111a2e]">
+                    {c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}
+                  </div>
+                  <div className="mt-2 text-sm font-semibold">{c.name}</div>
+                  <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{c.description || c.backstory || "暂无描述"}</div>
+                </button>
+              ))}
+              {!characterLibrary.length && <div className="text-sm text-[#93a6cc]">角色库为空</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sceneLibraryOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-6xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-lg font-semibold">从场景库添加</div>
+              <button type="button" className="text-[#93a6cc]" onClick={() => setSceneLibraryOpen(false)}>✕</button>
+            </div>
+            <div className="grid max-h-[65vh] gap-3 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
+              {sceneLibrary.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3 text-left hover:border-[#3f66b5]"
+                  onClick={async () => {
+                    if (sceneLibraryMode === "add") {
+                      await addSceneFromLibrary(s);
+                    } else {
+                      setSceneDraft({
+                        id: sceneDraft?.id,
+                        name: s.name,
+                        description: s.description || "",
+                        imageUrl: s.imageUrl,
+                      });
+                    }
+                    setSceneLibraryOpen(false);
+                  }}
+                >
+                  <div className="aspect-square overflow-hidden rounded-lg bg-[#111a2e]">
+                    {s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无场景图</div>}
+                  </div>
+                  <div className="mt-2 text-sm font-semibold">{s.name}</div>
+                  <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{s.description || "暂无描述"}</div>
+                </button>
+              ))}
+              {!sceneLibrary.length && <div className="text-sm text-[#93a6cc]">场景库为空</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {materialPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={() => setMaterialPreview(null)}>
+          <div className="w-full max-w-5xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-2 flex items-center justify-between">
+              <div className="text-sm font-medium text-[#d7e5ff]">分镜素材预览：{materialPreview.label}</div>
+              <button type="button" className="text-[#93a6cc]" onClick={() => setMaterialPreview(null)}>✕</button>
+            </div>
+            <div className="overflow-hidden rounded-xl border border-[#1a2744] bg-[#070f24]">
+              <img src={materialPreview.url} alt={materialPreview.label} className="max-h-[75vh] w-full object-contain" />
+            </div>
+          </div>
+        </div>
+      )}
+
       {sceneDraft && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-4xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
             <div className="mb-3 flex items-center justify-between"><div className="text-lg font-semibold">场景设计</div><button type="button" className="text-[#93a6cc]" onClick={() => setSceneDraft(null)}>✕</button></div>
             <div className="grid gap-4 md:grid-cols-[1fr_320px]">
               <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-4">
-                <div className="relative h-72 overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{sceneDraft.imageUrl ? <img src={sceneDraft.imageUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(sceneDraft.name || "场景", 1280, 720); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置场景图</div>}{draftSceneGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
-                <div className="mt-2 flex gap-2"><label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setSceneDraft({ ...sceneDraft, imageUrl: await readFileAsDataURL(f) }); input.value = ""; }} /></label><button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftSceneGenerating} onClick={async () => { setDraftSceneGenerating(true); const aiUrl = await generateAIImage("scene", { name: sceneDraft.name, description: sceneDraft.description }); if (aiUrl) setSceneDraft({ ...sceneDraft, imageUrl: aiUrl }); setDraftSceneGenerating(false); }}>✦ {draftSceneGenerating ? "生成中..." : "智能生成 40"}</button></div>
+                <div className="relative aspect-square overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{sceneDraft.imageUrl ? <img src={sceneDraft.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(sceneDraft.name || "场景", 1280, 720); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置场景图</div>}{draftSceneGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
+                <div className="mt-2 flex gap-2"><label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setSceneDraft({ ...sceneDraft, imageUrl: await readFileAsDataURL(f) }); input.value = ""; }} /></label><button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftSceneGenerating} onClick={async () => { setDraftSceneGenerating(true); const aiUrl = await generateAIImage("scene", { name: sceneDraft.name, description: sceneDraft.description }); if (aiUrl) setSceneDraft({ ...sceneDraft, imageUrl: aiUrl }); setDraftSceneGenerating(false); }}>✦ {draftSceneGenerating ? "生成中..." : "智能生成 40"}</button><button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm font-medium" onClick={() => { setSceneLibraryMode("draft"); setSceneLibraryOpen(true); }}>从场景库添加</button></div>
               </div>
               <div className="space-y-2">
                 <input className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="场景名称" value={sceneDraft.name} onChange={(e) => setSceneDraft({ ...sceneDraft, name: e.target.value })} />

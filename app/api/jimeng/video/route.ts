@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { callJimengVideoApi, JimengVideoMode } from "@/lib/jimeng";
+import { JimengVideoMode, submitJimengVideo } from "@/lib/jimeng";
 
 interface ReqBody {
   mode: JimengVideoMode;
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "缺少 prompt 参数" }, { status: 400 });
     }
 
-    const result = await callJimengVideoApi({
+    const result = await submitJimengVideo({
       mode: body.mode,
       prompt: body.prompt.trim(),
       imageUrl: body.imageUrl?.trim(),
@@ -31,7 +31,16 @@ export async function POST(req: NextRequest) {
       duration: body.duration,
     });
 
-    return NextResponse.json({ ok: true, result });
+    if (result.videoUrl) {
+      return NextResponse.json({ ok: true, status: "ready", videoUrl: result.videoUrl, result: result.raw });
+    }
+    return NextResponse.json({
+      ok: true,
+      status: "processing",
+      taskId: result.taskId,
+      mode: body.mode,
+      result: result.raw,
+    });
   } catch (error) {
     const msg = error instanceof Error ? error.message : "调用即梦视频接口失败";
     return NextResponse.json({ ok: false, error: msg }, { status: 500 });
