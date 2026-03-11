@@ -7,6 +7,7 @@ type Req = {
   kind: "character" | "scene" | "shot";
   name: string;
   description: string;
+  stylePrompt?: string;
   ageGroup?: string;
   gender?: string;
   backstory?: string;
@@ -28,14 +29,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "缺少描述信息" }, { status: 400 });
     }
 
+    const stylePrefix = body.stylePrompt?.trim() ? `style constraint: ${body.stylePrompt?.trim()}; ` : "";
     const basePrompt =
       kind === "character"
-        ? `${CHARACTER_FULL_BODY_PROMPT}. character name: ${name}; age: ${body.ageGroup || "未知"}; gender: ${
+        ? `${stylePrefix}${CHARACTER_FULL_BODY_PROMPT}. character name: ${name}; age: ${body.ageGroup || "未知"}; gender: ${
             body.gender || "未知"
           }; appearance: ${description}; backstory: ${body.backstory || ""}`
         : kind === "scene"
-          ? `${SCENE_IMAGE_PROMPT}. scene name: ${name}; scene description: ${description}`
-          : `${SCENE_IMAGE_PROMPT}. shot type: ${body.shotType || "关键帧"}; scene name: ${
+          ? `${stylePrefix}${SCENE_IMAGE_PROMPT}. scene name: ${name}; scene description: ${description}`
+          : `${stylePrefix}${SCENE_IMAGE_PROMPT}. shot type: ${body.shotType || "关键帧"}; scene name: ${
               body.sceneName || name
             }; related characters: ${(body.characterNames || []).join(", ")}; camera: ${
               body.cameraNote || "cinematic fixed shot"

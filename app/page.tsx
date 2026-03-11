@@ -37,7 +37,12 @@ export default function HomePage() {
         <h1 className="text-3xl font-bold text-stage-accent">叮叮短剧</h1>
         <p className="text-stage-muted">快速制作漫剧：剧本 · 人物 · 场景 · 音色 · 视频</p>
         {showRegister ? (
-          <RegisterForm onSuccess={refresh} />
+          <RegisterForm
+            onSuccess={() => {
+              setShowRegister(false);
+              refresh();
+            }}
+          />
         ) : (
           <LoginForm onSuccess={refresh} />
         )}

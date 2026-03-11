@@ -10,10 +10,11 @@ export interface Drama {
   currentChapterId?: string;
 
   // 短剧项目元信息（用于项目创建弹窗）
-  aspectRatio?: "16:9" | "9:16";
+  aspectRatio?: "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
   genre?: string; // 如：通用/言情/悬疑...
   artStyleCategory?: string; // 3D动画/动漫风格/可爱Q版/插画艺术/都市言情/写实风格
   artStylePresetId?: string; // 具体预设
+  artStylePrompt?: string; // 该项目统一风格提示词
 }
 
 // 章节（对应小说一章 → 一个漫剧剧本）

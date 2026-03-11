@@ -6,6 +6,7 @@ type Req = {
   script: string;
   sceneNames: string[];
   characterNames: string[];
+  stylePrompt?: string;
 };
 
 type ShotOut = {
@@ -29,7 +30,7 @@ type ShotOut = {
 
 type Resp = { shots: ShotOut[] };
 
-function fallbackShots(script: string, sceneNames: string[], characterNames: string[]): ShotOut[] {
+function fallbackShots(script: string, sceneNames: string[], characterNames: string[], stylePrompt?: string): ShotOut[] {
   const lines = script
     .split(/\n+/)
     .map((x) => x.trim())
@@ -51,8 +52,8 @@ function fallbackShots(script: string, sceneNames: string[], characterNames: str
     sfx: "环境氛围音",
     bgm: "低强度情绪音乐",
     dialogue: "",
-    imagePrompt: `cinematic frame, detailed environment, ${line.slice(0, 50)}`,
-    videoPrompt: `cinematic video shot, smooth camera movement, ${line.slice(0, 50)}`,
+    imagePrompt: `${stylePrompt ? `${stylePrompt}, ` : ""}cinematic frame, detailed environment, ${line.slice(0, 50)}`,
+    videoPrompt: `${stylePrompt ? `${stylePrompt}, ` : ""}cinematic video shot, smooth camera movement, ${line.slice(0, 50)}`,
   }));
 }
 
@@ -64,22 +65,23 @@ export async function POST(req: NextRequest) {
 
     const sceneNames = Array.isArray(body.sceneNames) ? body.sceneNames : [];
     const characterNames = Array.isArray(body.characterNames) ? body.characterNames : [];
+    const stylePrompt = (body.stylePrompt || "").trim();
 
     const fallback: Resp = {
-      shots: fallbackShots(script, sceneNames, characterNames),
+      shots: fallbackShots(script, sceneNames, characterNames, stylePrompt),
     };
 
     const result = await deepseekChatJson<Resp>(
       [
         {
           role: "system",
-          content: `你是短剧分镜导演助手。请严格按JSON输出：{ shots: [{ scriptLine, cameraNote, durationSec, sceneName, characterNames, shotType, angle, movement, lens, visualDescription, actionDescription, sfx, bgm, dialogue, imagePrompt, videoPrompt }] }。\n${STORYBOARD_PROMPT_RULES}\n每个镜头都要详细：visualDescription与actionDescription建议80~220字，imagePrompt与videoPrompt要可直接用于文生图/文生视频。保持镜头之间时序连贯与动作连续。不要输出任何额外文本。`,
+          content: `你是短剧分镜导演助手。请严格按JSON输出：{ shots: [{ scriptLine, cameraNote, durationSec, sceneName, characterNames, shotType, angle, movement, lens, visualDescription, actionDescription, sfx, bgm, dialogue, imagePrompt, videoPrompt }] }。\n${STORYBOARD_PROMPT_RULES}\n每个镜头都要详细：visualDescription与actionDescription建议80~220字，imagePrompt与videoPrompt要可直接用于文生图/文生视频。保持镜头之间时序连贯与动作连续。不要输出任何额外文本。${stylePrompt ? `\n全局风格约束：${stylePrompt}` : ""}`,
         },
         {
           role: "user",
           content: `剧本：\n${script}\n\n可用角色：${characterNames.join("、") || "无"}\n可用场景：${
             sceneNames.join("、") || "无"
-          }`,
+          }\n全局风格提示词：${stylePrompt || "无"}`,
         },
       ],
       fallback

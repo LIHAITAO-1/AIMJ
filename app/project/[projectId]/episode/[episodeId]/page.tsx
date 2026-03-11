@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/db";
 import { seededImageUrl } from "@/lib/aiExtract";
+import { getStylePromptByPresetId } from "@/lib/stylePrompt";
 import type { Chapter, Character, Drama, Scene, Shot, Work } from "@/lib/types";
 
 const STEPS = ["剧本", "角色", "场景", "分镜", "制作", "作品"] as const;
@@ -36,7 +37,8 @@ type SceneDraft = {
 
 type FrameType = "keyframe" | "startFrame" | "endFrame";
 type RefMode = "single" | "first-last";
-type Resolution = "480p" | "720p" | "9:16";
+type Resolution = "480p" | "720p" | "1080p";
+type VideoAspectRatio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
 
 type ShotAssetState = {
   keyframeUrl?: string;
@@ -59,6 +61,7 @@ type ShotAssetState = {
   backgroundOverrideUrl?: string;
   refMode: RefMode;
   resolution: Resolution;
+  videoAspectRatio: VideoAspectRatio;
   durationSec: number;
   singleRefUrl?: string;
   startRefUrl?: string;
@@ -90,6 +93,10 @@ function svgPlaceholderDataUrl(title: string, width = 768, height = 1024) {
       .slice(0, 42)}</text>
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function isVideoAspectRatio(value: string | undefined): value is VideoAspectRatio {
+  return value === "16:9" || value === "9:16" || value === "4:3" || value === "3:4" || value === "1:1";
 }
 
 export default function EpisodePage() {
@@ -153,6 +160,10 @@ export default function EpisodePage() {
 
   const selectedShot = useMemo(() => shots.find((s) => s.id === selectedShotId) || null, [shots, selectedShotId]);
   const currentStepIndex = STEP_KEYS.indexOf(step);
+  const projectStylePrompt = useMemo(
+    () => getStylePromptByPresetId(project?.artStylePresetId, project?.artStylePrompt),
+    [project?.artStylePresetId, project?.artStylePrompt]
+  );
   const selectedScene = useMemo(
     () => (selectedShot ? scenes.find((x) => x.id === selectedShot.sceneId) || null : null),
     [selectedShot, scenes]
@@ -269,6 +280,7 @@ export default function EpisodePage() {
     const soundLine = narration.match(/音效：([^|]+)\|\s*背景音乐：([^\n]+)/);
     const sfx = soundLine?.[1]?.trim() || parseNarraLine(narration, "音效");
     const bgm = soundLine?.[2]?.trim() || parseNarraLine(narration, "背景音乐");
+    const projectRatio = isVideoAspectRatio(project?.aspectRatio) ? project.aspectRatio : "16:9";
     return {
       keyframePrompt: buildShotImagePrompt(shot, "关键帧"),
       startFramePrompt: buildShotImagePrompt(shot, "首帧"),
@@ -285,6 +297,7 @@ export default function EpisodePage() {
       angle: mainMeta.angle || "平视",
       refMode: "single",
       resolution: "480p",
+      videoAspectRatio: projectRatio,
       durationSec: Math.max(2, Math.round(shot.durationMs / 1000) || 3),
     };
   }
@@ -534,6 +547,7 @@ export default function EpisodePage() {
           script: scriptText || episode.script || "",
           sceneNames: scenes.map((s) => s.name),
           characterNames: characters.map((c) => c.name),
+          stylePrompt: projectStylePrompt,
         }),
       });
       const data = await res.json();
@@ -607,7 +621,7 @@ export default function EpisodePage() {
       const res = await fetch("/api/ai/generate-image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, ...payload }),
+        body: JSON.stringify({ kind, ...payload, stylePrompt: projectStylePrompt }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -668,11 +682,14 @@ export default function EpisodePage() {
           ? "image2video-first"
           : "text2video";
     const prompt = [
+      projectStylePrompt ? `全局风格：${projectStylePrompt}` : "",
       asset.videoPrompt,
       `动作描述：${asset.actionPrompt}`,
       `景别：${asset.lens}`,
       `运镜：${asset.movement}`,
       `角度：${asset.angle}`,
+      `画幅比例：${asset.videoAspectRatio}`,
+      `清晰度：${asset.resolution}`,
       `音效：${asset.sfx}`,
       `背景音乐：${asset.bgm}`,
       `台词：${asset.dialogue}`,
@@ -683,7 +700,7 @@ export default function EpisodePage() {
       mode,
       prompt,
       duration: asset.durationSec,
-      cameraScript: `景别:${asset.lens}; 运镜:${asset.movement}; 角度:${asset.angle}; ${shot.cameraNote || ""}`,
+      cameraScript: `景别:${asset.lens}; 运镜:${asset.movement}; 角度:${asset.angle}; 画幅:${asset.videoAspectRatio}; 清晰度:${asset.resolution}; ${shot.cameraNote || ""}`,
     };
     if (mode === "image2video-first") reqBody.imageUrl = asset.singleRefUrl;
     if (mode === "image2video-first-last") {
@@ -1041,7 +1058,12 @@ export default function EpisodePage() {
                         <button type="button" data-selected={currentAsset.refMode === "first-last"} className={`rounded px-2 py-1 ${currentAsset.refMode === "first-last" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { refMode: "first-last" })}>首尾帧</button>
                       </div>
                       <div className="flex gap-1">
-                        {(["480p", "720p", "9:16"] as Resolution[]).map((r) => (
+                        {(["16:9", "9:16", "4:3", "3:4", "1:1"] as VideoAspectRatio[]).map((r) => (
+                          <button key={r} type="button" data-selected={currentAsset.videoAspectRatio === r} className={`rounded px-2 py-1 ${currentAsset.videoAspectRatio === r ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { videoAspectRatio: r })}>{r}</button>
+                        ))}
+                      </div>
+                      <div className="flex gap-1">
+                        {(["480p", "720p", "1080p"] as Resolution[]).map((r) => (
                           <button key={r} type="button" data-selected={currentAsset.resolution === r} className={`rounded px-2 py-1 ${currentAsset.resolution === r ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { resolution: r })}>{r}</button>
                         ))}
                       </div>
