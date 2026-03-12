@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
       [
         {
           role: "system",
-          content: `你是短剧分镜导演助手。请严格按JSON输出：{ shots: [{ scriptLine, cameraNote, durationSec, sceneName, characterNames, shotType, angle, movement, lens, visualDescription, actionDescription, sfx, bgm, dialogue, imagePrompt, videoPrompt }] }。\n${STORYBOARD_PROMPT_RULES}\n每个镜头都要详细：visualDescription与actionDescription建议80~220字，imagePrompt与videoPrompt要可直接用于文生图/文生视频。保持镜头之间时序连贯与动作连续。不要输出任何额外文本。${stylePrompt ? `\n全局风格约束：${stylePrompt}` : ""}`,
+          content: `你是短剧分镜导演助手。请严格按JSON输出：{ shots: [{ scriptLine, cameraNote, durationSec, sceneName, characterNames, shotType, angle, movement, lens, visualDescription, actionDescription, sfx, bgm, dialogue, imagePrompt, videoPrompt }] }。\n${STORYBOARD_PROMPT_RULES}\n每个镜头都要详细：visualDescription与actionDescription建议80~220字，imagePrompt与videoPrompt要可直接用于文生图/文生视频。保持镜头之间时序连贯与动作连续。characterNames 只填写该镜头画面里“明确出场/可见/正在动作”的角色，禁止把仅在上下文提及但未出场的角色写入。不要输出任何额外文本。${stylePrompt ? `\n全局风格约束：${stylePrompt}` : ""}`,
         },
         {
           role: "user",

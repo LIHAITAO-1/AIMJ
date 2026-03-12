@@ -29,6 +29,32 @@ type ExtractResp = {
   scenes: SceneOut[];
 };
 
+function normalizeCharacterDescription(text: string) {
+  const src = (text || "").trim();
+  if (!src) return "角色外观与服装特征待补充，纯色背景。";
+  const cleaned = src
+    // 尽量去掉“中年女性/青年男性/男孩/女孩”等人口属性词，避免与年龄性别选项重复。
+    .replace(/(婴儿|幼儿|儿童|青少年|青年|成年|中年|年长者|老年)\s*(男性|女性|男|女)/g, "")
+    .replace(/(男性|女性|男|女)\s*(婴儿|幼儿|儿童|青少年|青年|成年|中年|年长者|老年)/g, "")
+    .replace(/(男孩|女孩|少年|少女|青年男子|青年女子|中年男性|中年女性|老年男性|老年女性)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/，{2,}/g, "，")
+    .replace(/^，|，$/g, "")
+    .trim();
+  return /纯色背景|纯背景|单色背景/.test(cleaned)
+    ? cleaned
+    : `${cleaned}。背景：纯色背景，无环境元素。`;
+}
+
+function normalizeSceneDescription(text: string) {
+  const src = (text || "").trim();
+  if (!src) return "场景环境信息待补充，不出现人物。";
+  const cleaned = src
+    .replace(/(人物|角色|行人|路人|人群|男女老少|主角|配角|肖像|半身|全身)/g, "主体元素")
+    .replace(/(出现人物|有人物|可见人物|有人)/g, "不出现人物");
+  return /不出现人物|无人|无人物/.test(cleaned) ? cleaned : `${cleaned}。要求：不出现人物。`;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as { script?: string };
@@ -57,7 +83,7 @@ export async function POST(req: NextRequest) {
         {
           role: "system",
           content:
-            "你是短剧解析助手。根据剧本提取角色与场景。必须输出JSON对象：{ characters: [{name, ageGroup, gender, description, backstory}], scenes: [{name, description}] }。ageGroup只能是[婴儿,幼儿,儿童,青少年,青年,成年,中年,年长者,老年]之一；gender只能是[男,女,其他]之一。description与backstory必须详细，适合后续文生图与分镜使用：角色description至少包含外貌、服饰、气质、身份特征、常见动作习惯；场景description至少包含空间结构、时间天气、主光源与色温、材质细节、前中后景布局、氛围关键词。每条建议80~220字。不要输出任何额外文本。",
+            "你是短剧解析助手。根据剧本提取角色与场景。必须输出JSON对象：{ characters: [{name, ageGroup, gender, description, backstory}], scenes: [{name, description}] }。ageGroup只能是[婴儿,幼儿,儿童,青少年,青年,成年,中年,年长者,老年]之一；gender只能是[男,女,其他]之一。\n角色description要求：只描述人物本身视觉特征，并结合上下文推断时代背景（如古代/近代/现代/未来），必须覆盖服装样式、发型、头饰（如有）、面部特征、身材体态、年龄感、气质关键词，适合文生图；明确为纯色背景，不写环境。\n角色backstory要求：结合剧情补充身份经历与动机，不要写镜头术语。\n场景description要求：只描述场景本身并结合时代背景，覆盖环境类型、建筑/室内结构、地貌特征（如有）、自然环境、动植物（如有）、光照信息、天气信息（如有）、材质与氛围关键词；严禁出现人物或人物动作描述。\n每条建议80~260字。不要输出任何额外文本。",
         },
         {
           role: "user",
@@ -67,12 +93,20 @@ export async function POST(req: NextRequest) {
       fallback
     );
 
-    const characters = Array.isArray(result.characters) ? result.characters.filter((x) => x?.name) : [];
-    const scenes = Array.isArray(result.scenes) ? result.scenes.filter((x) => x?.name) : [];
+    const characters = Array.isArray(result.characters)
+      ? result.characters
+          .filter((x) => x?.name)
+          .map((x) => ({ ...x, description: normalizeCharacterDescription(x.description || "") }))
+      : [];
+    const scenes = Array.isArray(result.scenes)
+      ? result.scenes
+          .filter((x) => x?.name)
+          .map((x) => ({ ...x, description: normalizeSceneDescription(x.description || "") }))
+      : [];
 
     return NextResponse.json({
-      characters: characters.length ? characters : fallback.characters,
-      scenes: scenes.length ? scenes : fallback.scenes,
+      characters: characters.length ? characters : fallback.characters.map((x) => ({ ...x, description: normalizeCharacterDescription(x.description || "") })),
+      scenes: scenes.length ? scenes : fallback.scenes.map((x) => ({ ...x, description: normalizeSceneDescription(x.description || "") })),
       provider: characters.length || scenes.length ? "deepseek" : "fallback",
     });
   } catch (e) {

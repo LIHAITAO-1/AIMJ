@@ -68,6 +68,12 @@ type ShotAssetState = {
   endRefUrl?: string;
 };
 
+type FrameReferenceItem = {
+  label: string;
+  url: string;
+  source: "scene" | "character";
+};
+
 function readFileAsDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -127,7 +133,10 @@ export default function EpisodePage() {
   const [rightTab, setRightTab] = useState<"image" | "video">("image");
   const [frameType, setFrameType] = useState<FrameType>("keyframe");
   const [shotAssets, setShotAssets] = useState<Record<string, ShotAssetState>>({});
+  const [shotAssetsHydrated, setShotAssetsHydrated] = useState(false);
   const [generatingFrame, setGeneratingFrame] = useState(false);
+  const [generatingFrameType, setGeneratingFrameType] = useState<FrameType | null>(null);
+  const [generatingFrameShotId, setGeneratingFrameShotId] = useState<string>("");
   const [generatingVideo, setGeneratingVideo] = useState(false);
   const [batchGeneratingCharacters, setBatchGeneratingCharacters] = useState(false);
   const [batchGeneratingScenes, setBatchGeneratingScenes] = useState(false);
@@ -175,10 +184,24 @@ export default function EpisodePage() {
 
   const selectedShot = useMemo(() => shots.find((s) => s.id === selectedShotId) || null, [shots, selectedShotId]);
   const currentStepIndex = STEP_KEYS.indexOf(step);
+  const shotAssetsStorageKey = useMemo(() => `aimj_shot_assets:${projectId}:${episodeId}`, [projectId, episodeId]);
   const projectStylePrompt = useMemo(
     () => getStylePromptByPresetId(project?.artStylePresetId, project?.artStylePrompt),
     [project?.artStylePresetId, project?.artStylePrompt]
   );
+  const getMentionedCharacterIds = (scriptLine: string) =>
+    characters
+      .filter((c) => {
+        const name = (c.name || "").trim();
+        return name ? scriptLine.includes(name) : false;
+      })
+      .map((c) => c.id);
+  const getEffectiveShotCharacterIds = (shot: Shot) => {
+    const override = shotAssets[shot.id]?.selectedCharacterIds;
+    if (override?.length) return override;
+    const mentioned = getMentionedCharacterIds(shot.scriptLine || "");
+    return mentioned.length ? mentioned : shot.characterIds;
+  };
   const selectedScene = useMemo(
     () => (selectedShot ? scenes.find((x) => x.id === selectedShot.sceneId) || null : null),
     [selectedShot, scenes]
@@ -186,8 +209,7 @@ export default function EpisodePage() {
   const selectedCharacters = useMemo(
     () => {
       if (!selectedShot) return [];
-      const asset = shotAssets[selectedShot.id];
-      const ids = asset?.selectedCharacterIds?.length ? asset.selectedCharacterIds : selectedShot.characterIds;
+      const ids = getEffectiveShotCharacterIds(selectedShot);
       return ids.map((id) => characters.find((c) => c.id === id)).filter(Boolean) as Character[];
     },
     [selectedShot, characters, shotAssets]
@@ -198,6 +220,34 @@ export default function EpisodePage() {
     refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, episodeId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(shotAssetsStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, ShotAssetState>;
+        if (parsed && typeof parsed === "object") {
+          setShotAssets(parsed);
+        }
+      } else {
+        setShotAssets({});
+      }
+    } catch {
+      setShotAssets({});
+    } finally {
+      setShotAssetsHydrated(true);
+    }
+  }, [shotAssetsStorageKey]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !shotAssetsHydrated) return;
+    try {
+      window.localStorage.setItem(shotAssetsStorageKey, JSON.stringify(shotAssets));
+    } catch {
+      // ignore quota/storage errors
+    }
+  }, [shotAssetsStorageKey, shotAssets, shotAssetsHydrated]);
 
   useEffect(() => {
     if (!selectedShot) return;
@@ -282,11 +332,6 @@ export default function EpisodePage() {
   }, [videoGeneratingShotIds.length]);
 
   function buildShotImagePrompt(shot: Shot, frameKind: "关键帧" | "首帧" | "尾帧") {
-    const scene = scenes.find((x) => x.id === shot.sceneId);
-    const chars = shot.characterIds
-      .map((id) => characters.find((c) => c.id === id)?.name)
-      .filter(Boolean)
-      .join(", ");
     const shotType = shot.narration?.match(/镜头类型：([^\n]+)/)?.[1] || frameKind;
     const frameIntent =
       frameKind === "首帧"
@@ -296,12 +341,10 @@ export default function EpisodePage() {
           : "这是视频中段关键画面，强调冲突核心、动作峰值和视觉记忆点。";
     return [
       `镜头类型：${shotType}（${frameKind}）`,
-      `场景：${scene?.name || "未绑定"}。${scene?.description || ""}`,
-      `角色：${chars || "无角色"}`,
       `剧情片段：${shot.scriptLine}`,
       `运镜：${shot.cameraNote || "中景固定镜头"}`,
       frameIntent,
-      "请生成电影级构图，画面层次明确，主体清晰，光影与色温自然，细节丰富，禁止水印和文字。",
+      "请仅依据参考图进行构图与主体融合，保持角色身份一致与场景结构一致，禁止引入无关人物，禁止水印和文字。",
     ]
       .filter(Boolean)
       .join("\n");
@@ -365,6 +408,31 @@ export default function EpisodePage() {
   function getShotAsset(shot: Shot | null): ShotAssetState | null {
     if (!shot) return null;
     return shotAssets[shot.id] || getDefaultShotAsset(shot);
+  }
+
+  function getFrameReferenceItems(shot: Shot, asset: ShotAssetState): FrameReferenceItem[] {
+    const list: FrameReferenceItem[] = [];
+    const scene = scenes.find((x) => x.id === shot.sceneId);
+    const sceneUrl = asset.backgroundOverrideUrl || scene?.imageUrl;
+    if (sceneUrl) {
+      list.push({
+        label: scene?.name ? `场景：${scene.name}` : "场景参考",
+        url: sceneUrl,
+        source: "scene",
+      });
+    }
+    for (const c of getEffectiveShotCharacterIds(shot)
+      .map((id) => characters.find((x) => x.id === id))
+      .filter(Boolean) as Character[]) {
+      const avatar = c.images[0]?.url;
+      if (!avatar) continue;
+      list.push({
+        label: `角色：${c.name}`,
+        url: avatar,
+        source: "character",
+      });
+    }
+    return list;
   }
 
   function updateShotAsset(shotId: string, patch: Partial<ShotAssetState>) {
@@ -627,9 +695,7 @@ export default function EpisodePage() {
 
   function openCharacterPicker() {
     if (!selectedShot) return;
-    const asset = getShotAsset(selectedShot);
-    const ids = asset?.selectedCharacterIds?.length ? asset.selectedCharacterIds : selectedShot.characterIds;
-    setCharacterPickDraft(ids);
+    setCharacterPickDraft(getEffectiveShotCharacterIds(selectedShot));
     setPickingCharacters(true);
   }
 
@@ -676,26 +742,49 @@ export default function EpisodePage() {
         imagePrompt?: string;
         videoPrompt?: string;
       }> = data.shots || [];
+      const resolveCharacterIds = (g: { scriptLine: string; characterNames: string[] }) => {
+        // 优先使用“镜头文本里明确提到的人物”，避免把上下文相关但未出场角色也关联进来。
+        const mentionedIds = characters
+          .filter((c) => {
+            const name = (c.name || "").trim();
+            if (!name) return false;
+            return g.scriptLine.includes(name);
+          })
+          .map((c) => c.id);
+        if (mentionedIds.length) return mentionedIds;
+        return (g.characterNames || [])
+          .map((n) => characters.find((c) => c.name === n)?.id || "")
+          .filter(Boolean);
+      };
+      const pickDialogue = (g: { dialogue?: string; scriptLine: string }) => {
+        const fromModel = (g.dialogue || "").trim();
+        if (fromModel && fromModel !== "无") return fromModel;
+        const line = (g.scriptLine || "").trim();
+        const withColon = line.match(/[：:]\s*(.+)$/);
+        if (withColon?.[1]) return withColon[1].trim();
+        const quoted = line.match(/[“"]([^”"]+)[”"]/);
+        if (quoted?.[1]) return quoted[1].trim();
+        return "无";
+      };
       await db.shots.bulkAdd(
         generated.map((g) => ({
           chapterId: episodeId,
           order: 0,
           sceneId: scenes.find((s) => s.name === g.sceneName)?.id || "",
-          characterIds: (g.characterNames || [])
-            .map((n) => characters.find((c) => c.name === n)?.id || "")
-            .filter(Boolean),
+          characterIds: resolveCharacterIds({
+            scriptLine: g.scriptLine || "",
+            characterNames: g.characterNames || [],
+          }),
           scriptLine: g.scriptLine?.slice(0, 500) || "",
           narration: [
             `镜头类型：${g.shotType || "关键帧"} / 景别：${g.lens || "中景"} / 角度：${g.angle || "平视"} / 运动：${g.movement || "静止"}`,
             `画面描述：${g.visualDescription || ""}`,
             `动作描述：${g.actionDescription || ""}`,
-            `台词：${g.dialogue || "无"}`,
+            `台词：${pickDialogue({ dialogue: g.dialogue, scriptLine: g.scriptLine || "" })}`,
             `音效：${g.sfx || "环境氛围音"} | 背景音乐：${g.bgm || "低强度情绪音乐"}`,
-            `图片提示词：${g.imagePrompt || ""}`,
-            `视频提示词：${g.videoPrompt || ""}`,
           ].join("\n"),
           durationMs: Math.max(1, Number(g.durationSec || 3)) * 1000,
-          cameraNote: g.cameraNote || "中景固定镜头",
+          cameraNote: `${g.lens || "中景"} ${g.movement || "静止"} ${g.angle || "平视"}`,
           audioUrl: "",
           videoFragmentUrl: "",
           id: crypto.randomUUID(),
@@ -722,6 +811,8 @@ export default function EpisodePage() {
     shotType?: string;
     sceneName?: string;
     characterNames?: string[];
+    referenceImageUrls?: string[];
+    useImageToImage?: boolean;
   }): Promise<string | null> {
     try {
       const res = await fetch("/api/ai/generate-image", {
@@ -746,6 +837,8 @@ export default function EpisodePage() {
     const asset = getShotAsset(selectedShot);
     if (!asset) return;
     setGeneratingFrame(true);
+    setGeneratingFrameType(frameType);
+    setGeneratingFrameShotId(selectedShot.id);
     try {
       const shotTypeMap: Record<FrameType, string> = {
         keyframe: "关键帧",
@@ -757,6 +850,11 @@ export default function EpisodePage() {
         startFrame: asset.startFramePrompt,
         endFrame: asset.endFramePrompt,
       };
+      const referenceImageUrls = getFrameReferenceItems(selectedShot, asset).map((x) => x.url);
+      if (!referenceImageUrls.length) {
+        alert("请先为当前镜头关联场景图或角色图，再生成关键帧/首尾帧。");
+        return;
+      }
       const aiUrl = await generateAIImage("shot", {
         name: `镜头${selectedShot.order + 1}`,
         description: promptByType[frameType],
@@ -764,6 +862,8 @@ export default function EpisodePage() {
         shotType: shotTypeMap[frameType],
         sceneName: selectedScene?.name || "",
         characterNames: selectedCharacters.map((c) => c.name),
+        useImageToImage: true,
+        referenceImageUrls,
       });
       if (!aiUrl) return;
       const patch: Partial<ShotAssetState> =
@@ -775,12 +875,19 @@ export default function EpisodePage() {
       updateShotAsset(selectedShot.id, patch);
     } finally {
       setGeneratingFrame(false);
+      setGeneratingFrameType(null);
+      setGeneratingFrameShotId("");
     }
   }
 
   async function generateShotVideo(shot: Shot) {
     const asset = getShotAsset(shot);
     if (!asset) return;
+    const linkedScene = scenes.find((x) => x.id === shot.sceneId);
+    const linkedCharacterNames = getEffectiveShotCharacterIds(shot)
+      .map((id) => characters.find((c) => c.id === id)?.name)
+      .filter(Boolean)
+      .join("、");
     const mode: JimengMode =
       asset.refMode === "first-last" && asset.startRefUrl && asset.endRefUrl
         ? "image2video-first-last"
@@ -789,6 +896,10 @@ export default function EpisodePage() {
           : "text2video";
     const prompt = [
       projectStylePrompt ? `全局风格：${projectStylePrompt}` : "",
+      `关联场景：${linkedScene?.name || "未绑定"}。${linkedScene?.description || ""}`,
+      `关联角色：${linkedCharacterNames || "无"}`,
+      `剧情片段：${shot.scriptLine || ""}`,
+      `镜头备注：${shot.cameraNote || ""}`,
       asset.videoPrompt,
       `动作描述：${asset.actionPrompt}`,
       `景别：${asset.lens}`,
@@ -796,6 +907,10 @@ export default function EpisodePage() {
       `角度：${asset.angle}`,
       `画幅比例：${asset.videoAspectRatio}`,
       `清晰度：${asset.resolution}`,
+      `参考图模式：${asset.refMode === "first-last" ? "首尾帧" : "单图"}`,
+      asset.refMode === "single" && asset.singleRefUrl ? `参考图(单图)：${asset.singleRefUrl}` : "",
+      asset.refMode === "first-last" && asset.startRefUrl ? `参考图(首帧)：${asset.startRefUrl}` : "",
+      asset.refMode === "first-last" && asset.endRefUrl ? `参考图(尾帧)：${asset.endRefUrl}` : "",
       `音效：${asset.sfx}`,
       `背景音乐：${asset.bgm}`,
       `台词：${asset.dialogue}`,
@@ -952,7 +1067,7 @@ export default function EpisodePage() {
               </button>
               {characters.map((c) => (
                 <div key={c.id} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}</div>
+                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover object-center" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}</div>
                   <div className="mt-2 text-sm font-semibold">{c.name}</div>
                   <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{c.description || c.backstory || "暂无描述"}</div>
                   <div className="mt-2 flex gap-1">
@@ -1021,12 +1136,15 @@ export default function EpisodePage() {
                   <div className="mb-2 text-xs text-[#9fb4df]">运镜：{s.cameraNote || "中景固定镜头"}</div>
                   {!!s.narration && (
                     <div className="mb-2 whitespace-pre-wrap rounded-lg border border-[#1a2744] bg-[#070f24] p-2 text-xs text-[#b9c9eb]">
-                      {s.narration}
+                      {s.narration
+                        .split("\n")
+                        .filter((line) => !line.startsWith("图片提示词：") && !line.startsWith("视频提示词："))
+                        .join("\n")}
                     </div>
                   )}
                   <div className="flex flex-wrap gap-2 text-xs">
                     <span className="rounded bg-[#12264f] px-2 py-0.5">关联场景：{scenes.find((x) => x.id === s.sceneId)?.name || "未绑定"}</span>
-                    {s.characterIds.map((cid) => (
+                    {getEffectiveShotCharacterIds(s).map((cid) => (
                       <span key={cid} className="rounded bg-[#233321] px-2 py-0.5">
                         关联角色：{characters.find((c) => c.id === cid)?.name || "未知"}
                       </span>
@@ -1041,7 +1159,7 @@ export default function EpisodePage() {
 
         {step === "production" && (
           <div className="grid gap-3 rounded-2xl border border-[#1a2744] bg-[#070f24] p-4 lg:grid-cols-[260px_1fr_360px]">
-            <div className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
+            <div className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3 lg:max-h-[calc(100vh-130px)] lg:overflow-hidden">
               <div className="mb-2 text-sm font-semibold">分镜列表</div>
               <div className="max-h-[70vh] space-y-2 overflow-auto">
                 {shots.map((s, idx) => (
@@ -1082,7 +1200,22 @@ export default function EpisodePage() {
                     )}
                   </div>
                   <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-2 text-xs text-[#9fb4df]">
-                    <div className="mb-2 font-medium text-white">分镜素材</div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <div className="font-medium text-white">分镜素材</div>
+                      <button
+                        type="button"
+                        className="rounded bg-[#3b1f2a] px-2 py-1 text-[11px] text-[#ffb7c5] hover:bg-[#53283a]"
+                        onClick={() => {
+                          if (!confirm("确认清空当前分集的分镜素材吗？将清空关键帧/首帧/尾帧、参考图和镜头素材配置。")) return;
+                          setShotAssets({});
+                          setPendingVideoTasks({});
+                          setVideoGeneratingShotIds([]);
+                          setVideoGeneratingStartedAt({});
+                        }}
+                      >
+                        清空素材
+                      </button>
+                    </div>
                     <div className="grid grid-cols-3 gap-2">
                       {[
                         { key: "keyframeUrl", label: "关键帧" },
@@ -1090,6 +1223,12 @@ export default function EpisodePage() {
                         { key: "endFrameUrl", label: "尾帧" },
                       ].map((item) => {
                         const url = currentAsset?.[item.key as keyof ShotAssetState] as string | undefined;
+                        const itemFrameType: FrameType =
+                          item.key === "keyframeUrl" ? "keyframe" : item.key === "startFrameUrl" ? "startFrame" : "endFrame";
+                        const isGeneratingThisItem =
+                          generatingFrame &&
+                          generatingFrameShotId === selectedShotId &&
+                          generatingFrameType === itemFrameType;
                         return (
                           <button
                             key={item.key}
@@ -1100,7 +1239,10 @@ export default function EpisodePage() {
                               setMaterialPreview({ url, label: item.label });
                             }}
                           >
-                            <div className="aspect-video bg-[#070f24]">{url ? <img src={url} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(item.label, 180, 100); }} /> : <div className="flex h-full items-center justify-center text-[10px] text-[#6f86b6]">未生成</div>}</div>
+                            <div className="relative aspect-video bg-[#070f24]">
+                              {url ? <img src={url} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(item.label, 180, 100); }} /> : <div className="flex h-full items-center justify-center text-[10px] text-[#6f86b6]">未生成</div>}
+                              {isGeneratingThisItem && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-[11px] font-semibold text-white">生成中...</div>}
+                            </div>
                             <div className="px-1 py-1 text-[10px]">{item.label}</div>
                           </button>
                         );
@@ -1130,7 +1272,7 @@ export default function EpisodePage() {
               {selectedShot && currentAsset ? (
                 <>
                   {rightTab === "image" && (
-                    <div className="space-y-2 text-xs">
+                    <div className="space-y-2 text-xs lg:max-h-[calc(100vh-220px)] lg:overflow-y-auto lg:pr-1">
                       <div className="mb-1 flex items-center justify-between text-[#93a6cc]">
                         <span>背景图（自动关联镜头场景）</span>
                         <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-[11px]">
@@ -1152,7 +1294,6 @@ export default function EpisodePage() {
                       </div>
                       <div className="relative h-28 overflow-hidden rounded-lg border border-[#1a2744]">
                         <img src={currentAsset.backgroundOverrideUrl || selectedScene?.imageUrl || seededImageUrl(selectedShot.scriptLine, 640, 360)} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl("场景预览", 640, 360); }} />
-                        {generatingFrame && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-sm font-semibold text-white">生成中...</div>}
                       </div>
                       <div className="flex items-center justify-between text-[#93a6cc]">
                         <span>出场角色（自动关联镜头角色）</span>
@@ -1172,6 +1313,24 @@ export default function EpisodePage() {
                         <select className="w-full rounded border border-[#1a2744] bg-[#070f24] px-2 py-2" value={currentAsset.imageModel} onChange={(e) => updateShotAsset(selectedShot.id, { imageModel: e.target.value })}>
                           <option value="即梦">即梦</option>
                         </select>
+                      </div>
+                      <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
+                        <div className="mb-1 text-[#9fb4df]">图生图参考来源（本次生成将使用）</div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {getFrameReferenceItems(selectedShot, currentAsset).map((item, idx) => (
+                            <div key={`${item.source}-${idx}`} className="overflow-hidden rounded border border-[#1a2744] bg-[#0a1228]">
+                              <div className="h-14">
+                                <img src={item.url} alt={item.label} className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(item.label, 180, 80); }} />
+                              </div>
+                              <div className="px-1 py-1 text-[10px] text-[#c7d8fb]">{item.label}</div>
+                            </div>
+                          ))}
+                          {!getFrameReferenceItems(selectedShot, currentAsset).length && (
+                            <div className="col-span-3 rounded border border-dashed border-[#2b416e] px-2 py-3 text-center text-[11px] text-[#6f86b6]">
+                              当前无可用参考图，将自动回退文生图
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <div className="flex gap-1">
                         <button type="button" data-selected={frameType === "keyframe"} className={`rounded px-2 py-1 ${frameType === "keyframe" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => setFrameType("keyframe")}>关键帧</button>
@@ -1201,7 +1360,7 @@ export default function EpisodePage() {
                     </div>
                   )}
                   {rightTab === "video" && (
-                    <div className="space-y-2 text-xs">
+                    <div className="space-y-2 text-xs lg:max-h-[calc(100vh-220px)] lg:overflow-y-auto lg:pr-1">
                       <div>
                         <label className="mb-1 block text-[#c7d8fb]">模型</label>
                         <select className="w-full rounded border border-[#1a2744] bg-[#070f24] px-2 py-2" value={currentAsset.videoModel} onChange={(e) => updateShotAsset(selectedShot.id, { videoModel: e.target.value })}>
@@ -1373,13 +1532,13 @@ export default function EpisodePage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-sm text-[#c9d8f5]">人物描述</label>
-                  <textarea className="h-20 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入人物描述" value={characterDraft.description} onChange={(e) => setCharacterDraft({ ...characterDraft, description: e.target.value })} />
+                  <textarea className="h-28 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入人物描述（年龄/性别请以上方选项为准）" value={characterDraft.description} onChange={(e) => setCharacterDraft({ ...characterDraft, description: e.target.value })} />
                 </div>
                 <div>
                   <label className="mb-1 block text-sm text-[#c9d8f5]">背景故事</label>
-                  <textarea className="h-20 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入背景故事" value={characterDraft.backstory} onChange={(e) => setCharacterDraft({ ...characterDraft, backstory: e.target.value })} />
+                  <textarea className="h-28 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入背景故事" value={characterDraft.backstory} onChange={(e) => setCharacterDraft({ ...characterDraft, backstory: e.target.value })} />
                 </div>
-                <div className="flex justify-end gap-2"><button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setCharacterDraft(null)}>取消</button><button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveCharacter}>确认</button></div>
+                <div className="mt-4 flex justify-end gap-2"><button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setCharacterDraft(null)}>取消</button><button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveCharacter}>确认</button></div>
               </div>
             </div>
           </div>
@@ -1528,7 +1687,7 @@ export default function EpisodePage() {
       )}
 
       {characterLibraryOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-6xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
             <div className="mb-3 flex items-center justify-between">
               <div className="text-lg font-semibold">从角色库添加</div>
@@ -1544,15 +1703,7 @@ export default function EpisodePage() {
                     if (characterLibraryMode === "add") {
                       await addCharacterFromLibrary(c);
                     } else {
-                      setCharacterDraft({
-                        id: characterDraft?.id,
-                        name: c.name,
-                        ageGroup: c.ageGroup || "青年",
-                        gender: c.gender || "其他",
-                        description: c.description || "",
-                        backstory: c.backstory || "",
-                        imageUrl: c.images[0]?.url,
-                      });
+                      setCharacterDraft((prev) => (prev ? { ...prev, imageUrl: c.images[0]?.url } : prev));
                     }
                     setCharacterLibraryOpen(false);
                   }}
@@ -1571,7 +1722,7 @@ export default function EpisodePage() {
       )}
 
       {sceneLibraryOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-6xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
             <div className="mb-3 flex items-center justify-between">
               <div className="text-lg font-semibold">从场景库添加</div>
@@ -1587,12 +1738,7 @@ export default function EpisodePage() {
                     if (sceneLibraryMode === "add") {
                       await addSceneFromLibrary(s);
                     } else {
-                      setSceneDraft({
-                        id: sceneDraft?.id,
-                        name: s.name,
-                        description: s.description || "",
-                        imageUrl: s.imageUrl,
-                      });
+                      setSceneDraft((prev) => (prev ? { ...prev, imageUrl: s.imageUrl } : prev));
                     }
                     setSceneLibraryOpen(false);
                   }}
@@ -1633,10 +1779,16 @@ export default function EpisodePage() {
                 <div className="relative aspect-square overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{sceneDraft.imageUrl ? <img src={sceneDraft.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(sceneDraft.name || "场景", 1280, 720); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置场景图</div>}{draftSceneGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
                 <div className="mt-2 flex gap-2"><label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setSceneDraft({ ...sceneDraft, imageUrl: await readFileAsDataURL(f) }); input.value = ""; }} /></label><button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftSceneGenerating} onClick={async () => { setDraftSceneGenerating(true); const aiUrl = await generateAIImage("scene", { name: sceneDraft.name, description: sceneDraft.description }); if (aiUrl) setSceneDraft({ ...sceneDraft, imageUrl: aiUrl }); setDraftSceneGenerating(false); }}>✦ {draftSceneGenerating ? "生成中..." : "智能生成 40"}</button><button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm font-medium" onClick={() => { setSceneLibraryMode("draft"); setSceneLibraryOpen(true); }}>从场景库添加</button></div>
               </div>
-              <div className="space-y-2">
-                <input className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="场景名称" value={sceneDraft.name} onChange={(e) => setSceneDraft({ ...sceneDraft, name: e.target.value })} />
-                <textarea className="h-52 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="场景描述" value={sceneDraft.description} onChange={(e) => setSceneDraft({ ...sceneDraft, description: e.target.value })} />
-                <div className="flex justify-end gap-2"><button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setSceneDraft(null)}>取消</button><button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveScene}>确认</button></div>
+              <div className="flex h-full flex-col gap-2">
+                <div>
+                  <label className="mb-1 block text-sm text-[#c9d8f5]">场景名称</label>
+                  <input className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入场景名称" value={sceneDraft.name} onChange={(e) => setSceneDraft({ ...sceneDraft, name: e.target.value })} />
+                </div>
+                <div className="flex-1">
+                  <label className="mb-1 block text-sm text-[#c9d8f5]">场景描述</label>
+                  <textarea className="h-[300px] w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入场景描述" value={sceneDraft.description} onChange={(e) => setSceneDraft({ ...sceneDraft, description: e.target.value })} />
+                </div>
+                <div className="mt-auto flex justify-end gap-2 pt-2"><button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setSceneDraft(null)}>取消</button><button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveScene}>确认</button></div>
               </div>
             </div>
           </div>

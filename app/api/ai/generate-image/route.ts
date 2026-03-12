@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deepseekChatJson } from "@/lib/deepseek";
 import { CHARACTER_FULL_BODY_PROMPT, SCENE_IMAGE_PROMPT } from "@/lib/promptTemplates";
-import { callJimengText2Image } from "@/lib/jimeng-image";
+import { callJimengImage2Image, callJimengText2Image } from "@/lib/jimeng-image";
 
 type Req = {
   kind: "character" | "scene" | "shot";
@@ -15,9 +15,23 @@ type Req = {
   shotType?: string;
   sceneName?: string;
   characterNames?: string[];
+  referenceImageUrls?: string[];
+  useImageToImage?: boolean;
 };
 
 type PromptResp = { prompt: string };
+
+function sanitizeStylePromptForScene(stylePrompt?: string) {
+  const raw = (stylePrompt || "").trim();
+  if (!raw) return "";
+  return raw
+    .replace(/(人物全身|全身人物|角色居中|单人|人像|人物|角色)/g, "")
+    .replace(/\b(full body|single character|character centered|character|person|people)\b/gi, "")
+    .replace(/,+/g, ",")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^,+|,+$/g, "");
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -29,19 +43,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "缺少描述信息" }, { status: 400 });
     }
 
-    const stylePrefix = body.stylePrompt?.trim() ? `style constraint: ${body.stylePrompt?.trim()}; ` : "";
+    const styleForScene = sanitizeStylePromptForScene(body.stylePrompt);
+    const stylePrefixForCharacterOrShot = body.stylePrompt?.trim() ? `style constraint: ${body.stylePrompt?.trim()}; ` : "";
+    const stylePrefixForScene = styleForScene ? `style constraint: ${styleForScene}; ` : "";
+    const isShotImageToImage = kind === "shot" && body.useImageToImage === true;
     const basePrompt =
       kind === "character"
-        ? `${stylePrefix}${CHARACTER_FULL_BODY_PROMPT}. character name: ${name}; age: ${body.ageGroup || "未知"}; gender: ${
+        ? `${stylePrefixForCharacterOrShot}${CHARACTER_FULL_BODY_PROMPT}. hard constraints: full-body front-facing portrait, standing pose, aspect ratio 1:1. character name: ${name}; age: ${body.ageGroup || "未知"}; gender: ${
             body.gender || "未知"
           }; appearance: ${description}; backstory: ${body.backstory || ""}`
         : kind === "scene"
-          ? `${stylePrefix}${SCENE_IMAGE_PROMPT}. scene name: ${name}; scene description: ${description}`
-          : `${stylePrefix}${SCENE_IMAGE_PROMPT}. shot type: ${body.shotType || "关键帧"}; scene name: ${
-              body.sceneName || name
-            }; related characters: ${(body.characterNames || []).join(", ")}; camera: ${
-              body.cameraNote || "cinematic fixed shot"
-            }; detailed shot description: ${description}`;
+          ? `${stylePrefixForScene}${SCENE_IMAGE_PROMPT}. scene name: ${name}; scene description: ${description}; hard constraints: aspect ratio 1:1, absolutely no people, no character, no human silhouette, no portrait, no face, no body part.`
+          : isShotImageToImage
+            ? `${stylePrefixForCharacterOrShot}cinematic frame composition. shot type: ${body.shotType || "关键帧"}; camera: ${
+                body.cameraNote || "cinematic fixed shot"
+              }; motion intent: ${description}. hard constraints: strictly follow the referenced images for scene and characters, keep identity consistency, no extra unrelated people.`
+            : `${stylePrefixForCharacterOrShot}${SCENE_IMAGE_PROMPT}. shot type: ${body.shotType || "关键帧"}; scene name: ${
+                body.sceneName || name
+              }; related characters: ${(body.characterNames || []).join(", ")}; camera: ${
+                body.cameraNote || "cinematic fixed shot"
+              }; detailed shot description: ${description}`;
 
     const optimized = await deepseekChatJson<PromptResp>(
       [
@@ -56,14 +77,31 @@ export async function POST(req: NextRequest) {
     );
 
     const prompt = (optimized.prompt || basePrompt).trim().slice(0, 1200);
-    const width = 1280;
-    const height = 720;
-    const result = await callJimengText2Image({
-      prompt,
-      width,
-      height,
-      seed: Date.now(),
-    });
+    const isSquare = kind === "character" || kind === "scene";
+    const width = isSquare ? 1024 : 1280;
+    const height = isSquare ? 1024 : 720;
+    const canUseImageToImage =
+      kind === "shot" &&
+      body.useImageToImage === true &&
+      Array.isArray(body.referenceImageUrls) &&
+      body.referenceImageUrls.length > 0;
+    let result;
+    if (canUseImageToImage) {
+      result = await callJimengImage2Image({
+        prompt,
+        width,
+        height,
+        referenceImageUrls: body.referenceImageUrls || [],
+        seed: Date.now(),
+      });
+    } else {
+      result = await callJimengText2Image({
+        prompt,
+        width,
+        height,
+        seed: Date.now(),
+      });
+    }
     if (!result.imageUrl) {
       const rawText = JSON.stringify(result.raw || {});
       const snippet = rawText.slice(0, 600);

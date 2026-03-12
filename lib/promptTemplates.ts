@@ -1,6 +1,7 @@
 export const CHARACTER_FULL_BODY_PROMPT = `
-full body character portrait, long shot, entire body visible from head to toe,
+full body front-facing character portrait, long shot, entire body visible from head to toe,
 single character only, centered composition, plain clean studio background, no environment,
+square composition, aspect ratio 1:1,
 clear face and eyes, detailed clothing and accessories, clean silhouette, high detail,
 cinematic lighting, high quality illustration, no text, no watermark, no logo
 `.trim();
@@ -8,6 +9,7 @@ cinematic lighting, high quality illustration, no text, no watermark, no logo
 export const SCENE_IMAGE_PROMPT = `
 wide cinematic environment shot, empty clean scene, absolutely no people or characters,
 rich depth, atmosphere and lighting, detailed foreground and background,
+square composition, aspect ratio 1:1,
 clean composition, high detail, no text, no watermark
 `.trim();
 
