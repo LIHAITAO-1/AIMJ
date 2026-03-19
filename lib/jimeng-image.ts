@@ -191,9 +191,9 @@ export async function callJimengImage2Image(params: {
 }) {
   const cfg = getOpenApiConfig();
   const submit = getSubmitActionVersion();
-  const refUrls = (params.referenceImageUrls || []).filter((x) => /^https?:\/\//.test(x) || x.startsWith("data:image/"));
+  const refUrls = (params.referenceImageUrls || []).filter((x) => /^https?:\/\//.test(x));
   if (!refUrls.length) {
-    throw new Error("图生图缺少参考图");
+    throw new Error("图生图缺少可下载的公网参考图URL（仅支持http/https）");
   }
 
   async function signedInvoke(action: string, version: string, payload: Record<string, unknown>) {

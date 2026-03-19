@@ -105,6 +105,23 @@ function isVideoAspectRatio(value: string | undefined): value is VideoAspectRati
   return value === "16:9" || value === "9:16" || value === "4:3" || value === "3:4" || value === "1:1";
 }
 
+function stripText2ImageWords(text: string) {
+  return (text || "").replace(/适合文生图/g, "").trim();
+}
+
+function appendProjectStyleToDescription(description: string, projectStylePrompt?: string) {
+  const cleanedDesc = stripText2ImageWords(description || "");
+  const style = (projectStylePrompt || "").trim();
+  if (!style) return cleanedDesc;
+  const line = `项目风格提示词：${style}`;
+  if (cleanedDesc.includes(line)) return cleanedDesc;
+  return cleanedDesc ? `${cleanedDesc}\n${line}` : line;
+}
+
+function isHttpUrl(url?: string) {
+  return !!url && /^https?:\/\//.test(url);
+}
+
 export default function EpisodePage() {
   const params = useParams();
   const router = useRouter();
@@ -176,8 +193,8 @@ export default function EpisodePage() {
     setScenes(scs);
     setShots(sts);
     setWorks(wks);
-    setCharacterLibrary(allChars);
-    setSceneLibrary(allScenes);
+    setCharacterLibrary(allChars.filter((c) => c.images.some((img) => !!img.url)));
+    setSceneLibrary(allScenes.filter((s) => !!s.imageUrl));
     if (ep) setScriptText(ep.script || "");
     if (sts.length && !selectedShotId) setSelectedShotId(sts[0].id);
   }
@@ -189,6 +206,27 @@ export default function EpisodePage() {
     () => getStylePromptByPresetId(project?.artStylePresetId, project?.artStylePrompt),
     [project?.artStylePresetId, project?.artStylePrompt]
   );
+  useEffect(() => {
+    if (!characterDraft) return;
+    setCharacterDraft((prev) => {
+      if (!prev) return prev;
+      const nextDescription = appendProjectStyleToDescription(prev.description || "", projectStylePrompt);
+      if (nextDescription === prev.description) return prev;
+      return { ...prev, description: nextDescription };
+    });
+    // 仅在切换草稿对象或项目风格时自动补充一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!characterDraft, characterDraft?.id, projectStylePrompt]);
+  useEffect(() => {
+    if (!sceneDraft) return;
+    setSceneDraft((prev) => {
+      if (!prev) return prev;
+      const nextDescription = appendProjectStyleToDescription(prev.description || "", projectStylePrompt);
+      if (nextDescription === prev.description) return prev;
+      return { ...prev, description: nextDescription };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!sceneDraft, sceneDraft?.id, projectStylePrompt]);
   const getMentionedCharacterIds = (scriptLine: string) =>
     characters
       .filter((c) => {
@@ -333,6 +371,7 @@ export default function EpisodePage() {
 
   function buildShotImagePrompt(shot: Shot, frameKind: "关键帧" | "首帧" | "尾帧") {
     const shotType = shot.narration?.match(/镜头类型：([^\n]+)/)?.[1] || frameKind;
+    const story = parseNarraLine(shot.narration || "", "剧情描述");
     const frameIntent =
       frameKind === "首帧"
         ? "这是视频开头画面，强调建立场景、角色入画姿态与初始情绪。"
@@ -341,6 +380,7 @@ export default function EpisodePage() {
           : "这是视频中段关键画面，强调冲突核心、动作峰值和视觉记忆点。";
     return [
       `镜头类型：${shotType}（${frameKind}）`,
+      `剧情描述：${story || shot.scriptLine}`,
       `剧情片段：${shot.scriptLine}`,
       `运镜：${shot.cameraNote || "中景固定镜头"}`,
       frameIntent,
@@ -352,7 +392,9 @@ export default function EpisodePage() {
 
   function buildShotVideoPrompt(shot: Shot) {
     const scene = scenes.find((x) => x.id === shot.sceneId);
+    const story = parseNarraLine(shot.narration || "", "剧情描述");
     return [
+      `剧情描述：${story || shot.scriptLine}`,
       `镜头描述：${shot.narration || shot.scriptLine}`,
       `场景信息：${scene?.name || "未绑定"}，${scene?.description || ""}`,
       `运镜信息：${shot.cameraNote || "中景固定镜头"}`,
@@ -377,6 +419,7 @@ export default function EpisodePage() {
   function getDefaultShotAsset(shot: Shot): ShotAssetState {
     const narration = shot.narration || "";
     const mainMeta = parseMainShotMeta(narration);
+    const story = parseNarraLine(narration, "剧情描述");
     const action = parseNarraLine(narration, "动作描述");
     const visual = parseNarraLine(narration, "画面描述");
     const dialogue = parseNarraLine(narration, "台词");
@@ -388,7 +431,7 @@ export default function EpisodePage() {
       keyframePrompt: buildShotImagePrompt(shot, "关键帧"),
       startFramePrompt: buildShotImagePrompt(shot, "首帧"),
       endFramePrompt: buildShotImagePrompt(shot, "尾帧"),
-      videoPrompt: visual || shot.scriptLine || buildShotVideoPrompt(shot),
+      videoPrompt: [story, visual, shot.scriptLine].filter(Boolean).join("。") || buildShotVideoPrompt(shot),
       actionPrompt: action || "角色动作自然衔接，保持上一镜头动作惯性与视线方向一致。",
       sfx: sfx || "环境氛围音",
       bgm: bgm || "低强度情绪音乐",
@@ -433,6 +476,12 @@ export default function EpisodePage() {
       });
     }
     return list;
+  }
+
+  function getUsableFrameReferenceItems(shot: Shot, asset: ShotAssetState): Array<FrameReferenceItem & { at: string }> {
+    return getFrameReferenceItems(shot, asset)
+      .filter((x) => isHttpUrl(x.url))
+      .map((x, i) => ({ ...x, at: `@${i + 1}` }));
   }
 
   function updateShotAsset(shotId: string, patch: Partial<ShotAssetState>) {
@@ -480,9 +529,10 @@ export default function EpisodePage() {
 
       for (const c of (data.characters || [])) {
         const ex = characters.find((x) => x.name === c.name);
+        const characterDescription = appendProjectStyleToDescription(c.description || "", projectStylePrompt);
         if (ex) {
           await db.characters.update(ex.id, {
-            description: c.description,
+            description: characterDescription,
             ageGroup: c.ageGroup,
             gender: c.gender,
             personaSummary: c.personaSummary,
@@ -494,7 +544,7 @@ export default function EpisodePage() {
             id: crypto.randomUUID(),
             dramaId: projectId,
             name: c.name,
-            description: c.description,
+            description: characterDescription,
             styleId: project?.artStylePresetId || "",
             images: [],
             ageGroup: c.ageGroup,
@@ -509,15 +559,16 @@ export default function EpisodePage() {
 
       for (const s of (data.scenes || [])) {
         const ex = scenes.find((x) => x.name === s.name);
+        const sceneDescription = appendProjectStyleToDescription(s.description || "", projectStylePrompt);
         if (ex) {
-          await db.scenes.update(ex.id, { description: s.description, updatedAt: now });
+          await db.scenes.update(ex.id, { description: sceneDescription, updatedAt: now });
         } else {
           await db.scenes.add({
             id: crypto.randomUUID(),
             dramaId: projectId,
             chapterId: episodeId,
             name: s.name,
-            description: s.description,
+            description: sceneDescription,
             createdAt: now,
             updatedAt: now,
           });
@@ -538,6 +589,8 @@ export default function EpisodePage() {
   async function saveCharacter() {
     if (!characterDraft || !characterDraft.name.trim()) return;
     const now = new Date().toISOString();
+    const normalizedDescription = appendProjectStyleToDescription(characterDraft.description || "", projectStylePrompt);
+    const normalizedBackstory = stripText2ImageWords(characterDraft.backstory || "");
     if (characterDraft.id) {
       const old = characters.find((x) => x.id === characterDraft.id);
       if (!old) return;
@@ -551,8 +604,8 @@ export default function EpisodePage() {
         name: characterDraft.name,
         ageGroup: characterDraft.ageGroup,
         gender: characterDraft.gender,
-        description: characterDraft.description,
-        backstory: characterDraft.backstory,
+        description: normalizedDescription,
+        backstory: normalizedBackstory,
         images,
         updatedAt: now,
       });
@@ -567,8 +620,8 @@ export default function EpisodePage() {
           : [],
         ageGroup: characterDraft.ageGroup,
         gender: characterDraft.gender,
-        description: characterDraft.description,
-        backstory: characterDraft.backstory,
+        description: normalizedDescription,
+        backstory: normalizedBackstory,
         createdAt: now,
         updatedAt: now,
       });
@@ -577,13 +630,43 @@ export default function EpisodePage() {
     await refreshAll();
   }
 
+  async function deleteCharacterDraft() {
+    if (!characterDraft?.id) return;
+    if (!confirm(`确认删除角色「${characterDraft.name || "未命名"}」吗？`)) return;
+    const targetId = characterDraft.id;
+    await db.characters.delete(targetId);
+    const chapterShots = await db.shots.where("chapterId").equals(episodeId).toArray();
+    await Promise.all(
+      chapterShots.map((s) => {
+        if (!s.characterIds.includes(targetId)) return Promise.resolve();
+        return db.shots.update(s.id, {
+          characterIds: s.characterIds.filter((id) => id !== targetId),
+          updatedAt: new Date().toISOString(),
+        });
+      })
+    );
+    setShotAssets((prev) => {
+      const next: Record<string, ShotAssetState> = {};
+      for (const [shotId, asset] of Object.entries(prev)) {
+        next[shotId] = {
+          ...asset,
+          selectedCharacterIds: asset.selectedCharacterIds?.filter((id) => id !== targetId),
+        };
+      }
+      return next;
+    });
+    setCharacterDraft(null);
+    await refreshAll();
+  }
+
   async function saveScene() {
     if (!sceneDraft || !sceneDraft.name.trim()) return;
     const now = new Date().toISOString();
+    const normalizedDescription = appendProjectStyleToDescription(sceneDraft.description || "", projectStylePrompt);
     if (sceneDraft.id) {
       await db.scenes.update(sceneDraft.id, {
         name: sceneDraft.name,
-        description: sceneDraft.description,
+        description: normalizedDescription,
         imageUrl: sceneDraft.imageUrl,
         updatedAt: now,
       });
@@ -593,12 +676,31 @@ export default function EpisodePage() {
         dramaId: projectId,
         chapterId: episodeId,
         name: sceneDraft.name,
-        description: sceneDraft.description,
+        description: normalizedDescription,
         imageUrl: sceneDraft.imageUrl,
         createdAt: now,
         updatedAt: now,
       });
     }
+    setSceneDraft(null);
+    await refreshAll();
+  }
+
+  async function deleteSceneDraft() {
+    if (!sceneDraft?.id) return;
+    if (!confirm(`确认删除场景「${sceneDraft.name || "未命名"}」吗？`)) return;
+    const targetId = sceneDraft.id;
+    await db.scenes.delete(targetId);
+    const chapterShots = await db.shots.where("chapterId").equals(episodeId).toArray();
+    await Promise.all(
+      chapterShots.map((s) => {
+        if (s.sceneId !== targetId) return Promise.resolve();
+        return db.shots.update(s.id, {
+          sceneId: "",
+          updatedAt: new Date().toISOString(),
+        });
+      })
+    );
     setSceneDraft(null);
     await refreshAll();
   }
@@ -718,6 +820,7 @@ export default function EpisodePage() {
         body: JSON.stringify({
           script: scriptText || episode.script || "",
           sceneNames: scenes.map((s) => s.name),
+          sceneCatalog: scenes.map((s) => ({ name: s.name, description: s.description || "" })),
           characterNames: characters.map((c) => c.name),
           stylePrompt: projectStylePrompt,
         }),
@@ -728,6 +831,7 @@ export default function EpisodePage() {
         scriptLine: string;
         cameraNote: string;
         durationSec: number;
+        storyDescription?: string;
         sceneName: string;
         characterNames: string[];
         shotType?: string;
@@ -778,6 +882,7 @@ export default function EpisodePage() {
           scriptLine: g.scriptLine?.slice(0, 500) || "",
           narration: [
             `镜头类型：${g.shotType || "关键帧"} / 景别：${g.lens || "中景"} / 角度：${g.angle || "平视"} / 运动：${g.movement || "静止"}`,
+            `剧情描述：${g.storyDescription || g.scriptLine || ""}`,
             `画面描述：${g.visualDescription || ""}`,
             `动作描述：${g.actionDescription || ""}`,
             `台词：${pickDialogue({ dialogue: g.dialogue, scriptLine: g.scriptLine || "" })}`,
@@ -812,6 +917,7 @@ export default function EpisodePage() {
     sceneName?: string;
     characterNames?: string[];
     referenceImageUrls?: string[];
+    referenceImageItems?: Array<{ url: string; label?: string }>;
     useImageToImage?: boolean;
   }): Promise<string | null> {
     try {
@@ -850,20 +956,28 @@ export default function EpisodePage() {
         startFrame: asset.startFramePrompt,
         endFrame: asset.endFramePrompt,
       };
-      const referenceImageUrls = getFrameReferenceItems(selectedShot, asset).map((x) => x.url);
-      if (!referenceImageUrls.length) {
-        alert("请先为当前镜头关联场景图或角色图，再生成关键帧/首尾帧。");
+      const allReferenceItems = getFrameReferenceItems(selectedShot, asset);
+      const referenceItems = getUsableFrameReferenceItems(selectedShot, asset);
+      if (!referenceItems.length) {
+        const hasDataUrlRef = allReferenceItems.some((x) => x.url?.startsWith("data:image/"));
+        alert(
+          hasDataUrlRef
+            ? "当前参考图是本地 data:image 格式，即梦图生图无法下载。请先使用可访问的 http/https 图片URL（例如AI生成结果）再生成。"
+            : "请先为当前镜头关联场景图或角色图，再生成关键帧/首尾帧。"
+        );
         return;
       }
+      const atMapping = referenceItems.map((x) => `${x.at}=${x.label}`).join("；");
       const aiUrl = await generateAIImage("shot", {
         name: `镜头${selectedShot.order + 1}`,
-        description: promptByType[frameType],
+        description: `${promptByType[frameType]}\n参考图绑定：${atMapping}`,
         cameraNote: selectedShot.cameraNote || "",
         shotType: shotTypeMap[frameType],
         sceneName: selectedScene?.name || "",
         characterNames: selectedCharacters.map((c) => c.name),
         useImageToImage: true,
-        referenceImageUrls,
+        referenceImageUrls: referenceItems.map((x) => x.url),
+        referenceImageItems: referenceItems.map((x) => ({ url: x.url, label: `${x.at} ${x.label}` })),
       });
       if (!aiUrl) return;
       const patch: Partial<ShotAssetState> =
@@ -1538,7 +1652,13 @@ export default function EpisodePage() {
                   <label className="mb-1 block text-sm text-[#c9d8f5]">背景故事</label>
                   <textarea className="h-28 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入背景故事" value={characterDraft.backstory} onChange={(e) => setCharacterDraft({ ...characterDraft, backstory: e.target.value })} />
                 </div>
-                <div className="mt-4 flex justify-end gap-2"><button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setCharacterDraft(null)}>取消</button><button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveCharacter}>确认</button></div>
+                <div className="mt-4 flex justify-end gap-2">
+                  {characterDraft.id && (
+                    <button type="button" className="rounded-lg bg-[#3b1f2a] px-3 py-2 text-sm text-[#ffb7c5] hover:bg-[#53283a]" onClick={deleteCharacterDraft}>删除</button>
+                  )}
+                  <button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setCharacterDraft(null)}>取消</button>
+                  <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveCharacter}>确认</button>
+                </div>
               </div>
             </div>
           </div>
@@ -1788,7 +1908,13 @@ export default function EpisodePage() {
                   <label className="mb-1 block text-sm text-[#c9d8f5]">场景描述</label>
                   <textarea className="h-[300px] w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入场景描述" value={sceneDraft.description} onChange={(e) => setSceneDraft({ ...sceneDraft, description: e.target.value })} />
                 </div>
-                <div className="mt-auto flex justify-end gap-2 pt-2"><button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setSceneDraft(null)}>取消</button><button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveScene}>确认</button></div>
+                <div className="mt-auto flex justify-end gap-2 pt-2">
+                  {sceneDraft.id && (
+                    <button type="button" className="rounded-lg bg-[#3b1f2a] px-3 py-2 text-sm text-[#ffb7c5] hover:bg-[#53283a]" onClick={deleteSceneDraft}>删除</button>
+                  )}
+                  <button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setSceneDraft(null)}>取消</button>
+                  <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveScene}>确认</button>
+                </div>
               </div>
             </div>
           </div>

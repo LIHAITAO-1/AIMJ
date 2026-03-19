@@ -5,6 +5,7 @@ import { STORYBOARD_PROMPT_RULES } from "@/lib/promptTemplates";
 type Req = {
   script: string;
   sceneNames: string[];
+  sceneCatalog?: Array<{ name: string; description?: string }>;
   characterNames: string[];
   stylePrompt?: string;
 };
@@ -13,6 +14,7 @@ type ShotOut = {
   scriptLine: string;
   cameraNote: string;
   durationSec: number;
+  storyDescription?: string;
   sceneName: string;
   characterNames: string[];
   shotType?: string;
@@ -40,15 +42,16 @@ function fallbackShots(script: string, sceneNames: string[], characterNames: str
   return source.map((line, i) => ({
     scriptLine: line.slice(0, 200),
     cameraNote: ["中景固定镜头", "特写推近", "跟拍摇镜"][i % 3],
-    durationSec: 3,
+    durationSec: 5,
+    storyDescription: `该镜头围绕“${line.slice(0, 36)}”展开，明确情绪目标与叙事推进点，保证与前后镜头剧情连续。`,
     sceneName: sceneNames[i % Math.max(1, sceneNames.length)] || "",
     characterNames: characterNames.slice(0, 2),
     shotType: ["关键帧", "首帧", "尾帧"][i % 3],
     angle: ["平视", "低角度", "高角度"][i % 3],
     movement: ["静止", "推近", "跟拍"][i % 3],
     lens: ["远景", "中景", "近景"][i % 3],
-    visualDescription: `画面围绕“${line.slice(0, 20)}”展开，强调主体与环境层次，保持光影连续。`,
-    actionDescription: "角色动作与情绪逐步推进，衔接下一个镜头。",
+    visualDescription: `画面围绕“${line.slice(0, 20)}”展开，强调前中后景层次、主体位置、环境光线变化与关键道具，确保镜头语言清晰并可直接用于关键帧生成。`,
+    actionDescription: "角色动作与情绪逐步推进，明确起始动作、中段变化和收束状态，与下一个镜头动作方向连续衔接。",
     sfx: "环境氛围音",
     bgm: "低强度情绪音乐",
     dialogue: "",
@@ -64,6 +67,7 @@ export async function POST(req: NextRequest) {
     if (!script) return NextResponse.json({ error: "剧本为空" }, { status: 400 });
 
     const sceneNames = Array.isArray(body.sceneNames) ? body.sceneNames : [];
+    const sceneCatalog = Array.isArray(body.sceneCatalog) ? body.sceneCatalog : [];
     const characterNames = Array.isArray(body.characterNames) ? body.characterNames : [];
     const stylePrompt = (body.stylePrompt || "").trim();
 
@@ -75,13 +79,13 @@ export async function POST(req: NextRequest) {
       [
         {
           role: "system",
-          content: `你是短剧分镜导演助手。请严格按JSON输出：{ shots: [{ scriptLine, cameraNote, durationSec, sceneName, characterNames, shotType, angle, movement, lens, visualDescription, actionDescription, sfx, bgm, dialogue, imagePrompt, videoPrompt }] }。\n${STORYBOARD_PROMPT_RULES}\n每个镜头都要详细：visualDescription与actionDescription建议80~220字，imagePrompt与videoPrompt要可直接用于文生图/文生视频。保持镜头之间时序连贯与动作连续。characterNames 只填写该镜头画面里“明确出场/可见/正在动作”的角色，禁止把仅在上下文提及但未出场的角色写入。不要输出任何额外文本。${stylePrompt ? `\n全局风格约束：${stylePrompt}` : ""}`,
+          content: `你是短剧分镜导演助手。请严格按JSON输出：{ shots: [{ scriptLine, cameraNote, durationSec, storyDescription, sceneName, characterNames, shotType, angle, movement, lens, visualDescription, actionDescription, sfx, bgm, dialogue, imagePrompt, videoPrompt }] }。\n${STORYBOARD_PROMPT_RULES}\n每个镜头都要详细：storyDescription建议80~180字（说明该镜头剧情推进与情绪目标）；visualDescription与actionDescription建议120~260字，必须包含构图层次、主体位置、光照信息、关键道具、动作阶段；imagePrompt与videoPrompt要可直接用于文生图/文生视频。保持镜头之间时序连贯与动作连续。durationSec尽量为5秒，除非剧情节奏明显需要4秒或6秒。sceneName必须严格从可用场景中选择，并根据场景描述匹配最准确场景。characterNames 只填写该镜头画面里“明确出场/可见/正在动作”的角色，禁止把仅在上下文提及但未出场的角色写入。不要输出任何额外文本。${stylePrompt ? `\n全局风格约束：${stylePrompt}` : ""}`,
         },
         {
           role: "user",
           content: `剧本：\n${script}\n\n可用角色：${characterNames.join("、") || "无"}\n可用场景：${
             sceneNames.join("、") || "无"
-          }\n全局风格提示词：${stylePrompt || "无"}`,
+          }\n场景详情：\n${sceneCatalog.map((s) => `- ${s.name}：${s.description || "无描述"}`).join("\n") || "无"}\n全局风格提示词：${stylePrompt || "无"}`,
         },
       ],
       fallback

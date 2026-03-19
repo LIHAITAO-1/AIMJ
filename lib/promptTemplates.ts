@@ -17,7 +17,7 @@ export const STORYBOARD_PROMPT_RULES = `
 为每个镜头输出：
 1) scriptLine: 对应剧本中的一句或一小段原文
 2) cameraNote: 具体运镜（如：推近、拉远、摇镜、跟拍、俯拍、特写等）
-3) durationSec: 2-5秒整数
+3) durationSec: 4-6秒整数（默认5秒）
 4) sceneName: 使用已提供场景名称之一
 5) characterNames: 使用已提供角色名称列表（可空）
 `.trim();

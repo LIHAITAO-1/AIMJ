@@ -16,6 +16,7 @@ type Req = {
   sceneName?: string;
   characterNames?: string[];
   referenceImageUrls?: string[];
+  referenceImageItems?: Array<{ url: string; label?: string }>;
   useImageToImage?: boolean;
 };
 
@@ -80,18 +81,28 @@ export async function POST(req: NextRequest) {
     const isSquare = kind === "character" || kind === "scene";
     const width = isSquare ? 1024 : 1280;
     const height = isSquare ? 1024 : 720;
+    const refItems = Array.isArray(body.referenceImageItems) ? body.referenceImageItems : [];
+    const httpRefItems = refItems.filter((x) => /^https?:\/\//.test(x.url || ""));
     const canUseImageToImage =
       kind === "shot" &&
       body.useImageToImage === true &&
-      Array.isArray(body.referenceImageUrls) &&
-      body.referenceImageUrls.length > 0;
+      (httpRefItems.length > 0 ||
+        (Array.isArray(body.referenceImageUrls) && body.referenceImageUrls.some((x) => /^https?:\/\//.test(x))));
+    const i2iGuide =
+      canUseImageToImage && httpRefItems.length
+        ? ` reference binding: ${httpRefItems
+            .map((x, i) => `@${i + 1}=${x.label || `reference-${i + 1}`}`)
+            .join("; ")}. strictly match generation content with these @ references.`
+        : "";
     let result;
     if (canUseImageToImage) {
       result = await callJimengImage2Image({
-        prompt,
+        prompt: `${prompt}${i2iGuide}`.trim(),
         width,
         height,
-        referenceImageUrls: body.referenceImageUrls || [],
+        referenceImageUrls: httpRefItems.length
+          ? httpRefItems.map((x) => x.url)
+          : (body.referenceImageUrls || []).filter((x) => /^https?:\/\//.test(x)),
         seed: Date.now(),
       });
     } else {

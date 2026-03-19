@@ -59,8 +59,8 @@ export default function HomeDashboard({
       db.scenes.where("dramaId").anyOf(ids).reverse().sortBy("updatedAt"),
       db.chapters.where("dramaId").anyOf(ids).toArray(),
     ]);
-    setCharacterAssets(chars);
-    setSceneAssets(scs);
+    setCharacterAssets(chars.filter((c) => c.images.some((img) => !!img.url)));
+    setSceneAssets(scs.filter((s) => !!s.imageUrl));
     const countMap: Record<string, number> = {};
     for (const ch of chs) countMap[ch.dramaId] = (countMap[ch.dramaId] || 0) + 1;
     setEpisodeCountByDrama(countMap);

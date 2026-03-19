@@ -40,6 +40,7 @@ function normalizeCharacterDescription(text: string) {
     .replace(/\s+/g, " ")
     .replace(/，{2,}/g, "，")
     .replace(/^，|，$/g, "")
+    .replace(/适合文生图/g, "")
     .trim();
   return /纯色背景|纯背景|单色背景/.test(cleaned)
     ? cleaned
@@ -51,7 +52,8 @@ function normalizeSceneDescription(text: string) {
   if (!src) return "场景环境信息待补充，不出现人物。";
   const cleaned = src
     .replace(/(人物|角色|行人|路人|人群|男女老少|主角|配角|肖像|半身|全身)/g, "主体元素")
-    .replace(/(出现人物|有人物|可见人物|有人)/g, "不出现人物");
+    .replace(/(出现人物|有人物|可见人物|有人)/g, "不出现人物")
+    .replace(/适合文生图/g, "");
   return /不出现人物|无人|无人物/.test(cleaned) ? cleaned : `${cleaned}。要求：不出现人物。`;
 }
 
