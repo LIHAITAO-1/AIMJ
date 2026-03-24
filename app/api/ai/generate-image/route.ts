@@ -48,6 +48,7 @@ export async function POST(req: NextRequest) {
     const stylePrefixForCharacterOrShot = body.stylePrompt?.trim() ? `style constraint: ${body.stylePrompt?.trim()}; ` : "";
     const stylePrefixForScene = styleForScene ? `style constraint: ${styleForScene}; ` : "";
     const isShotImageToImage = kind === "shot" && body.useImageToImage === true;
+    const visibleCharacters = (body.characterNames || []).filter(Boolean);
     const basePrompt =
       kind === "character"
         ? `${stylePrefixForCharacterOrShot}${CHARACTER_FULL_BODY_PROMPT}. hard constraints: full-body front-facing portrait, standing pose, aspect ratio 1:1. character name: ${name}; age: ${body.ageGroup || "未知"}; gender: ${
@@ -58,39 +59,48 @@ export async function POST(req: NextRequest) {
           : isShotImageToImage
             ? `${stylePrefixForCharacterOrShot}cinematic frame composition. shot type: ${body.shotType || "关键帧"}; camera: ${
                 body.cameraNote || "cinematic fixed shot"
-              }; motion intent: ${description}. hard constraints: strictly follow the referenced images for scene and characters, keep identity consistency, no extra unrelated people.`
+              }; visible characters: ${visibleCharacters.join(", ") || "none"}; motion intent: ${description}. hard constraints: strictly follow the referenced images for scene and characters, keep identity consistency, no extra unrelated people${
+                visibleCharacters.length ? `, and all listed visible characters must appear: ${visibleCharacters.join(", ")}` : ""
+              }.`
             : `${stylePrefixForCharacterOrShot}${SCENE_IMAGE_PROMPT}. shot type: ${body.shotType || "关键帧"}; scene name: ${
                 body.sceneName || name
               }; related characters: ${(body.characterNames || []).join(", ")}; camera: ${
                 body.cameraNote || "cinematic fixed shot"
               }; detailed shot description: ${description}`;
-
-    const optimized = await deepseekChatJson<PromptResp>(
-      [
-        {
-          role: "system",
-          content:
-            "你是文生图提示词优化助手。请把用户输入整理为简洁、可直接用于图像生成的英文prompt。只返回JSON：{ prompt: string }。",
-        },
-        { role: "user", content: basePrompt },
-      ],
-      { prompt: basePrompt }
-    );
-
-    const prompt = (optimized.prompt || basePrompt).trim().slice(0, 1200);
+    const prompt = isShotImageToImage
+      ? basePrompt.trim().slice(0, 1200)
+      : (
+          await deepseekChatJson<PromptResp>(
+            [
+              {
+                role: "system",
+                content:
+                  "你是文生图提示词优化助手。请把用户输入整理为简洁、可直接用于图像生成的英文prompt。只返回JSON：{ prompt: string }。",
+              },
+              { role: "user", content: basePrompt },
+            ],
+            { prompt: basePrompt }
+          )
+        ).prompt?.trim().slice(0, 1200) || basePrompt.trim().slice(0, 1200);
     const isSquare = kind === "character" || kind === "scene";
     const width = isSquare ? 1024 : 1280;
     const height = isSquare ? 1024 : 720;
     const refItems = Array.isArray(body.referenceImageItems) ? body.referenceImageItems : [];
-    const httpRefItems = refItems.filter((x) => /^https?:\/\//.test(x.url || ""));
+    const normalizedRefItems = refItems.filter((x) => {
+      const u = (x.url || "").trim();
+      return /^https?:\/\//.test(u) || u.startsWith("data:image/");
+    });
+    const normalizedRefUrls = (Array.isArray(body.referenceImageUrls) ? body.referenceImageUrls : []).filter((x) => {
+      const u = (x || "").trim();
+      return /^https?:\/\//.test(u) || u.startsWith("data:image/");
+    });
     const canUseImageToImage =
       kind === "shot" &&
       body.useImageToImage === true &&
-      (httpRefItems.length > 0 ||
-        (Array.isArray(body.referenceImageUrls) && body.referenceImageUrls.some((x) => /^https?:\/\//.test(x))));
+      (normalizedRefItems.length > 0 || normalizedRefUrls.length > 0);
     const i2iGuide =
-      canUseImageToImage && httpRefItems.length
-        ? ` reference binding: ${httpRefItems
+      canUseImageToImage && normalizedRefItems.length
+        ? ` reference binding: ${normalizedRefItems
             .map((x, i) => `@${i + 1}=${x.label || `reference-${i + 1}`}`)
             .join("; ")}. strictly match generation content with these @ references.`
         : "";
@@ -100,9 +110,7 @@ export async function POST(req: NextRequest) {
         prompt: `${prompt}${i2iGuide}`.trim(),
         width,
         height,
-        referenceImageUrls: httpRefItems.length
-          ? httpRefItems.map((x) => x.url)
-          : (body.referenceImageUrls || []).filter((x) => /^https?:\/\//.test(x)),
+        referenceImageUrls: normalizedRefItems.length ? normalizedRefItems.map((x) => x.url) : normalizedRefUrls,
         seed: Date.now(),
       });
     } else {
@@ -117,7 +125,7 @@ export async function POST(req: NextRequest) {
       const rawText = JSON.stringify(result.raw || {});
       const snippet = rawText.slice(0, 600);
       throw new Error(
-        `即梦返回成功但未解析到图片地址。请检查：JIMENG_REQ_KEY_TEXT2IMG 是否正确、Action/Version 是否可用于文生图、账号是否已开通即梦文生图权限。raw=${snippet}`
+        `即梦返回成功但未解析到图片地址。请检查：${canUseImageToImage ? "JIMENG_REQ_KEY_IMG2IMG（图生图）" : "JIMENG_REQ_KEY_TEXT2IMG（文生图）"} 是否正确、Action/Version 是否匹配当前能力。raw=${snippet}`
       );
     }
 
@@ -133,8 +141,19 @@ export async function POST(req: NextRequest) {
       {
         error: message,
         need:
-          message.includes("JIMENG_REQ_KEY_TEXT2IMG") || message.includes("Missing environment variable")
-            ? ["VOLC_ACCESS_KEY_ID", "VOLC_SECRET_ACCESS_KEY", "JIMENG_REQ_KEY_TEXT2IMG", "JIMENG_ACTION_SUBMIT", "JIMENG_VERSION_SUBMIT", "JIMENG_ACTION_GET_RESULT", "JIMENG_VERSION_GET_RESULT"]
+          message.includes("JIMENG_REQ_KEY_TEXT2IMG") ||
+          message.includes("JIMENG_REQ_KEY_IMG2IMG") ||
+          message.includes("Missing environment variable")
+            ? [
+                "VOLC_ACCESS_KEY_ID",
+                "VOLC_SECRET_ACCESS_KEY",
+                "JIMENG_REQ_KEY_TEXT2IMG",
+                "JIMENG_REQ_KEY_IMG2IMG",
+                "JIMENG_ACTION_SUBMIT",
+                "JIMENG_VERSION_SUBMIT",
+                "JIMENG_ACTION_GET_RESULT",
+                "JIMENG_VERSION_GET_RESULT",
+              ]
             : undefined,
       },
       { status: 500 }

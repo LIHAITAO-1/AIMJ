@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getJimengVideoResult, JimengVideoMode } from "@/lib/jimeng";
+import { coerceJimengVideoResolution, getJimengVideoResult, JimengVideoMode, JimengVideoResolution } from "@/lib/jimeng";
 
 interface ReqBody {
   taskId: string;
   mode?: JimengVideoMode;
+  resolution?: JimengVideoResolution;
 }
 
 export async function POST(req: NextRequest) {
@@ -13,9 +14,18 @@ export async function POST(req: NextRequest) {
     if (!taskId) {
       return NextResponse.json({ error: "缺少 taskId 参数" }, { status: 400 });
     }
-    const result = await getJimengVideoResult(taskId, body.mode);
+    const resolution = coerceJimengVideoResolution(body.resolution);
+    const result = await getJimengVideoResult(taskId, body.mode, resolution);
     if (result.videoUrl) {
       return NextResponse.json({ ok: true, status: "ready", videoUrl: result.videoUrl, result: result.raw });
+    }
+    if (result.failed) {
+      return NextResponse.json({
+        ok: true,
+        status: "failed",
+        error: result.failMessage || "视频生成失败",
+        result: result.raw,
+      });
     }
     return NextResponse.json({ ok: true, status: "processing", result: result.raw });
   } catch (error) {

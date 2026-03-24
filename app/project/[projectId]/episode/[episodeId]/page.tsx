@@ -1,8 +1,10 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import Hls from "hls.js";
 import { db } from "@/lib/db";
+import { formatJimengVideoErrorForUser } from "@/lib/jimeng-errors";
 import { seededImageUrl } from "@/lib/aiExtract";
 import { getStylePromptByPresetId } from "@/lib/stylePrompt";
 import type { Chapter, Character, Drama, Scene, Shot, Work } from "@/lib/types";
@@ -36,9 +38,11 @@ type SceneDraft = {
 
 type FrameType = "keyframe" | "startFrame" | "endFrame";
 type RefMode = "single" | "first-last";
-type Resolution = "480p" | "720p" | "1080p";
+/** 即梦：720p / 1080p；MiniMax：768p / 1080p */
+type Resolution = "720p" | "768p" | "1080p";
 type VideoAspectRatio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
 type JimengMode = "text2video" | "image2video-first" | "image2video-first-last" | "image2video-camera";
+type VideoGenProvider = "jimeng" | "minimax";
 
 type ShotAssetState = {
   keyframeUrl?: string;
@@ -66,6 +70,8 @@ type ShotAssetState = {
   singleRefUrl?: string;
   startRefUrl?: string;
   endRefUrl?: string;
+  /** 开启后视频接口只送短 prompt，减少「Text Risk」类风控误杀（图生视频仍以参考图为主） */
+  compactVideoRiskPrompt?: boolean;
 };
 
 type FrameReferenceItem = {
@@ -74,6 +80,29 @@ type FrameReferenceItem = {
   source: "scene" | "character";
 };
 
+function coerceResolutionForVideoModel(videoModel: string, resolution: string | undefined): Resolution {
+  const isMini = videoModel === "MiniMax视频";
+  let r = String(resolution || "");
+  if (r === "480p") r = isMini ? "768p" : "720p";
+  if (isMini) {
+    if (r === "1080p") return "1080p";
+    if (r === "768p") return "768p";
+    return "768p";
+  }
+  if (r === "1080p") return "1080p";
+  return "720p";
+}
+
+function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetState>): Record<string, ShotAssetState> {
+  const out: Record<string, ShotAssetState> = {};
+  for (const [id, a] of Object.entries(parsed)) {
+    if (!a || typeof a !== "object") continue;
+    const vm = a.videoModel || "即梦视频";
+    out[id] = { ...a, resolution: coerceResolutionForVideoModel(vm, a.resolution as string) };
+  }
+  return out;
+}
+
 function readFileAsDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -81,6 +110,28 @@ function readFileAsDataURL(file: File): Promise<string> {
     reader.onerror = () => reject(new Error("文件读取失败"));
     reader.readAsDataURL(file);
   });
+}
+
+async function uploadDataUrlToCloud(dataUrl: string, filename: string): Promise<string | null> {
+  try {
+    const res = await fetch("/api/storage/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataUrl, filename }),
+    });
+    const data = await res.json();
+    if (!res.ok) return null;
+    return data.url || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readFileAsCloudUrl(file: File, fallbackPrefix: string): Promise<string> {
+  const dataUrl = await readFileAsDataURL(file);
+  const ext = file.name.split(".").pop() || "png";
+  const cloudUrl = await uploadDataUrlToCloud(dataUrl, `${fallbackPrefix}.${ext}`);
+  return cloudUrl || dataUrl;
 }
 
 function svgPlaceholderDataUrl(title: string, width = 768, height = 1024) {
@@ -116,10 +167,6 @@ function appendProjectStyleToDescription(description: string, projectStylePrompt
   const line = `项目风格提示词：${style}`;
   if (cleanedDesc.includes(line)) return cleanedDesc;
   return cleanedDesc ? `${cleanedDesc}\n${line}` : line;
-}
-
-function isHttpUrl(url?: string) {
-  return !!url && /^https?:\/\//.test(url);
 }
 
 export default function EpisodePage() {
@@ -165,9 +212,16 @@ export default function EpisodePage() {
   const [draftCharacterGenerating, setDraftCharacterGenerating] = useState(false);
   const [draftSceneGenerating, setDraftSceneGenerating] = useState(false);
   const [videoGeneratingShotIds, setVideoGeneratingShotIds] = useState<string[]>([]);
-  const [pendingVideoTasks, setPendingVideoTasks] = useState<Record<string, { taskId: string; mode: JimengMode }>>({});
+  const [pendingVideoTasks, setPendingVideoTasks] = useState<
+    Record<string, { taskId: string; mode: JimengMode; resolution: Resolution; provider: VideoGenProvider }>
+  >({});
   const [videoGeneratingStartedAt, setVideoGeneratingStartedAt] = useState<Record<string, number>>({});
   const [videoGeneratingNow, setVideoGeneratingNow] = useState<number>(Date.now());
+  /** 与 state 同步，供轮询 interval 读取最新任务，避免闭包陈旧 */
+  const pendingVideoTasksRef = useRef(pendingVideoTasks);
+  pendingVideoTasksRef.current = pendingVideoTasks;
+  const videoGeneratingStartedAtRef = useRef(videoGeneratingStartedAt);
+  videoGeneratingStartedAtRef.current = videoGeneratingStartedAt;
   const [characterLibrary, setCharacterLibrary] = useState<Character[]>([]);
   const [sceneLibrary, setSceneLibrary] = useState<Scene[]>([]);
   const [characterLibraryOpen, setCharacterLibraryOpen] = useState(false);
@@ -175,6 +229,10 @@ export default function EpisodePage() {
   const [characterLibraryMode, setCharacterLibraryMode] = useState<"add" | "draft">("add");
   const [sceneLibraryMode, setSceneLibraryMode] = useState<"add" | "draft">("add");
   const [materialPreview, setMaterialPreview] = useState<{ url: string; label: string } | null>(null);
+  /** 主预览区：链接非真正视频（如误存封面图）或浏览器无法解码 */
+  const [previewVideoBad, setPreviewVideoBad] = useState(false);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewHlsRef = useRef<Hls | null>(null);
 
   async function refreshAll() {
     const [p, ep, chars, scs, sts, wks, allChars, allScenes] = await Promise.all([
@@ -254,6 +312,47 @@ export default function EpisodePage() {
   );
   const currentAsset = getShotAsset(selectedShot);
 
+  /** 媒体预览：m3u8 在 Chrome 需 Hls.js；普通 mp4 等直接赋 src */
+  useEffect(() => {
+    const url = selectedShot?.videoFragmentUrl?.trim();
+    const video = previewVideoRef.current;
+    if (previewHlsRef.current) {
+      previewHlsRef.current.destroy();
+      previewHlsRef.current = null;
+    }
+    if (!url || !video) return;
+
+    setPreviewVideoBad(false);
+    video.removeAttribute("src");
+    video.load();
+
+    const isM3u8 = /\.m3u8(\?|#|$)/i.test(url);
+    if (isM3u8) {
+      if (Hls.isSupported()) {
+        const hls = new Hls({ enableWorker: true });
+        previewHlsRef.current = hls;
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data.fatal) setPreviewVideoBad(true);
+        });
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = url;
+      } else {
+        setPreviewVideoBad(true);
+      }
+    } else {
+      video.src = url;
+    }
+
+    return () => {
+      if (previewHlsRef.current) {
+        previewHlsRef.current.destroy();
+        previewHlsRef.current = null;
+      }
+    };
+  }, [selectedShot?.videoFragmentUrl, selectedShot?.id]);
+
   useEffect(() => {
     refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -266,7 +365,7 @@ export default function EpisodePage() {
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, ShotAssetState>;
         if (parsed && typeof parsed === "object") {
-          setShotAssets(parsed);
+          setShotAssets(migrateShotAssetsFromStorage(parsed));
         }
       } else {
         setShotAssets({});
@@ -325,39 +424,116 @@ export default function EpisodePage() {
   }, [selectedShot?.id, shotAssets]);
 
   useEffect(() => {
-    const entries = Object.entries(pendingVideoTasks);
-    if (!entries.length) return;
+    if (!Object.keys(pendingVideoTasks).length) return;
+    const VIDEO_POLL_MS = 3000;
+    const VIDEO_MAX_WAIT_MS = 15 * 60 * 1000;
+    const MAX_QUERY_FAILS = 12;
+    const queryFailByShot: Record<string, number> = {};
+
+    function clearVideoWait(shotId: string) {
+      setPendingVideoTasks((prev) => {
+        const next = { ...prev };
+        delete next[shotId];
+        return next;
+      });
+      setVideoGeneratingShotIds((prev) => prev.filter((id) => id !== shotId));
+      setVideoGeneratingStartedAt((prev) => {
+        const next = { ...prev };
+        delete next[shotId];
+        return next;
+      });
+    }
+
     const timer = setInterval(async () => {
-      for (const [shotId, task] of entries) {
+      const tasks = pendingVideoTasksRef.current;
+      const started = videoGeneratingStartedAtRef.current;
+      const nowMs = Date.now();
+      for (const [shotId, task] of Object.entries(tasks)) {
+        const t0 = started[shotId];
+        if (t0 && nowMs - t0 > VIDEO_MAX_WAIT_MS) {
+          clearVideoWait(shotId);
+          alert(
+            `镜头视频生成已超过 ${VIDEO_MAX_WAIT_MS / 60000} 分钟仍未返回结果。\n` +
+              "云端队列可能较慢或任务异常（即梦：火山控制台；MiniMax：开放平台任务列表），请稍后重试或检查密钥/余额。"
+          );
+          continue;
+        }
         try {
-          const res = await fetch("/api/jimeng/video/result", {
+          const resultUrl =
+            task.provider === "minimax" ? "/api/minimax/video/result" : "/api/jimeng/video/result";
+          const resultBody =
+            task.provider === "minimax"
+              ? JSON.stringify({ taskId: task.taskId })
+              : JSON.stringify({
+                  taskId: task.taskId,
+                  mode: task.mode,
+                  resolution: task.resolution,
+                });
+          const res = await fetch(resultUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ taskId: task.taskId, mode: task.mode }),
+            body: resultBody,
           });
           const data = await res.json();
-          if (!res.ok || !data.ok) continue;
+          if (!res.ok || !data.ok) {
+            const errText = typeof data.error === "string" ? data.error : JSON.stringify(data.error || "");
+            let immediateStop = false;
+            let friendly = errText;
+            try {
+              const j = JSON.parse(errText) as { code?: number; message?: string };
+              const jm = String(j.message ?? "");
+              if (
+                j.code === 50521 ||
+                /antidirt|text\s*risk|not\s*pass/i.test(jm) ||
+                /text\s*risk|not\s*pass/i.test(errText)
+              ) {
+                immediateStop = true;
+                friendly =
+                  "未通过即梦「文本/内容风控」（如 Text Risk Not Pass、Antidirt），与分辨率无关。\n请改写剧情、台词、镜头描述、风格词等后重试。\n" +
+                  (jm ? `接口：${jm}` : errText);
+              }
+            } catch {
+              if (/50521|antidirt|text\s*risk|not\s*pass/i.test(errText)) {
+                immediateStop = true;
+                friendly =
+                  "未通过即梦「文本/内容风控」。请修改剧情/台词中的敏感表述后重试。\n" + errText;
+              }
+            }
+            if (immediateStop) {
+              clearVideoWait(shotId);
+              alert(friendly);
+              continue;
+            }
+            queryFailByShot[shotId] = (queryFailByShot[shotId] || 0) + 1;
+            if (queryFailByShot[shotId] >= MAX_QUERY_FAILS) {
+              clearVideoWait(shotId);
+              alert(
+                `查询视频生成结果连续失败：${formatJimengVideoErrorForUser(String(data.error || res.statusText || "未知错误"))}\n请检查网络、即梦 AK/SK+Action 或 MiniMAX_API_KEY。`
+              );
+            }
+            continue;
+          }
+          queryFailByShot[shotId] = 0;
+          if (data.status === "failed") {
+            clearVideoWait(shotId);
+            alert(`视频生成失败：${formatJimengVideoErrorForUser(String(data.error || "即梦返回任务失败"))}`);
+            continue;
+          }
           if (data.status === "ready" && data.videoUrl) {
             const now = new Date().toISOString();
             await db.shots.update(shotId, { videoFragmentUrl: data.videoUrl, updatedAt: now });
             setShots((prev) => prev.map((s) => (s.id === shotId ? { ...s, videoFragmentUrl: data.videoUrl, updatedAt: now } : s)));
-            setPendingVideoTasks((prev) => {
-              const next = { ...prev };
-              delete next[shotId];
-              return next;
-            });
-            setVideoGeneratingShotIds((prev) => prev.filter((id) => id !== shotId));
-            setVideoGeneratingStartedAt((prev) => {
-              const next = { ...prev };
-              delete next[shotId];
-              return next;
-            });
+            clearVideoWait(shotId);
           }
         } catch {
-          // ignore polling errors and retry next tick
+          queryFailByShot[shotId] = (queryFailByShot[shotId] || 0) + 1;
+          if (queryFailByShot[shotId] >= MAX_QUERY_FAILS) {
+            clearVideoWait(shotId);
+            alert("查询视频结果时网络异常次数过多，已停止等待。请检查网络后重新生成。");
+          }
         }
       }
-    }, 3000);
+    }, VIDEO_POLL_MS);
     return () => clearInterval(timer);
   }, [pendingVideoTasks]);
 
@@ -369,9 +545,17 @@ export default function EpisodePage() {
     return () => clearInterval(timer);
   }, [videoGeneratingShotIds.length]);
 
+  useEffect(() => {
+    setPreviewVideoBad(false);
+  }, [selectedShotId, selectedShot?.videoFragmentUrl]);
+
   function buildShotImagePrompt(shot: Shot, frameKind: "关键帧" | "首帧" | "尾帧") {
     const shotType = shot.narration?.match(/镜头类型：([^\n]+)/)?.[1] || frameKind;
     const story = parseNarraLine(shot.narration || "", "剧情描述");
+    const visibleCharacterNames = getEffectiveShotCharacterIds(shot)
+      .map((id) => characters.find((c) => c.id === id)?.name)
+      .filter(Boolean)
+      .join("、");
     const frameIntent =
       frameKind === "首帧"
         ? "这是视频开头画面，强调建立场景、角色入画姿态与初始情绪。"
@@ -382,8 +566,12 @@ export default function EpisodePage() {
       `镜头类型：${shotType}（${frameKind}）`,
       `剧情描述：${story || shot.scriptLine}`,
       `剧情片段：${shot.scriptLine}`,
+      `出场角色：${visibleCharacterNames || "无（空镜头）"}`,
       `运镜：${shot.cameraNote || "中景固定镜头"}`,
       frameIntent,
+      visibleCharacterNames
+        ? "硬性约束：画面必须包含“出场角色”中的全部角色，并保持与对应角色参考图一致。"
+        : "硬性约束：当前为空镜头，不要生成人物。",
       "请仅依据参考图进行构图与主体融合，保持角色身份一致与场景结构一致，禁止引入无关人物，禁止水印和文字。",
     ]
       .filter(Boolean)
@@ -442,9 +630,10 @@ export default function EpisodePage() {
       movement: mainMeta.movement || "静止",
       angle: mainMeta.angle || "平视",
       refMode: "single",
-      resolution: "480p",
+      resolution: "720p",
       videoAspectRatio: projectRatio,
       durationSec: Math.max(2, Math.round(shot.durationMs / 1000) || 3),
+      compactVideoRiskPrompt: false,
     };
   }
 
@@ -455,15 +644,7 @@ export default function EpisodePage() {
 
   function getFrameReferenceItems(shot: Shot, asset: ShotAssetState): FrameReferenceItem[] {
     const list: FrameReferenceItem[] = [];
-    const scene = scenes.find((x) => x.id === shot.sceneId);
-    const sceneUrl = asset.backgroundOverrideUrl || scene?.imageUrl;
-    if (sceneUrl) {
-      list.push({
-        label: scene?.name ? `场景：${scene.name}` : "场景参考",
-        url: sceneUrl,
-        source: "scene",
-      });
-    }
+    // 先放角色参考，再放场景参考，增强角色约束权重。
     for (const c of getEffectiveShotCharacterIds(shot)
       .map((id) => characters.find((x) => x.id === id))
       .filter(Boolean) as Character[]) {
@@ -475,13 +656,20 @@ export default function EpisodePage() {
         source: "character",
       });
     }
+    const scene = scenes.find((x) => x.id === shot.sceneId);
+    const sceneUrl = asset.backgroundOverrideUrl || scene?.imageUrl;
+    if (sceneUrl) {
+      list.push({
+        label: scene?.name ? `场景：${scene.name}` : "场景参考",
+        url: sceneUrl,
+        source: "scene",
+      });
+    }
     return list;
   }
 
   function getUsableFrameReferenceItems(shot: Shot, asset: ShotAssetState): Array<FrameReferenceItem & { at: string }> {
-    return getFrameReferenceItems(shot, asset)
-      .filter((x) => isHttpUrl(x.url))
-      .map((x, i) => ({ ...x, at: `@${i + 1}` }));
+    return getFrameReferenceItems(shot, asset).map((x, i) => ({ ...x, at: `@${i + 1}` }));
   }
 
   function updateShotAsset(shotId: string, patch: Partial<ShotAssetState>) {
@@ -956,18 +1144,24 @@ export default function EpisodePage() {
         startFrame: asset.startFramePrompt,
         endFrame: asset.endFramePrompt,
       };
-      const allReferenceItems = getFrameReferenceItems(selectedShot, asset);
       const referenceItems = getUsableFrameReferenceItems(selectedShot, asset);
       if (!referenceItems.length) {
-        const hasDataUrlRef = allReferenceItems.some((x) => x.url?.startsWith("data:image/"));
-        alert(
-          hasDataUrlRef
-            ? "当前参考图是本地 data:image 格式，即梦图生图无法下载。请先使用可访问的 http/https 图片URL（例如AI生成结果）再生成。"
-            : "请先为当前镜头关联场景图或角色图，再生成关键帧/首尾帧。"
-        );
+        alert("请先为当前镜头关联场景图或角色图，再生成关键帧/首尾帧。");
         return;
       }
-      const atMapping = referenceItems.map((x) => `${x.at}=${x.label}`).join("；");
+      const uploadedReferenceItems = await Promise.all(
+        referenceItems.map(async (item, idx) => {
+          if (item.url.startsWith("data:image/")) {
+            const cloudUrl = await uploadDataUrlToCloud(
+              item.url,
+              `shot_${selectedShot.id}_${idx + 1}.png`
+            );
+            return { ...item, url: cloudUrl || item.url };
+          }
+          return item;
+        })
+      );
+      const atMapping = uploadedReferenceItems.map((x) => `${x.at}=${x.label}`).join("；");
       const aiUrl = await generateAIImage("shot", {
         name: `镜头${selectedShot.order + 1}`,
         description: `${promptByType[frameType]}\n参考图绑定：${atMapping}`,
@@ -976,8 +1170,8 @@ export default function EpisodePage() {
         sceneName: selectedScene?.name || "",
         characterNames: selectedCharacters.map((c) => c.name),
         useImageToImage: true,
-        referenceImageUrls: referenceItems.map((x) => x.url),
-        referenceImageItems: referenceItems.map((x) => ({ url: x.url, label: `${x.at} ${x.label}` })),
+        referenceImageUrls: uploadedReferenceItems.map((x) => x.url),
+        referenceImageItems: uploadedReferenceItems.map((x) => ({ url: x.url, label: `${x.at} ${x.label}` })),
       });
       if (!aiUrl) return;
       const patch: Partial<ShotAssetState> =
@@ -1008,33 +1202,47 @@ export default function EpisodePage() {
         : asset.singleRefUrl
           ? "image2video-first"
           : "text2video";
-    const prompt = [
-      projectStylePrompt ? `全局风格：${projectStylePrompt}` : "",
-      `关联场景：${linkedScene?.name || "未绑定"}。${linkedScene?.description || ""}`,
-      `关联角色：${linkedCharacterNames || "无"}`,
-      `剧情片段：${shot.scriptLine || ""}`,
-      `镜头备注：${shot.cameraNote || ""}`,
-      asset.videoPrompt,
-      `动作描述：${asset.actionPrompt}`,
-      `景别：${asset.lens}`,
-      `运镜：${asset.movement}`,
-      `角度：${asset.angle}`,
-      `画幅比例：${asset.videoAspectRatio}`,
-      `清晰度：${asset.resolution}`,
-      `参考图模式：${asset.refMode === "first-last" ? "首尾帧" : "单图"}`,
-      asset.refMode === "single" && asset.singleRefUrl ? `参考图(单图)：${asset.singleRefUrl}` : "",
-      asset.refMode === "first-last" && asset.startRefUrl ? `参考图(首帧)：${asset.startRefUrl}` : "",
-      asset.refMode === "first-last" && asset.endRefUrl ? `参考图(尾帧)：${asset.endRefUrl}` : "",
-      `音效：${asset.sfx}`,
-      `背景音乐：${asset.bgm}`,
-      `台词：${asset.dialogue}`,
-    ]
-      .filter(Boolean)
-      .join("\n");
+    const compact = asset.compactVideoRiskPrompt === true;
+    const prompt = compact
+      ? [
+          mode !== "text2video" ? "图生视频：构图与人物以参考图为准，镜头平稳。" : "",
+          `景别${asset.lens}，运镜${asset.movement}，角度${asset.angle}，画幅${asset.videoAspectRatio}，${asset.resolution}。`,
+          `剧情要点：${(shot.scriptLine || "").trim().slice(0, 200)}`,
+          (asset.videoPrompt || "").trim().slice(0, 400),
+          (asset.actionPrompt || "").trim().slice(0, 200),
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : [
+          projectStylePrompt ? `全局风格：${projectStylePrompt}` : "",
+          `关联场景：${linkedScene?.name || "未绑定"}。${linkedScene?.description || ""}`,
+          `关联角色：${linkedCharacterNames || "无"}`,
+          `剧情片段：${shot.scriptLine || ""}`,
+          `镜头备注：${shot.cameraNote || ""}`,
+          asset.videoPrompt,
+          `动作描述：${asset.actionPrompt}`,
+          `景别：${asset.lens}`,
+          `运镜：${asset.movement}`,
+          `角度：${asset.angle}`,
+          `画幅比例：${asset.videoAspectRatio}`,
+          `清晰度：${asset.resolution}`,
+          `参考图模式：${asset.refMode === "first-last" ? "首尾帧" : "单图"}`,
+          asset.refMode === "single" && asset.singleRefUrl ? `参考图(单图)：${asset.singleRefUrl}` : "",
+          asset.refMode === "first-last" && asset.startRefUrl ? `参考图(首帧)：${asset.startRefUrl}` : "",
+          asset.refMode === "first-last" && asset.endRefUrl ? `参考图(尾帧)：${asset.endRefUrl}` : "",
+          `音效：${asset.sfx}`,
+          `背景音乐：${asset.bgm}`,
+          `台词：${asset.dialogue}`,
+        ]
+          .filter(Boolean)
+          .join("\n");
     const reqBody: Record<string, unknown> = {
       mode,
       prompt,
       duration: asset.durationSec,
+      /** 传给即梦 API（req_key / resolution 等），此前仅写在 prompt 里未生效 */
+      resolution: asset.resolution,
+      videoAspectRatio: asset.videoAspectRatio,
       cameraScript: `景别:${asset.lens}; 运镜:${asset.movement}; 角度:${asset.angle}; 画幅:${asset.videoAspectRatio}; 清晰度:${asset.resolution}; ${shot.cameraNote || ""}`,
     };
     if (mode === "image2video-first") reqBody.imageUrl = asset.singleRefUrl;
@@ -1042,12 +1250,15 @@ export default function EpisodePage() {
       reqBody.startImageUrl = asset.startRefUrl;
       reqBody.endImageUrl = asset.endRefUrl;
     }
+    const provider: VideoGenProvider = asset.videoModel === "MiniMax视频" ? "minimax" : "jimeng";
+    const videoApi = provider === "minimax" ? "/api/minimax/video" : "/api/jimeng/video";
+
     setGeneratingVideo(true);
     setVideoGeneratingShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
     setVideoGeneratingStartedAt((prev) => (prev[shot.id] ? prev : { ...prev, [shot.id]: Date.now() }));
     let keepGenerating = false;
     try {
-      const res = await fetch("/api/jimeng/video", {
+      const res = await fetch(videoApi, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(reqBody),
@@ -1062,12 +1273,16 @@ export default function EpisodePage() {
         await refreshAll();
       } else if (data.status === "processing" && data.taskId) {
         keepGenerating = true;
-        setPendingVideoTasks((prev) => ({ ...prev, [shot.id]: { taskId: data.taskId, mode } }));
+        setPendingVideoTasks((prev) => ({
+          ...prev,
+          [shot.id]: { taskId: data.taskId, mode, resolution: asset.resolution, provider },
+        }));
       } else {
         throw new Error("已提交任务，但未返回可用 taskId");
       }
     } catch (e) {
-      alert(`视频生成失败：${e instanceof Error ? e.message : String(e)}`);
+      const raw = e instanceof Error ? e.message : String(e);
+      alert(`视频生成失败：${formatJimengVideoErrorForUser(raw)}`);
     } finally {
       setGeneratingVideo(false);
       if (!keepGenerating) {
@@ -1187,7 +1402,7 @@ export default function EpisodePage() {
                   <div className="mt-2 flex gap-1">
                     <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" onClick={() => setCharacterDraft({ id: c.id, name: c.name, ageGroup: c.ageGroup || "青年", gender: c.gender || "其他", description: c.description || "", backstory: c.backstory || "", imageUrl: c.images[0]?.url })}>设置</button>
                     <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" disabled={generatingCharacterIds.includes(c.id)} onClick={async () => { setGeneratingCharacterIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id])); const aiUrl = await generateAIImage("character", { name: c.name, description: c.description || "", ageGroup: c.ageGroup, gender: c.gender, backstory: c.backstory }); if (aiUrl) await upsertCharacterAvatar(c, aiUrl); setGeneratingCharacterIds((prev) => prev.filter((id) => id !== c.id)); await refreshAll(); }}>{generatingCharacterIds.includes(c.id) ? "生成中..." : "AI生成"}</button>
-                    <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-xs">上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsDataURL(f); const now = new Date().toISOString(); const avatar = c.images.find((x) => x.type === "avatar"); const images = avatar ? c.images.map((x) => (x.type === "avatar" ? { ...x, url } : x)) : [...c.images, { id: crypto.randomUUID(), type: "avatar" as const, url, createdAt: now }]; await db.characters.update(c.id, { images, updatedAt: now }); await refreshAll(); input.value = ""; }} /></label>
+                    <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-xs">上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `character_${c.id}`); const now = new Date().toISOString(); const avatar = c.images.find((x) => x.type === "avatar"); const images = avatar ? c.images.map((x) => (x.type === "avatar" ? { ...x, url } : x)) : [...c.images, { id: crypto.randomUUID(), type: "avatar" as const, url, createdAt: now }]; await db.characters.update(c.id, { images, updatedAt: now }); await refreshAll(); input.value = ""; }} /></label>
                   </div>
                 </div>
               ))}
@@ -1226,7 +1441,7 @@ export default function EpisodePage() {
                   <div className="mt-2 flex gap-1">
                     <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" onClick={() => setSceneDraft({ id: s.id, name: s.name, description: s.description, imageUrl: s.imageUrl })}>设置</button>
                     <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" disabled={generatingSceneIds.includes(s.id)} onClick={async () => { setGeneratingSceneIds((prev) => (prev.includes(s.id) ? prev : [...prev, s.id])); const aiUrl = await generateAIImage("scene", { name: s.name, description: s.description || "" }); if (aiUrl) await db.scenes.update(s.id, { imageUrl: aiUrl, updatedAt: new Date().toISOString() }); setGeneratingSceneIds((prev) => prev.filter((id) => id !== s.id)); await refreshAll(); }}>{generatingSceneIds.includes(s.id) ? "生成中..." : "AI生成"}</button>
-                    <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-xs">上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsDataURL(f); await db.scenes.update(s.id, { imageUrl: url, updatedAt: new Date().toISOString() }); await refreshAll(); input.value = ""; }} /></label>
+                    <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-xs">上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `scene_${s.id}`); await db.scenes.update(s.id, { imageUrl: url, updatedAt: new Date().toISOString() }); await refreshAll(); input.value = ""; }} /></label>
                   </div>
                 </div>
               ))}
@@ -1290,23 +1505,98 @@ export default function EpisodePage() {
               </div>
               {productionTab === "media" && (
                 <div className="space-y-3">
-                  <div className="aspect-video overflow-hidden rounded-xl border border-[#1a2744] bg-black">
+                  <div className="relative aspect-video overflow-hidden rounded-xl border border-[#1a2744] bg-black">
                     {selectedShot?.videoFragmentUrl ? (
-                      <video src={selectedShot.videoFragmentUrl} controls className="h-full w-full" />
+                      <>
+                        {/\.m3u8(\?|#|$)/i.test(selectedShot.videoFragmentUrl) && (
+                          <div className="absolute left-0 right-0 top-0 z-10 bg-[#2a1f08]/95 px-2 py-1.5 text-center text-[10px] text-[#ffd89a]">
+                            当前为 m3u8 流：已用 Hls.js 在 Chrome 中播放；若仍黑屏请点「新窗口打开」或换网络后重试。
+                          </div>
+                        )}
+                        <video
+                          key={selectedShot.videoFragmentUrl}
+                          ref={previewVideoRef}
+                          controls
+                          playsInline
+                          preload="auto"
+                          className="h-full w-full"
+                          onError={() => setPreviewVideoBad(true)}
+                          onLoadedMetadata={(e) => {
+                            const v = e.currentTarget;
+                            const d = v.duration;
+                            if (Number.isFinite(d) && d >= 0 && d < 0.04) {
+                              setPreviewVideoBad(true);
+                            }
+                          }}
+                          onLoadedData={(e) => {
+                            const v = e.currentTarget;
+                            const url = selectedShot.videoFragmentUrl || "";
+                            if (/\.m3u8(\?|#|$)/i.test(url)) {
+                              setPreviewVideoBad(false);
+                              return;
+                            }
+                            if (v.videoWidth === 0 && v.videoHeight === 0) {
+                              setPreviewVideoBad(true);
+                            } else {
+                              setPreviewVideoBad(false);
+                            }
+                          }}
+                        />
+                        {previewVideoBad && (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/85 p-4 text-center text-xs text-[#c7d8fb]">
+                            <p className="max-w-sm leading-relaxed">
+                              无法播放或<strong className="text-[#ffb4b4]">时长为 0:00 / 黑屏</strong>：常见原因是
+                              <strong className="text-white">封面图链接</strong>、<strong className="text-white">空文件</strong>、
+                              <strong className="text-white">解码不兼容</strong>，或即梦返回 JSON 里混入了<strong className="text-white">示例/其它任务的链接</strong>
+                              （新窗口能播但<strong className="text-[#ffb4b4]">不是本镜头画面</strong>即属此类）。
+                              服务端已改为按 <strong className="text-white">task_id</strong> 对齐提取当前任务视频。
+                              请先点下方<strong className="text-white">清除本镜头错误视频地址</strong>，再<strong className="text-white">重新生成视频</strong>。
+                            </p>
+                            <a
+                              href={selectedShot.videoFragmentUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="rounded bg-[#2c6cff] px-3 py-1.5 text-white hover:opacity-90"
+                            >
+                              新窗口打开链接自检
+                            </a>
+                            <button
+                              type="button"
+                              className="text-[11px] text-[#93a6cc] underline"
+                              onClick={async () => {
+                                if (!selectedShot) return;
+                                const now = new Date().toISOString();
+                                await db.shots.update(selectedShot.id, { videoFragmentUrl: "", updatedAt: now });
+                                setShots((prev) => prev.map((s) => (s.id === selectedShot.id ? { ...s, videoFragmentUrl: "", updatedAt: now } : s)));
+                                setPreviewVideoBad(false);
+                                await refreshAll();
+                              }}
+                            >
+                              清除本镜头错误视频地址
+                            </button>
+                          </div>
+                        )}
+                      </>
                     ) : videoGeneratingShotIds.includes(selectedShotId) ? (
                       <div className="flex h-full items-center justify-center p-3">
-                        <div className="flex items-center gap-3 rounded-lg border border-[#2b416e] bg-[#0a1228]/90 px-4 py-3 text-sm text-[#c7d8fb]">
-                          <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#7db4ff] border-t-transparent" />
-                          <span>
-                            视频生成中... 已耗时{" "}
-                            {Math.max(
-                              0,
-                              Math.floor(
-                                (videoGeneratingNow - (videoGeneratingStartedAt[selectedShotId] || videoGeneratingNow)) / 1000
-                              )
-                            )}
-                            s
-                          </span>
+                        <div className="flex max-w-md flex-col items-center gap-2 rounded-lg border border-[#2b416e] bg-[#0a1228]/90 px-4 py-3 text-center text-sm text-[#c7d8fb]">
+                          <div className="flex items-center gap-3">
+                            <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-[#7db4ff] border-t-transparent" />
+                            <span>
+                              视频生成中... 已耗时{" "}
+                              {Math.max(
+                                0,
+                                Math.floor(
+                                  (videoGeneratingNow - (videoGeneratingStartedAt[selectedShotId] || videoGeneratingNow)) / 1000
+                                )
+                              )}
+                              s
+                            </span>
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-[#8fa8d4]">
+                            即梦文生视频/图生视频在云端排队渲染，常见需 <strong className="text-[#b8d4ff]">2～10 分钟</strong>
+                            ，高峰期或 1080p 可能更久；若超过 15 分钟会自动结束等待并提示。
+                          </p>
                         </div>
                       </div>
                     ) : (
@@ -1399,7 +1689,7 @@ export default function EpisodePage() {
                               const input = e.currentTarget;
                               const f = input.files?.[0];
                               if (!f || !selectedShot) return;
-                              const url = await readFileAsDataURL(f);
+                              const url = await readFileAsCloudUrl(f, `shot_bg_${selectedShot.id}`);
                               updateShotAsset(selectedShot.id, { backgroundOverrideUrl: url });
                               input.value = "";
                             }}
@@ -1477,9 +1767,24 @@ export default function EpisodePage() {
                     <div className="space-y-2 text-xs lg:max-h-[calc(100vh-220px)] lg:overflow-y-auto lg:pr-1">
                       <div>
                         <label className="mb-1 block text-[#c7d8fb]">模型</label>
-                        <select className="w-full rounded border border-[#1a2744] bg-[#070f24] px-2 py-2" value={currentAsset.videoModel} onChange={(e) => updateShotAsset(selectedShot.id, { videoModel: e.target.value })}>
-                          <option value="即梦视频">即梦视频</option>
+                        <select
+                          className="w-full rounded border border-[#1a2744] bg-[#070f24] px-2 py-2"
+                          value={currentAsset.videoModel}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            const res = coerceResolutionForVideoModel(v, currentAsset.resolution);
+                            updateShotAsset(selectedShot.id, { videoModel: v, resolution: res });
+                          }}
+                        >
+                          <option value="即梦视频">即梦视频（火山引擎 3.0）</option>
+                          <option value="MiniMax视频">MiniMax 视频（海螺 API）</option>
                         </select>
+                        {currentAsset.videoModel === "MiniMax视频" && (
+                          <p className="mt-1 text-[10px] leading-relaxed text-[#6f86b6]">
+                            需在服务端配置 <code className="text-[#9fb4df]">MINIMAX_API_KEY</code>
+                            ；可选 <code className="text-[#9fb4df]">MINIMAX_MODEL_*</code> 覆盖默认模型（见 .env.example）。
+                          </p>
+                        )}
                       </div>
                       <div className="flex gap-1">
                         <button type="button" data-selected={currentAsset.refMode === "single"} className={`rounded px-2 py-1 ${currentAsset.refMode === "single" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { refMode: "single" })}>单图</button>
@@ -1490,9 +1795,20 @@ export default function EpisodePage() {
                           <button key={r} type="button" data-selected={currentAsset.videoAspectRatio === r} className={`rounded px-2 py-1 ${currentAsset.videoAspectRatio === r ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { videoAspectRatio: r })}>{r}</button>
                         ))}
                       </div>
-                      <div className="flex gap-1">
-                        {(["480p", "720p", "1080p"] as Resolution[]).map((r) => (
-                          <button key={r} type="button" data-selected={currentAsset.resolution === r} className={`rounded px-2 py-1 ${currentAsset.resolution === r ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { resolution: r })}>{r}</button>
+                      <div className="flex flex-wrap gap-1">
+                        {(currentAsset.videoModel === "MiniMax视频"
+                          ? (["768p", "1080p"] as const)
+                          : (["720p", "1080p"] as const)
+                        ).map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            data-selected={currentAsset.resolution === r}
+                            className={`rounded px-2 py-1 ${currentAsset.resolution === r ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`}
+                            onClick={() => updateShotAsset(selectedShot.id, { resolution: r })}
+                          >
+                            {r === "768p" ? "768P" : r === "720p" ? "720P" : "1080P"}
+                          </button>
                         ))}
                       </div>
                       <div className="flex items-center gap-2">
@@ -1500,6 +1816,19 @@ export default function EpisodePage() {
                         <input type="range" min={2} max={10} value={currentAsset.durationSec} onChange={(e) => updateShotAsset(selectedShot.id, { durationSec: Number(e.target.value || 3) })} className="flex-1" />
                         <span>{currentAsset.durationSec}s</span>
                       </div>
+                      <label className="flex cursor-pointer items-start gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-[11px] leading-snug text-[#b8cce8]">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={currentAsset.compactVideoRiskPrompt === true}
+                          onChange={(e) => updateShotAsset(selectedShot.id, { compactVideoRiskPrompt: e.target.checked })}
+                        />
+                        <span>
+                          <span className="font-medium text-[#e6f0ff]">精简送审文案</span>
+                          （推荐在出现「Text Risk Not Pass」时勾选）只向即梦发送短 prompt，不带全局风格/场景长描述/参考图
+                          URL，图生视频仍以参考图为准。
+                        </span>
+                      </label>
                       <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
                         <div className="mb-1 flex items-center justify-between text-[#9fb4df]">
                           <span>参考图</span>
@@ -1609,7 +1938,7 @@ export default function EpisodePage() {
               <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-4">
                 <div className="relative mb-2 aspect-square overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{characterDraft.imageUrl ? <img src={characterDraft.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(characterDraft.name || "角色", 768, 1024); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置头像</div>}{draftCharacterGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
                 <div className="flex gap-2">
-                  <label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setCharacterDraft({ ...characterDraft, imageUrl: await readFileAsDataURL(f) }); input.value = ""; }} /></label>
+                  <label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setCharacterDraft({ ...characterDraft, imageUrl: await readFileAsCloudUrl(f, `character_draft_${characterDraft.id || "new"}`) }); input.value = ""; }} /></label>
                   <button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftCharacterGenerating} onClick={async () => { setDraftCharacterGenerating(true); const aiUrl = await generateAIImage("character", { name: characterDraft.name, description: characterDraft.description, ageGroup: characterDraft.ageGroup, gender: characterDraft.gender, backstory: characterDraft.backstory }); if (aiUrl) setCharacterDraft({ ...characterDraft, imageUrl: aiUrl }); setDraftCharacterGenerating(false); }}>✦ {draftCharacterGenerating ? "生成中..." : "智能生成 40"}</button>
                   <button
                     type="button"
@@ -1727,7 +2056,7 @@ export default function EpisodePage() {
                             const input = e.currentTarget;
                             const f = input.files?.[0];
                             if (!f) return;
-                            const url = await readFileAsDataURL(f);
+                            const url = await readFileAsCloudUrl(f, `shot_character_${c.id}`);
                             await upsertCharacterAvatar(c, url);
                             await refreshAll();
                             input.value = "";
@@ -1897,7 +2226,7 @@ export default function EpisodePage() {
             <div className="grid gap-4 md:grid-cols-[1fr_320px]">
               <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-4">
                 <div className="relative aspect-square overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{sceneDraft.imageUrl ? <img src={sceneDraft.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(sceneDraft.name || "场景", 1280, 720); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置场景图</div>}{draftSceneGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
-                <div className="mt-2 flex gap-2"><label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setSceneDraft({ ...sceneDraft, imageUrl: await readFileAsDataURL(f) }); input.value = ""; }} /></label><button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftSceneGenerating} onClick={async () => { setDraftSceneGenerating(true); const aiUrl = await generateAIImage("scene", { name: sceneDraft.name, description: sceneDraft.description }); if (aiUrl) setSceneDraft({ ...sceneDraft, imageUrl: aiUrl }); setDraftSceneGenerating(false); }}>✦ {draftSceneGenerating ? "生成中..." : "智能生成 40"}</button><button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm font-medium" onClick={() => { setSceneLibraryMode("draft"); setSceneLibraryOpen(true); }}>从场景库添加</button></div>
+                <div className="mt-2 flex gap-2"><label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setSceneDraft({ ...sceneDraft, imageUrl: await readFileAsCloudUrl(f, `scene_draft_${sceneDraft.id || "new"}`) }); input.value = ""; }} /></label><button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftSceneGenerating} onClick={async () => { setDraftSceneGenerating(true); const aiUrl = await generateAIImage("scene", { name: sceneDraft.name, description: sceneDraft.description }); if (aiUrl) setSceneDraft({ ...sceneDraft, imageUrl: aiUrl }); setDraftSceneGenerating(false); }}>✦ {draftSceneGenerating ? "生成中..." : "智能生成 40"}</button><button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm font-medium" onClick={() => { setSceneLibraryMode("draft"); setSceneLibraryOpen(true); }}>从场景库添加</button></div>
               </div>
               <div className="flex h-full flex-col gap-2">
                 <div>

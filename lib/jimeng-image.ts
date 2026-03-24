@@ -89,6 +89,17 @@ function pickFirstUrl(obj: unknown): string | null {
   return null;
 }
 
+function pickTaskId(raw: unknown): string | null {
+  if (!raw) return null;
+  const text = JSON.stringify(raw || {});
+  const match =
+    text.match(/"task_id"\s*:\s*"([^"]+)"/i) ||
+    text.match(/"id"\s*:\s*"([^"]+)"/i) ||
+    text.match(/"request_id"\s*:\s*"([^"]+)"/i) ||
+    text.match(/"taskId"\s*:\s*"([^"]+)"/i);
+  return match?.[1] || null;
+}
+
 export async function callJimengText2Image(params: {
   prompt: string;
   width: number;
@@ -156,11 +167,7 @@ export async function callJimengText2Image(params: {
   let imageUrl = pickFirstUrl(submitResp);
   if (imageUrl) return { raw: submitResp, imageUrl };
 
-  const rawText = JSON.stringify(submitResp || {});
-  const taskIdMatch =
-    rawText.match(/"task_id"\s*:\s*"([^"]+)"/i) ||
-    rawText.match(/"id"\s*:\s*"([^"]+)"/i);
-  const taskId = taskIdMatch?.[1];
+  const taskId = pickTaskId(submitResp);
   if (!taskId) {
     return { raw: submitResp, imageUrl: null };
   }
@@ -168,8 +175,9 @@ export async function callJimengText2Image(params: {
   const getResult = getGetResultActionVersion();
   const reqKey = getText2ImageReqKey();
   let last: unknown = submitResp;
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 30; i += 1) {
     await new Promise((r) => setTimeout(r, 1500));
+    // 查询结果必须始终带 req_key，否则会报 missing req_key
     const resultResp = await signedInvoke(getResult.action, getResult.version, {
       task_id: taskId,
       req_key: reqKey,
@@ -191,9 +199,16 @@ export async function callJimengImage2Image(params: {
 }) {
   const cfg = getOpenApiConfig();
   const submit = getSubmitActionVersion();
-  const refUrls = (params.referenceImageUrls || []).filter((x) => /^https?:\/\//.test(x));
-  if (!refUrls.length) {
-    throw new Error("图生图缺少可下载的公网参考图URL（仅支持http/https）");
+  const refs = (params.referenceImageUrls || []).map((x) => (x || "").trim()).filter(Boolean);
+  const refUrls = refs.filter((x) => /^https?:\/\//.test(x));
+  const refDataUrls = refs.filter((x) => x.startsWith("data:image/"));
+  const sanitizeBase64 = (s: string) => s.replace(/\s+/g, "").replace(/[^A-Za-z0-9+/=]/g, "");
+  const refBase64List = refDataUrls
+    .map((x) => x.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([\s\S]+)$/)?.[1] || "")
+    .map((x) => sanitizeBase64(x))
+    .filter((x) => x.length > 100 && x.length % 4 === 0);
+  if (!refUrls.length && !refBase64List.length) {
+    throw new Error("图生图缺少参考图（支持 http/https URL 或 data:image/base64）");
   }
 
   async function signedInvoke(action: string, version: string, payload: Record<string, unknown>) {
@@ -244,33 +259,41 @@ export async function callJimengImage2Image(params: {
   }
 
   const reqKey = getImage2ImageReqKey();
-  const body = {
+  const hasBase64 = refBase64List.length > 0;
+  const baseBody = {
     req_key: reqKey,
     prompt: params.prompt,
     width: params.width,
     height: params.height,
     seed: params.seed ?? Date.now(),
-    // 兼容不同字段命名，按接口版本择一生效。
-    image_urls: refUrls,
-    image_url: refUrls[0],
-    reference_image_urls: refUrls,
-    reference_images: refUrls.map((url) => ({ url })),
   };
+  const body = hasBase64
+    ? {
+        ...baseBody,
+        // 避免 string 类型报错，使用数组类型的 base64 字段。
+        binary_data_base64: refBase64List,
+        reference_images: refBase64List.map((binary_data_base64) => ({ binary_data_base64 })),
+      }
+    : {
+        ...baseBody,
+        image_urls: refUrls,
+        image_url: refUrls[0],
+        reference_image_urls: refUrls,
+        reference_images: refUrls.map((url) => ({ url })),
+      };
 
   const submitResp = await signedInvoke(submit.action, submit.version, body);
   let imageUrl = pickFirstUrl(submitResp);
   if (imageUrl) return { raw: submitResp, imageUrl };
 
-  const rawText = JSON.stringify(submitResp || {});
-  const taskIdMatch = rawText.match(/"task_id"\s*:\s*"([^"]+)"/i) || rawText.match(/"id"\s*:\s*"([^"]+)"/i);
-  const taskId = taskIdMatch?.[1];
+  const taskId = pickTaskId(submitResp);
   if (!taskId) {
     return { raw: submitResp, imageUrl: null };
   }
 
   const getResult = getGetResultActionVersion();
   let last: unknown = submitResp;
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 30; i += 1) {
     await new Promise((r) => setTimeout(r, 1500));
     const resultResp = await signedInvoke(getResult.action, getResult.version, {
       task_id: taskId,

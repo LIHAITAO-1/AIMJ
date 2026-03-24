@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { db } from "@/lib/db";
+import { formatJimengVideoErrorForUser } from "@/lib/jimeng-errors";
 import { exportDramaToJson, downloadBlob } from "@/lib/export";
 import type { Shot } from "@/lib/types";
 
@@ -92,7 +93,8 @@ export default function VideoSection({ chapterId, dramaId }: Props) {
       await db.shots.add(shot);
       setShots((prev) => [...prev, shot]);
     } catch (e) {
-      alert("生成失败：" + (e instanceof Error ? e.message : String(e)));
+      const raw = e instanceof Error ? e.message : String(e);
+      alert("生成失败：" + formatJimengVideoErrorForUser(raw));
     } finally {
       setLoading(false);
     }
