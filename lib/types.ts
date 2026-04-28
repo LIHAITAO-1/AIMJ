@@ -96,6 +96,15 @@ export interface Shot {
   updatedAt: string;
 }
 
+/** 镜头视频离线缓存（IndexedDB Blob，同设备长期可用；m3u8 流不缓存） */
+export interface ShotVideoCache {
+  shotId: string;
+  remoteUrl: string;
+  mime: string;
+  blob: Blob;
+  savedAt: string;
+}
+
 export interface Work {
   id: string;
   dramaId: string;

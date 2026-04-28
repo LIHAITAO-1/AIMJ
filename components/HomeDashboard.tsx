@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { db } from "@/lib/db";
 import type { Character, Drama, Scene, User } from "@/lib/types";
+import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { getStylePromptByPresetId } from "@/lib/stylePrompt";
 import CreateProjectModal, { type CreateProjectValues } from "@/components/CreateProjectModal";
 
@@ -173,17 +174,12 @@ export default function HomeDashboard({
   }): Promise<string | null> {
     const drama = list.find((x) => x.id === payload.dramaId);
     const stylePrompt = getStylePromptByPresetId(drama?.artStylePresetId, drama?.artStylePrompt);
-    const res = await fetch("/api/ai/generate-image", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind, ...payload, stylePrompt }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      alert(data.error || "AI 生成失败");
+    const out = await fetchGeneratedImageWithJimengPoll({ kind, ...payload, stylePrompt });
+    if (out.error) {
+      alert(out.error);
       return null;
     }
-    return data.imageUrl || null;
+    return out.imageUrl || null;
   }
 
   return (

@@ -6,7 +6,10 @@ import Hls from "hls.js";
 import { db } from "@/lib/db";
 import { formatJimengVideoErrorForUser } from "@/lib/jimeng-errors";
 import { seededImageUrl } from "@/lib/aiExtract";
+import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { getStylePromptByPresetId } from "@/lib/stylePrompt";
+import { cacheShotVideoLocally, deleteShotVideoCache } from "@/lib/shot-video-cache";
+import { CachedShotVideoPreview } from "@/components/CachedShotVideo";
 import type { Chapter, Character, Drama, Scene, Shot, Work } from "@/lib/types";
 
 const STEPS = ["剧本", "角色", "场景", "分镜", "制作", "作品"] as const;
@@ -80,6 +83,18 @@ type FrameReferenceItem = {
   source: "scene" | "character";
 };
 
+/** 即梦 3.0 常见仅 5s / 10s；更短按 5s 提交以省计费 */
+function snapJimengUiDurationSec(sec: number): number {
+  const n = Math.round(Number(sec) || 5);
+  return n <= 7 ? 5 : 10;
+}
+
+/** 与 lib/minimax-video 一致：6s / 10s */
+function snapMiniMaxUiDurationSec(sec: number): number {
+  const n = Math.round(Number(sec) || 6);
+  return n <= 8 ? 6 : 10;
+}
+
 function coerceResolutionForVideoModel(videoModel: string, resolution: string | undefined): Resolution {
   const isMini = videoModel === "MiniMax视频";
   let r = String(resolution || "");
@@ -98,7 +113,15 @@ function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetState>): R
   for (const [id, a] of Object.entries(parsed)) {
     if (!a || typeof a !== "object") continue;
     const vm = a.videoModel || "即梦视频";
-    out[id] = { ...a, resolution: coerceResolutionForVideoModel(vm, a.resolution as string) };
+    const dur = Number(a.durationSec);
+    const durationSec = Number.isFinite(dur)
+      ? vm === "MiniMax视频"
+        ? snapMiniMaxUiDurationSec(dur)
+        : snapJimengUiDurationSec(dur)
+      : vm === "MiniMax视频"
+        ? 6
+        : 5;
+    out[id] = { ...a, resolution: coerceResolutionForVideoModel(vm, a.resolution as string), durationSec };
   }
   return out;
 }
@@ -233,6 +256,9 @@ export default function EpisodePage() {
   const [previewVideoBad, setPreviewVideoBad] = useState(false);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const previewHlsRef = useRef<Hls | null>(null);
+  /** 主预览实际播放地址：本地缓存 blob: 或远程 / m3u8 */
+  const [videoPlaybackUrl, setVideoPlaybackUrl] = useState("");
+  const [videoCacheRev, setVideoCacheRev] = useState(0);
 
   async function refreshAll() {
     const [p, ep, chars, scs, sts, wks, allChars, allScenes] = await Promise.all([
@@ -312,9 +338,43 @@ export default function EpisodePage() {
   );
   const currentAsset = getShotAsset(selectedShot);
 
+  /** 解析主预览 URL：IndexedDB 有与当前 remote 匹配的缓存则用 blob，否则远程；m3u8 不缓存 */
+  useEffect(() => {
+    let cancelled = false;
+    let blobRevoke: string | null = null;
+    const sid = selectedShot?.id;
+    const remote = selectedShot?.videoFragmentUrl?.trim() || "";
+    if (!sid || !remote) {
+      setVideoPlaybackUrl("");
+      return () => {};
+    }
+    if (/\.m3u8(\?|#|$)/i.test(remote)) {
+      setVideoPlaybackUrl(remote);
+      return () => {};
+    }
+    (async () => {
+      try {
+        const row = await db.shotVideoCaches.get(sid);
+        if (cancelled) return;
+        if (row?.remoteUrl === remote && row.blob?.size) {
+          blobRevoke = URL.createObjectURL(row.blob);
+          setVideoPlaybackUrl(blobRevoke);
+        } else {
+          setVideoPlaybackUrl(remote);
+        }
+      } catch {
+        if (!cancelled) setVideoPlaybackUrl(remote);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (blobRevoke) URL.revokeObjectURL(blobRevoke);
+    };
+  }, [selectedShot?.id, selectedShot?.videoFragmentUrl, videoCacheRev]);
+
   /** 媒体预览：m3u8 在 Chrome 需 Hls.js；普通 mp4 等直接赋 src */
   useEffect(() => {
-    const url = selectedShot?.videoFragmentUrl?.trim();
+    const url = videoPlaybackUrl.trim();
     const video = previewVideoRef.current;
     if (previewHlsRef.current) {
       previewHlsRef.current.destroy();
@@ -326,10 +386,15 @@ export default function EpisodePage() {
     video.removeAttribute("src");
     video.load();
 
+    video.setAttribute("referrerpolicy", "no-referrer");
+
     const isM3u8 = /\.m3u8(\?|#|$)/i.test(url);
     if (isM3u8) {
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true });
+        const hls = new Hls({
+          enableWorker: true,
+          // 部分火山/字节 CDN 对异常 Referer 会拒流；由 video 的 referrerpolicy 与默认策略配合
+        });
         previewHlsRef.current = hls;
         hls.loadSource(url);
         hls.attachMedia(video);
@@ -351,7 +416,7 @@ export default function EpisodePage() {
         previewHlsRef.current = null;
       }
     };
-  }, [selectedShot?.videoFragmentUrl, selectedShot?.id]);
+  }, [videoPlaybackUrl, selectedShot?.id]);
 
   useEffect(() => {
     refreshAll();
@@ -524,6 +589,9 @@ export default function EpisodePage() {
             await db.shots.update(shotId, { videoFragmentUrl: data.videoUrl, updatedAt: now });
             setShots((prev) => prev.map((s) => (s.id === shotId ? { ...s, videoFragmentUrl: data.videoUrl, updatedAt: now } : s)));
             clearVideoWait(shotId);
+            void cacheShotVideoLocally(shotId, data.videoUrl).then((ok) => {
+              if (ok) setVideoCacheRev((x) => x + 1);
+            });
           }
         } catch {
           queryFailByShot[shotId] = (queryFailByShot[shotId] || 0) + 1;
@@ -547,7 +615,7 @@ export default function EpisodePage() {
 
   useEffect(() => {
     setPreviewVideoBad(false);
-  }, [selectedShotId, selectedShot?.videoFragmentUrl]);
+  }, [selectedShotId, selectedShot?.videoFragmentUrl, videoPlaybackUrl]);
 
   function buildShotImagePrompt(shot: Shot, frameKind: "关键帧" | "首帧" | "尾帧") {
     const shotType = shot.narration?.match(/镜头类型：([^\n]+)/)?.[1] || frameKind;
@@ -632,7 +700,7 @@ export default function EpisodePage() {
       refMode: "single",
       resolution: "720p",
       videoAspectRatio: projectRatio,
-      durationSec: Math.max(2, Math.round(shot.durationMs / 1000) || 3),
+      durationSec: snapJimengUiDurationSec(Math.round(shot.durationMs / 1000) || 5),
       compactVideoRiskPrompt: false,
     };
   }
@@ -1076,7 +1144,7 @@ export default function EpisodePage() {
             `台词：${pickDialogue({ dialogue: g.dialogue, scriptLine: g.scriptLine || "" })}`,
             `音效：${g.sfx || "环境氛围音"} | 背景音乐：${g.bgm || "低强度情绪音乐"}`,
           ].join("\n"),
-          durationMs: Math.max(1, Number(g.durationSec || 3)) * 1000,
+          durationMs: Math.max(5, Number(g.durationSec || 5)) * 1000,
           cameraNote: `${g.lens || "中景"} ${g.movement || "静止"} ${g.angle || "平视"}`,
           audioUrl: "",
           videoFragmentUrl: "",
@@ -1109,18 +1177,17 @@ export default function EpisodePage() {
     useImageToImage?: boolean;
   }): Promise<string | null> {
     try {
-      const res = await fetch("/api/ai/generate-image", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, ...payload, stylePrompt: projectStylePrompt }),
+      const out = await fetchGeneratedImageWithJimengPoll({
+        kind,
+        ...payload,
+        stylePrompt: projectStylePrompt,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        const need = Array.isArray(data.need) ? `\n缺少或需确认配置：${data.need.join("、")}` : "";
-        alert((data.error || "AI生成失败，已使用本地预览图") + need);
+      if (out.error) {
+        const need = out.need?.length ? `\n缺少或需确认配置：${out.need.join("、")}` : "";
+        alert((out.error || "AI生成失败，已使用本地预览图") + need);
         return svgPlaceholderDataUrl(payload.name || payload.description || "生成失败");
       }
-      return data.imageUrl || svgPlaceholderDataUrl(payload.name || payload.description || "AI预览");
+      return out.imageUrl || svgPlaceholderDataUrl(payload.name || payload.description || "AI预览");
     } catch {
       return svgPlaceholderDataUrl(payload.name || payload.description || "AI预览");
     }
@@ -1271,6 +1338,9 @@ export default function EpisodePage() {
           updatedAt: new Date().toISOString(),
         });
         await refreshAll();
+        void cacheShotVideoLocally(shot.id, data.videoUrl).then((ok) => {
+          if (ok) setVideoCacheRev((x) => x + 1);
+        });
       } else if (data.status === "processing" && data.taskId) {
         keepGenerating = true;
         setPendingVideoTasks((prev) => ({
@@ -1510,27 +1580,20 @@ export default function EpisodePage() {
                       <>
                         {/\.m3u8(\?|#|$)/i.test(selectedShot.videoFragmentUrl) && (
                           <div className="absolute left-0 right-0 top-0 z-10 bg-[#2a1f08]/95 px-2 py-1.5 text-center text-[10px] text-[#ffd89a]">
-                            当前为 m3u8 流：已用 Hls.js 在 Chrome 中播放；若仍黑屏请点「新窗口打开」或换网络后重试。
+                            当前为 m3u8 流：已用 Hls.js 在 Chrome 中播放；若仍黑屏请点「新窗口打开」或换网络后重试。（直链 mp4/webm 会在后台自动缓存到本机浏览器，同设备可长期播放）
                           </div>
                         )}
                         <video
-                          key={selectedShot.videoFragmentUrl}
+                          key={`${selectedShot.id}-${videoPlaybackUrl || selectedShot.videoFragmentUrl}`}
                           ref={previewVideoRef}
                           controls
                           playsInline
                           preload="auto"
                           className="h-full w-full"
                           onError={() => setPreviewVideoBad(true)}
-                          onLoadedMetadata={(e) => {
-                            const v = e.currentTarget;
-                            const d = v.duration;
-                            if (Number.isFinite(d) && d >= 0 && d < 0.04) {
-                              setPreviewVideoBad(true);
-                            }
-                          }}
                           onLoadedData={(e) => {
                             const v = e.currentTarget;
-                            const url = selectedShot.videoFragmentUrl || "";
+                            const url = videoPlaybackUrl || selectedShot.videoFragmentUrl || "";
                             if (/\.m3u8(\?|#|$)/i.test(url)) {
                               setPreviewVideoBad(false);
                               return;
@@ -1545,12 +1608,11 @@ export default function EpisodePage() {
                         {previewVideoBad && (
                           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/85 p-4 text-center text-xs text-[#c7d8fb]">
                             <p className="max-w-sm leading-relaxed">
-                              无法播放或<strong className="text-[#ffb4b4]">时长为 0:00 / 黑屏</strong>：常见原因是
-                              <strong className="text-white">封面图链接</strong>、<strong className="text-white">空文件</strong>、
-                              <strong className="text-white">解码不兼容</strong>，或即梦返回 JSON 里混入了<strong className="text-white">示例/其它任务的链接</strong>
-                              （新窗口能播但<strong className="text-[#ffb4b4]">不是本镜头画面</strong>即属此类）。
-                              服务端已改为按 <strong className="text-white">task_id</strong> 对齐提取当前任务视频。
-                              请先点下方<strong className="text-white">清除本镜头错误视频地址</strong>，再<strong className="text-white">重新生成视频</strong>。
+                              无法播放或<strong className="text-[#ffb4b4]">黑屏 / 0:00</strong>：常见为
+                              <strong className="text-white">链已过期</strong>、<strong className="text-white">非视频文件</strong>、
+                              <strong className="text-white">浏览器解码不了</strong>，或历史版本误存了<strong className="text-white">错误字段里的链接</strong>。
+                              当前服务端已修复：<strong className="text-white">轮询结果无 task_id 回显时仍会解析终态下的 video_url</strong>，并与 task_id 锚定逻辑并存。
+                              若仍异常，请先<strong className="text-white">清除本镜头视频地址</strong>后<strong className="text-white">重新生成</strong>（勿反复付费测旧错链）。
                             </p>
                             <a
                               href={selectedShot.videoFragmentUrl}
@@ -1566,9 +1628,11 @@ export default function EpisodePage() {
                               onClick={async () => {
                                 if (!selectedShot) return;
                                 const now = new Date().toISOString();
+                                await deleteShotVideoCache(selectedShot.id);
                                 await db.shots.update(selectedShot.id, { videoFragmentUrl: "", updatedAt: now });
                                 setShots((prev) => prev.map((s) => (s.id === selectedShot.id ? { ...s, videoFragmentUrl: "", updatedAt: now } : s)));
                                 setPreviewVideoBad(false);
+                                setVideoCacheRev((x) => x + 1);
                                 await refreshAll();
                               }}
                             >
@@ -1603,6 +1667,11 @@ export default function EpisodePage() {
                       <div className="flex h-full items-center justify-center text-sm text-[#93a6cc]">当前镜头暂无视频</div>
                     )}
                   </div>
+                  {selectedShot?.videoFragmentUrl && !/\.m3u8(\?|#|$)/i.test(selectedShot.videoFragmentUrl) && (
+                    <p className="text-[10px] leading-relaxed text-[#6f86b6]">
+                      直链视频会在生成成功后经服务器代理拉取并写入本浏览器 IndexedDB；只要不换电脑、不清理站点数据，即可优先离线播放。厂商链接仍会保存在分镜中以便核对。
+                    </p>
+                  )}
                   <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-2 text-xs text-[#9fb4df]">
                     <div className="mb-2 flex items-center justify-between">
                       <div className="font-medium text-white">分镜素材</div>
@@ -1659,7 +1728,10 @@ export default function EpisodePage() {
                 <div className="space-y-3">
                   <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
                     {shots.filter((s) => s.videoFragmentUrl).map((s, idx) => (
-                      <div key={s.id} className="overflow-hidden rounded-lg border border-[#1a2744] bg-[#070f24]"><video src={s.videoFragmentUrl} className="h-20 w-full object-cover" /><div className="px-2 py-1 text-xs">镜头{idx + 1}</div></div>
+                      <div key={s.id} className="overflow-hidden rounded-lg border border-[#1a2744] bg-[#070f24]">
+                        <CachedShotVideoPreview shot={s} cacheRev={videoCacheRev} className="h-20 w-full object-cover" />
+                        <div className="px-2 py-1 text-xs">镜头{idx + 1}</div>
+                      </div>
                     ))}
                   </div>
                   <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-2"><div className="mb-2 text-xs text-[#93a6cc]">视频轨道</div><div className="flex gap-2 overflow-auto">{shots.filter((s) => s.videoFragmentUrl).map((s, idx) => (<div key={s.id} className="min-w-[120px] rounded bg-[#12264f] px-3 py-2 text-xs">镜头{idx + 1}</div>))}</div></div>
@@ -1773,7 +1845,11 @@ export default function EpisodePage() {
                           onChange={(e) => {
                             const v = e.target.value;
                             const res = coerceResolutionForVideoModel(v, currentAsset.resolution);
-                            updateShotAsset(selectedShot.id, { videoModel: v, resolution: res });
+                            const durationSec =
+                              v === "MiniMax视频"
+                                ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
+                                : snapJimengUiDurationSec(currentAsset.durationSec);
+                            updateShotAsset(selectedShot.id, { videoModel: v, resolution: res, durationSec });
                           }}
                         >
                           <option value="即梦视频">即梦视频（火山引擎 3.0）</option>
@@ -1811,10 +1887,34 @@ export default function EpisodePage() {
                           </button>
                         ))}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[#9fb4df]">时长</span>
-                        <input type="range" min={2} max={10} value={currentAsset.durationSec} onChange={(e) => updateShotAsset(selectedShot.id, { durationSec: Number(e.target.value || 3) })} className="flex-1" />
-                        <span>{currentAsset.durationSec}s</span>
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[#9fb4df]">时长</span>
+                          <input
+                            type="range"
+                            min={currentAsset.videoModel === "MiniMax视频" ? 6 : 5}
+                            max={10}
+                            step={currentAsset.videoModel === "MiniMax视频" ? 4 : 5}
+                            value={
+                              currentAsset.videoModel === "MiniMax视频"
+                                ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
+                                : snapJimengUiDurationSec(currentAsset.durationSec)
+                            }
+                            onChange={(e) => updateShotAsset(selectedShot.id, { durationSec: Number(e.target.value) })}
+                            className="flex-1"
+                          />
+                          <span>
+                            {currentAsset.videoModel === "MiniMax视频"
+                              ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
+                              : snapJimengUiDurationSec(currentAsset.durationSec)}
+                            s
+                          </span>
+                        </div>
+                        <p className="text-[10px] leading-relaxed text-[#6f86b6]">
+                          {currentAsset.videoModel === "MiniMax视频"
+                            ? "MiniMax（海螺）多为 6s / 10s，更短按 6s。"
+                            : "即梦 3.0 多为 5s / 10s，最短一般 5s（见火山文档）；服务端会按档位对齐。"}
+                        </p>
                       </div>
                       <label className="flex cursor-pointer items-start gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-[11px] leading-snug text-[#b8cce8]">
                         <input

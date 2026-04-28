@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deepseekChatJson } from "@/lib/deepseek";
 import { CHARACTER_FULL_BODY_PROMPT, SCENE_IMAGE_PROMPT } from "@/lib/promptTemplates";
-import { callJimengImage2Image, callJimengText2Image } from "@/lib/jimeng-image";
+import { submitJimengImage2Image, submitJimengText2Image } from "@/lib/jimeng-image";
 
 type Req = {
   kind: "character" | "scene" | "shot";
@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
         : "";
     let result;
     if (canUseImageToImage) {
-      result = await callJimengImage2Image({
+      result = await submitJimengImage2Image({
         prompt: `${prompt}${i2iGuide}`.trim(),
         width,
         height,
@@ -114,27 +114,40 @@ export async function POST(req: NextRequest) {
         seed: Date.now(),
       });
     } else {
-      result = await callJimengText2Image({
+      result = await submitJimengText2Image({
         prompt,
         width,
         height,
         seed: Date.now(),
       });
     }
-    if (!result.imageUrl) {
-      const rawText = JSON.stringify(result.raw || {});
-      const snippet = rawText.slice(0, 600);
-      throw new Error(
-        `即梦返回成功但未解析到图片地址。请检查：${canUseImageToImage ? "JIMENG_REQ_KEY_IMG2IMG（图生图）" : "JIMENG_REQ_KEY_TEXT2IMG（文生图）"} 是否正确、Action/Version 是否匹配当前能力。raw=${snippet}`
-      );
+
+    if (result.imageUrl) {
+      return NextResponse.json({
+        imageUrl: result.imageUrl,
+        prompt,
+        provider: "deepseek+jimeng",
+        raw: result.raw,
+      });
     }
 
-    return NextResponse.json({
-      imageUrl: result.imageUrl,
-      prompt,
-      provider: "deepseek+jimeng",
-      raw: result.raw,
-    });
+    if (result.taskId) {
+      /** 异步任务改由浏览器轮询 /api/ai/generate-image/result，避免服务端长时间等待被 Vercel 等 10～60s 函数超时掐断（云端仍计费但前端拿不到图）。 */
+      return NextResponse.json({
+        status: "processing",
+        taskId: result.taskId,
+        pollKind: canUseImageToImage ? "i2i" : "t2i",
+        prompt,
+        provider: "deepseek+jimeng",
+        raw: result.raw,
+      });
+    }
+
+    const rawText = JSON.stringify(result.raw || {});
+    const snippet = rawText.slice(0, 600);
+    throw new Error(
+      `即梦已响应但未解析到图片地址或 task_id。请检查：${canUseImageToImage ? "JIMENG_REQ_KEY_IMG2IMG（图生图）" : "JIMENG_REQ_KEY_TEXT2IMG（文生图）"} 是否正确、Action/Version 是否匹配当前能力。raw=${snippet}`
+    );
   } catch (e) {
     const message = e instanceof Error ? e.message : "生成失败";
     return NextResponse.json(

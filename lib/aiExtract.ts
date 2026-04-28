@@ -89,7 +89,7 @@ export function generateStoryboard(
     characterIds: characterIds.slice(0, Math.min(2, characterIds.length)),
     scriptLine: line.slice(0, 500),
     narration: "",
-    durationMs: 3000,
+    durationMs: 5000,
     cameraNote: "自动生成运镜",
     audioUrl: "",
     videoFragmentUrl: "",

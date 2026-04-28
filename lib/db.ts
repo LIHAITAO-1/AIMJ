@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import type { Drama, Chapter, Character, Scene, Voice, Shot, ComicStyle, User, LLMConfig, Work } from './types';
+import type { Drama, Chapter, Character, Scene, Voice, Shot, ShotVideoCache, ComicStyle, User, LLMConfig, Work } from './types';
 
 export class AppDB extends Dexie {
   dramas!: Table<Drama>;
@@ -8,6 +8,7 @@ export class AppDB extends Dexie {
   scenes!: Table<Scene>;
   voices!: Table<Voice>;
   shots!: Table<Shot>;
+  shotVideoCaches!: Table<ShotVideoCache>;
   works!: Table<Work>;
   comicStyles!: Table<ComicStyle>;
   users!: Table<User>;
@@ -33,6 +34,19 @@ export class AppDB extends Dexie {
       scenes: 'id, dramaId, chapterId, createdAt, updatedAt',
       voices: 'id, dramaId, characterId, createdAt, updatedAt',
       shots: 'id, chapterId, order, createdAt, updatedAt',
+      works: 'id, dramaId, chapterId, createdAt, updatedAt',
+      comicStyles: 'id',
+      users: 'id, username',
+      llmConfigs: 'id, usage, isDefault',
+    });
+    this.version(3).stores({
+      dramas: 'id, userId, createdAt, updatedAt',
+      chapters: 'id, dramaId, createdAt, updatedAt',
+      characters: 'id, dramaId, name, createdAt, updatedAt',
+      scenes: 'id, dramaId, chapterId, createdAt, updatedAt',
+      voices: 'id, dramaId, characterId, createdAt, updatedAt',
+      shots: 'id, chapterId, order, createdAt, updatedAt',
+      shotVideoCaches: 'shotId, savedAt',
       works: 'id, dramaId, chapterId, createdAt, updatedAt',
       comicStyles: 'id',
       users: 'id, username',
