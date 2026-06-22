@@ -2,7 +2,7 @@ module.exports = {
   apps: [
     {
       name: "aimj",
-      cwd: "/var/www/aimj",
+      cwd: __dirname,
       script: "node_modules/next/dist/bin/next",
       args: "start -p 3000 -H 127.0.0.1",
       instances: 1,
