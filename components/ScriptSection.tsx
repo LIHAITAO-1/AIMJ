@@ -46,12 +46,19 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
 
   async function generateScript() {
     if (!sourceText.trim()) return;
+    setParseError("");
     setGenerating(true);
     try {
-      // 占位：实际应调用配置的 LLM API，生成 2000-5000 字剧本
-      const mockScript =
-        "【场景一】\n\n（室内，日）\n\n旁白：本章故事从一场对话开始……\n\n角色A：你好。\n\n角色B：你好。\n\n（此处为根据原文生成的漫剧剧本，约2000-5000字。正式版本将接入大模型生成。）\n\n【场景二】\n\n（室外，傍晚）\n\n……";
-      setScript(mockScript);
+      const res = await fetch("/api/ai/generate-script", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceText, title: chapterTitle }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "剧本生成失败");
+      setScript(String(data.script || ""));
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : "剧本生成失败");
     } finally {
       setGenerating(false);
     }
@@ -62,11 +69,12 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
     const now = new Date().toISOString();
     if (chapter) {
       await db.chapters.update(chapter.id, {
+        title,
         sourceText,
         script,
         updatedAt: now,
       });
-      onChapterChange({ ...chapter, sourceText, script, updatedAt: now });
+      onChapterChange({ ...chapter, title, sourceText, script, updatedAt: now });
     } else {
       const id = crypto.randomUUID();
       await db.chapters.add({

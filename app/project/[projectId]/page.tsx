@@ -137,7 +137,7 @@ export default function ProjectPage() {
           <div className="flex items-center justify-between px-6 py-10">
             <div className="text-sm text-[#93a6cc]">
               <div className="text-4xl font-bold text-white">AI 生成</div>
-              <div className="mt-2">上传剧本 → 自动分集 → 进入制作</div>
+              <div className="mt-2">输入小说/大纲 → 生成剧本 → 自动分集 → 进入制作</div>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -145,7 +145,7 @@ export default function ProjectPage() {
                 className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-[#0b1d3d]"
                 onClick={() => setUploadOpen(true)}
               >
-                上传剧本
+                输入生成剧本
               </button>
               <button
                 type="button"
@@ -232,16 +232,16 @@ export default function ProjectPage() {
                     <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-[#0b1d3d] text-[#2c6cff]">
                       ⤒
                     </div>
-                    <div className="text-lg font-semibold">上传剧本，自动分集</div>
+                    <div className="text-lg font-semibold">输入小说，生成剧本并自动分集</div>
                     <div className="mt-2 text-sm text-[#93a6cc]">
-                      上传完整剧本，AI 将自动识别并拆分为多个分集
+                      粘贴小说、故事梗概或上传文档，AI 将先生成剧本再拆分为分集
                     </div>
                     <button
                       type="button"
                       className="mt-5 rounded-lg bg-white px-4 py-2 text-sm font-medium text-[#0b1d3d]"
                       onClick={() => setUploadOpen(true)}
                     >
-                      上传剧本
+                      输入生成剧本
                     </button>
                   </div>
                   <div className="rounded-2xl border border-[#1a2744] bg-[#0a1228] p-10 text-center">
@@ -301,6 +301,8 @@ export default function ProjectPage() {
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         onStartSplit={splitAndSave}
+        projectTitle={project.title}
+        genre={project.genre}
       />
     </div>
   );

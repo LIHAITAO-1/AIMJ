@@ -1,5 +1,19 @@
 import Dexie, { type Table } from 'dexie';
-import type { Drama, Chapter, Character, Scene, Voice, Shot, ShotVideoCache, ComicStyle, User, LLMConfig, Work } from './types';
+import type {
+  Drama,
+  Chapter,
+  Character,
+  Scene,
+  Voice,
+  Shot,
+  ShotVideoCache,
+  ComicStyle,
+  User,
+  LLMConfig,
+  Work,
+  PaymentOrder,
+  PointTransaction,
+} from './types';
 
 export class AppDB extends Dexie {
   dramas!: Table<Drama>;
@@ -13,6 +27,8 @@ export class AppDB extends Dexie {
   comicStyles!: Table<ComicStyle>;
   users!: Table<User>;
   llmConfigs!: Table<LLMConfig>;
+  paymentOrders!: Table<PaymentOrder>;
+  pointTransactions!: Table<PointTransaction>;
 
   constructor() {
     super('AIMJ_Manju_DB');
@@ -51,6 +67,21 @@ export class AppDB extends Dexie {
       comicStyles: 'id',
       users: 'id, username',
       llmConfigs: 'id, usage, isDefault',
+    });
+    this.version(4).stores({
+      dramas: 'id, userId, createdAt, updatedAt',
+      chapters: 'id, dramaId, createdAt, updatedAt',
+      characters: 'id, dramaId, name, createdAt, updatedAt',
+      scenes: 'id, dramaId, chapterId, createdAt, updatedAt',
+      voices: 'id, dramaId, characterId, createdAt, updatedAt',
+      shots: 'id, chapterId, order, createdAt, updatedAt',
+      shotVideoCaches: 'shotId, savedAt',
+      works: 'id, dramaId, chapterId, createdAt, updatedAt',
+      comicStyles: 'id',
+      users: 'id, username',
+      llmConfigs: 'id, usage, isDefault',
+      paymentOrders: 'id, userId, status, provider, createdAt',
+      pointTransactions: 'id, userId, type, createdAt',
     });
   }
 }

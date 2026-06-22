@@ -132,8 +132,68 @@ export interface User {
   username: string;
   passwordHash: string;  // 简单 hash，生产应走服务端
   isAdmin: boolean;
+  status?: "active" | "disabled";
+  pointsBalance?: number;
+  totalRechargedCents?: number;
+  totalBonusPoints?: number;
+  lastLoginAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface MemberProfile {
+  id: string;
+  username: string;
+  isAdmin: boolean;
+  status: "active" | "disabled";
+  pointsBalance: number;
+  totalRechargedCents: number;
+  totalBonusPoints: number;
+  lastLoginAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PaymentProvider = 'alipay' | 'wechat';
+export type PaymentOrderStatus = 'pending' | 'paid' | 'cancelled';
+export type PointTransactionType = 'recharge' | 'spend' | 'adjustment' | 'refund';
+
+export interface RechargeTier {
+  id: string;
+  amountYuan: number;
+  amountCents: number;
+  basePoints: number;
+  bonusPoints: number;
+  totalPoints: number;
+  discountLabel: string;
+  badge?: string;
+}
+
+export interface PaymentOrder {
+  id: string;
+  userId: string;
+  tierId: string;
+  provider: PaymentProvider;
+  amountCents: number;
+  basePoints: number;
+  bonusPoints: number;
+  totalPoints: number;
+  status: PaymentOrderStatus;
+  createdAt: string;
+  updatedAt: string;
+  paidAt?: string;
+}
+
+export interface PointTransaction {
+  id: string;
+  userId: string;
+  type: PointTransactionType;
+  points: number;
+  balanceAfter: number;
+  title: string;
+  note?: string;
+  paymentOrderId?: string;
+  createdAt: string;
 }
 
 // 管理员：大模型选型

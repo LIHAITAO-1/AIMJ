@@ -7,7 +7,9 @@ import { db } from "@/lib/db";
 import type { Character, Drama, Scene, User } from "@/lib/types";
 import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { getStylePromptByPresetId } from "@/lib/stylePrompt";
+import { formatPoints, getUserPointsBalance } from "@/lib/recharge";
 import CreateProjectModal, { type CreateProjectValues } from "@/components/CreateProjectModal";
+import RechargeCenter from "@/components/RechargeCenter";
 
 const DEFAULT_WECOM_QR_PATH = "/wecom/wecom-qr.png";
 
@@ -28,6 +30,7 @@ export default function HomeDashboard({
   const [list, setList] = useState<Drama[]>([]);
   const [characterAssets, setCharacterAssets] = useState<Character[]>([]);
   const [sceneAssets, setSceneAssets] = useState<Scene[]>([]);
+  const [accountUser, setAccountUser] = useState(user);
   const [episodeCountByDrama, setEpisodeCountByDrama] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
@@ -39,6 +42,8 @@ export default function HomeDashboard({
   const [editingScene, setEditingScene] = useState<Scene | null>(null);
   const [assetAiGenerating, setAssetAiGenerating] = useState(false);
   const router = useRouter();
+  const sectionTitle =
+    activeMenu === "资产管理" ? "资产管理" : activeMenu === "我的账单" ? "我的账单" : activeMenu === "交易记录" ? "交易记录" : "我的项目";
 
   async function refreshDashboard() {
     setLoading(true);
@@ -75,6 +80,30 @@ export default function HomeDashboard({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    db.users.get(user.id).then((localUser) => {
+      if (cancelled) return;
+      setAccountUser(
+        localUser
+          ? {
+              ...user,
+              ...localUser,
+              username: user.username,
+              isAdmin: user.isAdmin,
+              status: user.status ?? localUser.status,
+              pointsBalance: localUser.pointsBalance ?? user.pointsBalance ?? 0,
+              totalRechargedCents: localUser.totalRechargedCents ?? user.totalRechargedCents ?? 0,
+              totalBonusPoints: localUser.totalBonusPoints ?? user.totalBonusPoints ?? 0,
+            }
+          : user,
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   async function createProject(values: CreateProjectValues) {
     const id = crypto.randomUUID();
@@ -209,9 +238,10 @@ export default function HomeDashboard({
             </button>
           </div>
           <div className="mt-6 border-t border-[#1a2744] pt-4 text-xs text-[#7f8fb2]">
-            <div>{user.username}</div>
+            <div>{accountUser.username}</div>
+            <div className="mt-1 text-[#f6b04e]">{formatPoints(getUserPointsBalance(accountUser))} 积分</div>
             <div className="mt-2 flex gap-3">
-              {user.isAdmin && (
+              {accountUser.isAdmin && (
                 <Link href="/admin" className="text-[#7db4ff] hover:underline">
                   管理后台
                 </Link>
@@ -255,7 +285,7 @@ export default function HomeDashboard({
 
           <section>
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-2xl font-bold">{activeMenu === "资产管理" ? "资产管理" : "我的项目"}</h2>
+              <h2 className="text-2xl font-bold">{sectionTitle}</h2>
               {activeMenu === "短剧" && (
                 <button
                   type="button"
@@ -340,6 +370,10 @@ export default function HomeDashboard({
                   </div>
                 )}
               </div>
+            ) : activeMenu === "我的账单" ? (
+              <RechargeCenter user={accountUser} mode="billing" onUserUpdated={setAccountUser} />
+            ) : activeMenu === "交易记录" ? (
+              <RechargeCenter user={accountUser} mode="transactions" onUserUpdated={setAccountUser} />
             ) : activeMenu !== "短剧" ? (
               <div className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-6 text-[#8ba3cb]">
                 {activeMenu} 功能建设中
