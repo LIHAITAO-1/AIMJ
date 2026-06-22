@@ -30,9 +30,17 @@ export async function POST(request: NextRequest) {
     setSessionCookie(user.id);
     return NextResponse.json({ user });
   } catch (error) {
-    const message = error instanceof Error && error.message.includes("duplicate")
+    console.error("Register failed:", error);
+
+    const rawMessage = error instanceof Error ? error.message : "";
+    const message = rawMessage.includes("duplicate")
       ? "用户名已存在"
-      : "注册失败，请稍后再试";
+      : rawMessage.includes("permission denied")
+        ? "数据库权限不足，请检查 PostgreSQL 用户授权"
+        : rawMessage.includes("does not exist")
+          ? "数据表尚未初始化，请先执行 npm run db:init"
+          : "注册失败，请稍后再试";
+
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }

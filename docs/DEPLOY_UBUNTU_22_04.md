@@ -47,6 +47,9 @@ Then run inside `psql`:
 CREATE DATABASE aimj;
 CREATE USER aimj_user WITH ENCRYPTED PASSWORD 'change_this_to_a_strong_password';
 GRANT ALL PRIVILEGES ON DATABASE aimj TO aimj_user;
+\c aimj
+ALTER SCHEMA public OWNER TO aimj_user;
+GRANT ALL ON SCHEMA public TO aimj_user;
 \q
 ```
 
