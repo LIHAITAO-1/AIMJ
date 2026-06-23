@@ -48,7 +48,7 @@ function StyleCover({ basePath, alt, title }: { basePath: string; alt: string; t
   }, [basePath]);
 
   if (hidden) {
-    return <div className="flex h-full w-full items-center justify-center text-xs text-[#6f86b6]">未放置封面图</div>;
+    return <div className="flex h-full w-full items-center justify-center text-xs text-stage-soft">未放置封面图</div>;
   }
 
   return (
@@ -92,20 +92,20 @@ function presetsFor(category: StyleCategory) {
   };
   const descByCategory: Record<StyleCategory, string[]> = {
     "3D动画": [
-      "《我的世界》体素风，方块构成万物",
-      "3D仙侠角色与同风格环境",
-      "3D工坊与角色道具细节",
-      "软萌Q版3D手办质感",
-      "泥塑黏土质感与柔光",
-      "现代空间与角色同框",
-      "低龄向3D冒险角色",
-      "低模几何场景与角色",
+      "《我的世界》体素风，方块构成万物。",
+      "3D仙侠角色与同风格环境。",
+      "3D工坊与角色道具细节。",
+      "软萌Q版3D手办质感。",
+      "泥塑黏土质感与柔光。",
+      "现代空间与角色同框。",
+      "低龄向3D冒险角色。",
+      "低模几何场景与角色。",
     ],
-    "动漫风格": Array(8).fill("动漫线条与叙事构图"),
-    "可爱Q版": Array(8).fill("Q版比例、圆润造型、柔和配色"),
-    "插画艺术": Array(8).fill("插画叙事、构图完整、细节丰富"),
-    "都市言情": Array(8).fill("都市情绪氛围与人物关系感"),
-    "写实风格": Array(8).fill("真实光影材质、电影镜头语言"),
+    "动漫风格": Array(8).fill("动漫线条与叙事构图。"),
+    "可爱Q版": Array(8).fill("Q版比例、圆润造型、柔和配色。"),
+    "插画艺术": Array(8).fill("插画叙事、构图完整、细节丰富。"),
+    "都市言情": Array(8).fill("都市情绪氛围与人物关系感。"),
+    "写实风格": Array(8).fill("真实光影材质、电影镜头语言。"),
   };
   const promptByCategory: Record<StyleCategory, string[]> = {
     "3D动画": [
@@ -142,6 +142,18 @@ export interface CreateProjectValues {
   artStylePrompt: string;
 }
 
+const ASPECT_OPTIONS: Array<{
+  value: CreateProjectValues["aspectRatio"];
+  label: string;
+  note: string;
+}> = [
+  { value: "16:9", label: "横屏", note: "适合长视频和预告" },
+  { value: "9:16", label: "竖屏", note: "适合短剧平台投放" },
+  { value: "4:3", label: "标准横屏", note: "偏复古展示比例" },
+  { value: "3:4", label: "标准竖屏", note: "适合角色展示" },
+  { value: "1:1", label: "方形", note: "适合封面和素材卡" },
+];
+
 export default function CreateProjectModal({
   open,
   onClose,
@@ -152,7 +164,7 @@ export default function CreateProjectModal({
   onCreate: (values: CreateProjectValues) => void;
 }) {
   const [title, setTitle] = useState("");
-  const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16" | "4:3" | "3:4" | "1:1">("9:16");
+  const [aspectRatio, setAspectRatio] = useState<CreateProjectValues["aspectRatio"]>("9:16");
   const [genre, setGenre] = useState<string>(GENRES[0]);
   const [styleCategory, setStyleCategory] = useState<StyleCategory>("3D动画");
   const presets = useMemo(() => presetsFor(styleCategory), [styleCategory]);
@@ -161,169 +173,129 @@ export default function CreateProjectModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-5xl rounded-2xl border border-[#1a2744] bg-[#070f24] text-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#1a2744] px-5 py-4">
-          <div className="text-lg font-semibold">创建新项目</div>
-          <button
-            type="button"
-            className="text-[#93a6cc] hover:text-white"
-            onClick={onClose}
-          >
-            ✕
-          </button>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+      <div className="glass-card w-full max-w-6xl p-0">
+        <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="section-kicker">Create project</p>
+              <h2 className="mt-2 text-2xl font-semibold text-white">创建新的短剧项目</h2>
+              <p className="mt-2 max-w-2xl text-sm text-stage-soft">
+                先确定项目定位、画幅和风格，后面生成角色、场景和镜头时会自动沿用这些设定。
+              </p>
+            </div>
+            <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={onClose}>
+              关闭
+            </button>
+          </div>
         </div>
 
-        <div className="grid gap-5 p-5 md:grid-cols-[320px_1fr]">
-          <section className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-4">
-            <div className="text-sm font-semibold text-[#cfe2ff]">基本信息</div>
-            <div className="mt-3">
-              <label className="mb-1 block text-xs text-[#93a6cc]">项目名称</label>
+        <div className="grid gap-6 px-6 py-6 xl:grid-cols-[340px_1fr]">
+          <section className="glass-panel space-y-6">
+            <div>
+              <label className="field-label">项目名称</label>
               <div className="relative">
                 <input
-                  className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm outline-none focus:border-[#2c6cff]"
-                  placeholder="请输入项目名称"
+                  className="input pr-16"
+                  placeholder="例如：重生之后我在反派公司上班"
                   value={title}
                   onChange={(e) => setTitle(e.target.value.slice(0, 30))}
                 />
-                <div className="pointer-events-none absolute right-2 top-2 text-xs text-[#6f86b6]">
+                <div className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-xs text-stage-soft">
                   {title.length}/30
                 </div>
               </div>
             </div>
 
-            <div className="mt-4">
-              <div className="mb-2 text-xs text-[#93a6cc]">视频比例</div>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAspectRatio("16:9")}
-                  className={`rounded-xl border px-3 py-3 text-left ${
-                    aspectRatio === "16:9"
-                      ? "border-[#2c6cff] bg-[#0b1d3d]"
-                      : "border-[#1a2744] bg-[#070f24] hover:border-[#2b416e]"
-                  }`}
-                >
-                  <div className="text-sm font-medium">横屏</div>
-                  <div className="text-xs text-[#93a6cc]">16:9</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAspectRatio("9:16")}
-                  className={`rounded-xl border px-3 py-3 text-left ${
-                    aspectRatio === "9:16"
-                      ? "border-[#2c6cff] bg-[#0b1d3d]"
-                      : "border-[#1a2744] bg-[#070f24] hover:border-[#2b416e]"
-                  }`}
-                >
-                  <div className="text-sm font-medium">竖屏</div>
-                  <div className="text-xs text-[#93a6cc]">9:16</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAspectRatio("4:3")}
-                  className={`rounded-xl border px-3 py-3 text-left ${
-                    aspectRatio === "4:3"
-                      ? "border-[#2c6cff] bg-[#0b1d3d]"
-                      : "border-[#1a2744] bg-[#070f24] hover:border-[#2b416e]"
-                  }`}
-                >
-                  <div className="text-sm font-medium">标准横屏</div>
-                  <div className="text-xs text-[#93a6cc]">4:3</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAspectRatio("3:4")}
-                  className={`rounded-xl border px-3 py-3 text-left ${
-                    aspectRatio === "3:4"
-                      ? "border-[#2c6cff] bg-[#0b1d3d]"
-                      : "border-[#1a2744] bg-[#070f24] hover:border-[#2b416e]"
-                  }`}
-                >
-                  <div className="text-sm font-medium">标准竖屏</div>
-                  <div className="text-xs text-[#93a6cc]">3:4</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAspectRatio("1:1")}
-                  className={`rounded-xl border px-3 py-3 text-left ${
-                    aspectRatio === "1:1"
-                      ? "border-[#2c6cff] bg-[#0b1d3d]"
-                      : "border-[#1a2744] bg-[#070f24] hover:border-[#2b416e]"
-                  }`}
-                >
-                  <div className="text-sm font-medium">方形</div>
-                  <div className="text-xs text-[#93a6cc]">1:1</div>
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <div className="mb-2 text-xs text-[#93a6cc]">剧集类型</div>
-              <div className="flex flex-wrap gap-2">
-                {GENRES.map((g) => (
+            <div>
+              <label className="field-label">视频比例</label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-1">
+                {ASPECT_OPTIONS.map((option) => (
                   <button
-                    key={g}
+                    key={option.value}
                     type="button"
-                    onClick={() => setGenre(g)}
-                    className={`rounded-lg border px-2.5 py-1 text-xs ${
-                      genre === g
-                        ? "border-[#2c6cff] bg-[#0b1d3d] text-white"
-                        : "border-[#1a2744] bg-[#070f24] text-[#93a6cc] hover:border-[#2b416e] hover:text-white"
-                    }`}
+                    data-selected={aspectRatio === option.value}
+                    onClick={() => setAspectRatio(option.value)}
+                    className="glass-option text-left"
                   >
-                    {g}
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-medium text-white">{option.label}</span>
+                      <span className="glass-pill text-xs">{option.value}</span>
+                    </div>
+                    <div className="mt-2 text-xs text-stage-soft">{option.note}</div>
                   </button>
                 ))}
               </div>
             </div>
+
+            <div>
+              <label className="field-label">题材方向</label>
+              <div className="flex flex-wrap gap-2">
+                {GENRES.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    data-selected={genre === item}
+                    onClick={() => setGenre(item)}
+                    className="glass-pill text-sm text-white"
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-black/20 p-4">
+              <div className="text-sm font-medium text-white">当前设定</div>
+              <div className="mt-3 space-y-2 text-sm text-stage-soft">
+                <div>项目名：{title.trim() || "新项目"}</div>
+                <div>比例：{aspectRatio}</div>
+                <div>题材：{genre}</div>
+                <div>风格分类：{styleCategory}</div>
+              </div>
+            </div>
           </section>
 
-          <section className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-4">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#cfe2ff]">
-              <span>艺术风格</span>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {STYLE_CATEGORIES.map((c) => (
+          <section className="glass-panel">
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-white">艺术风格</span>
+              {STYLE_CATEGORIES.map((item) => (
                 <button
-                  key={c}
+                  key={item}
                   type="button"
+                  data-selected={styleCategory === item}
                   onClick={() => {
-                    setStyleCategory(c);
-                    setPresetId(presetsFor(c)[0].id);
+                    setStyleCategory(item);
+                    setPresetId(presetsFor(item)[0].id);
                   }}
-                  className={`rounded-xl border px-3 py-2 text-sm ${
-                    styleCategory === c
-                      ? "border-[#2c6cff] bg-[#0b1d3d] text-white"
-                      : "border-[#1a2744] bg-[#070f24] text-[#93a6cc] hover:border-[#2b416e] hover:text-white"
-                  }`}
+                  className="glass-pill text-sm text-white"
                 >
-                  {c}
+                  {item}
                 </button>
               ))}
             </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-              {presets.map((p, idx) => {
-                const selected = presetId === p.id;
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {presets.map((preset) => {
+                const selected = presetId === preset.id;
                 return (
                   <button
-                    key={p.id}
+                    key={preset.id}
                     type="button"
-                    onClick={() => setPresetId(p.id)}
-                    className={`relative overflow-hidden rounded-xl border ${
-                      selected ? "border-[#2c6cff]" : "border-[#1a2744] hover:border-[#2b416e]"
-                    }`}
+                    data-selected={selected}
+                    onClick={() => setPresetId(preset.id)}
+                    className="glass-option overflow-hidden p-0 text-left"
                   >
-                    <div className="aspect-[3/4] overflow-hidden rounded-t-xl bg-[#0f1b34]">
-                      <StyleCover basePath={p.coverBasePath} alt={p.name} title={p.description} />
+                    <div className="aspect-[3/4] overflow-hidden bg-[#0f1b34]">
+                      <StyleCover basePath={preset.coverBasePath} alt={preset.name} title={preset.description} />
                     </div>
-                    <div className="px-2 py-2 text-left text-xs text-[#d7e5ff]">{p.name}</div>
-                    {selected && (
-                      <div className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-[#0b1d3d] text-[#2c6cff]">
-                        ✓
+                    <div className="p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-medium text-white">{preset.name}</div>
+                        {selected && <span className="option-badge">已选</span>}
                       </div>
-                    )}
+                      <div className="mt-2 line-clamp-2 text-xs text-stage-soft">{preset.description}</div>
+                    </div>
                   </button>
                 );
               })}
@@ -331,17 +303,13 @@ export default function CreateProjectModal({
           </section>
         </div>
 
-        <div className="flex items-center justify-end gap-3 border-t border-[#1a2744] px-5 py-4">
-          <button
-            type="button"
-            className="rounded-lg px-4 py-2 text-sm text-[#93a6cc] hover:text-white"
-            onClick={onClose}
-          >
+        <div className="flex items-center justify-end gap-3 border-t border-white/10 px-6 py-5">
+          <button type="button" className="btn-secondary" onClick={onClose}>
             取消
           </button>
           <button
             type="button"
-            className="rounded-lg bg-[#2c6cff] px-4 py-2 text-sm font-medium text-white hover:bg-[#255be0]"
+            className="btn-primary"
             onClick={() => {
               const safeTitle = title.trim() || "新项目";
               onCreate({
@@ -350,7 +318,7 @@ export default function CreateProjectModal({
                 genre,
                 artStyleCategory: styleCategory,
                 artStylePresetId: presetId,
-                artStylePrompt: presets.find((x) => x.id === presetId)?.promptTemplate || "",
+                artStylePrompt: presets.find((item) => item.id === presetId)?.promptTemplate || "",
               });
             }}
           >
@@ -361,4 +329,3 @@ export default function CreateProjectModal({
     </div>
   );
 }
-

@@ -25,7 +25,7 @@ export default function CaptchaField({
       setLoading(true);
       try {
         const response = await fetch("/api/auth/captcha", { cache: "no-store" });
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         setImage(data.image || "");
         onTokenChange(data.token || "");
         onAnswerChange("");
@@ -40,6 +40,7 @@ export default function CaptchaField({
       onAnswerChange("");
       return;
     }
+
     refreshCaptcha();
   }, [disabled, onAnswerChange, onTokenChange]);
 
@@ -48,7 +49,7 @@ export default function CaptchaField({
     setLoading(true);
     try {
       const response = await fetch("/api/auth/captcha", { cache: "no-store" });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       setImage(data.image || "");
       onTokenChange(data.token || "");
       onAnswerChange("");
@@ -58,21 +59,21 @@ export default function CaptchaField({
   }
 
   return (
-    <div>
-      <label className="mb-1 block text-sm text-stage-muted">验证码</label>
+    <div className="space-y-2">
+      <label className="field-label">验证码</label>
       <div className="flex gap-2">
         <input
           type="text"
           className="input"
           value={answer}
           onChange={(e) => onAnswerChange(e.target.value)}
-          placeholder="输入结果"
+          placeholder="输入计算结果"
           disabled={disabled}
           required={!disabled}
         />
         <button
           type="button"
-          className="h-11 w-32 shrink-0 overflow-hidden rounded-lg border border-stage-border bg-stage-bg"
+          className="flex h-11 w-32 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-white/5"
           onClick={refresh}
           disabled={disabled || loading}
           title="刷新验证码"
@@ -80,7 +81,7 @@ export default function CaptchaField({
           {image && token ? (
             <img src={image} alt="验证码" className="h-full w-full object-cover" />
           ) : (
-            <span className="text-xs text-stage-muted">{disabled ? "未启用" : "刷新"}</span>
+            <span className="text-xs text-stage-soft">{disabled ? "未启用" : "刷新"}</span>
           )}
         </button>
       </div>

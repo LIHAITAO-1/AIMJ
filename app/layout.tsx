@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import SeedDefaults from "@/components/SeedDefaults";
+import { APP_NAME, APP_TAGLINE } from "@/lib/brand";
 
 export const metadata: Metadata = {
-  title: "漫剧工坊 - 快速制作漫剧",
-  description: "根据小说章节制作漫剧：剧本、人物、场景、音色、视频一站式工作流",
+  title: APP_NAME,
+  description: APP_TAGLINE,
 };
 
 export default function RootLayout({

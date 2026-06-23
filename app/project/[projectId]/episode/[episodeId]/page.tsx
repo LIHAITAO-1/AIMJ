@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
@@ -10,11 +11,45 @@ import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { getStylePromptByPresetId } from "@/lib/stylePrompt";
 import { cacheShotVideoLocally, deleteShotVideoCache } from "@/lib/shot-video-cache";
 import { CachedShotVideoPreview } from "@/components/CachedShotVideo";
+import { APP_NAME } from "@/lib/brand";
 import type { Chapter, Character, Drama, Scene, Shot, Work } from "@/lib/types";
 
 const STEPS = ["剧本", "角色", "场景", "分镜", "制作", "作品"] as const;
 const STEP_KEYS = ["script", "characters", "scenes", "storyboard", "production", "works"] as const;
 type StepKey = (typeof STEP_KEYS)[number];
+
+const STEP_META: Record<
+  StepKey,
+  {
+    title: string;
+    description: string;
+  }
+> = {
+  script: {
+    title: "剧本整理",
+    description: "先确认本集剧本内容，后面的角色、场景和分镜都会围绕这份文本展开。",
+  },
+  characters: {
+    title: "角色设定",
+    description: "为本集涉及的角色补齐形象与设定，方便后续关键帧和视频生成保持一致。",
+  },
+  scenes: {
+    title: "场景设定",
+    description: "整理本集场景素材，让分镜和镜头生成始终落在统一空间里。",
+  },
+  storyboard: {
+    title: "分镜拆解",
+    description: "把剧本拆成具体镜头，并提前确认时长、角色和场景关联。",
+  },
+  production: {
+    title: "镜头制作",
+    description: "围绕单个镜头生成关键帧、参考图和视频片段，再组合成完整作品。",
+  },
+  works: {
+    title: "作品输出",
+    description: "查看已生成的成片，下载、复核或继续调整制作结果。",
+  },
+};
 
 const AGE_OPTIONS = ["婴儿", "幼儿", "儿童", "青少年", "青年", "成年", "中年", "年长者", "老年"];
 const GENDER_OPTIONS = ["男", "女", "其他"];
@@ -285,6 +320,7 @@ export default function EpisodePage() {
 
   const selectedShot = useMemo(() => shots.find((s) => s.id === selectedShotId) || null, [shots, selectedShotId]);
   const currentStepIndex = STEP_KEYS.indexOf(step);
+  const currentStepMeta = STEP_META[step];
   const shotAssetsStorageKey = useMemo(() => `aimj_shot_assets:${projectId}:${episodeId}`, [projectId, episodeId]);
   const projectStylePrompt = useMemo(
     () => getStylePromptByPresetId(project?.artStylePresetId, project?.artStylePrompt),
@@ -1399,42 +1435,116 @@ export default function EpisodePage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#020917] text-white">
-      <header className="sticky top-0 z-20 border-b border-[#1a2744] bg-[#070f24]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1500px] items-center px-4 py-3">
-          <div className="flex items-center gap-3">
-            <button type="button" className="text-sm text-[#93a6cc] hover:text-white" onClick={() => router.push(`/project/${projectId}`)}>←</button>
-            <div className="text-sm font-medium">{project.title}</div>
-            <div className="text-xs text-[#6f86b6]">{episode.title}</div>
-          </div>
-        </div>
-        <div className="mx-auto flex max-w-[1500px] items-center gap-6 px-4 pb-3 text-sm">
-          {STEPS.map((s, i) => (
-            <button key={s} type="button" onClick={() => setStep(STEP_KEYS[i])} className={STEP_KEYS[i] === step ? "font-semibold text-white" : "text-[#93a6cc]"}>
-              {s}
-            </button>
-          ))}
-        </div>
-      </header>
+    <div className="bg-stage min-h-screen px-4 py-4 text-white lg:px-6">
+      <div className="mx-auto max-w-[1500px] space-y-5">
+        <header className="glass-card hero-sheen sticky top-4 z-20 overflow-hidden">
+          <div className="flex flex-col gap-6">
+            <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
+              <div className="min-w-0 flex-1">
+                <div className="mb-4 flex flex-wrap items-center gap-3">
+                  <Link href="/" className="glass-pill text-sm text-stage-soft hover:text-white">
+                    返回工作台
+                  </Link>
+                  <button
+                    type="button"
+                    className="glass-pill text-sm text-stage-soft hover:text-white"
+                    onClick={() => router.push(`/project/${projectId}`)}
+                  >
+                    返回项目
+                  </button>
+                  <span className="glass-pill text-xs">{APP_NAME}</span>
+                </div>
 
-      <main className="mx-auto max-w-[1500px] px-4 py-4">
+                <div className="text-3xl font-semibold text-white md:text-4xl">{episode.title}</div>
+                <div className="mt-2 text-sm text-stage-soft">{project.title}</div>
+                <p className="mt-4 max-w-3xl text-sm leading-7 text-stage-soft">{currentStepMeta.description}</p>
+
+                <div className="mt-4 flex flex-wrap gap-2 text-sm">
+                  <span className="glass-pill">{shots.length} 个镜头</span>
+                  <span className="glass-pill">{characters.length} 个角色</span>
+                  <span className="glass-pill">{scenes.length} 个场景</span>
+                  <span className="glass-pill">{works.length} 个作品</span>
+                </div>
+              </div>
+
+              <div className="glass-panel w-full xl:w-[360px]">
+                <p className="section-kicker">Episode workspace</p>
+                <h2 className="mt-2 text-xl font-semibold text-white">{currentStepMeta.title}</h2>
+                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                  当前进度在第 {currentStepIndex + 1} 步。你可以按顺序推进，也可以随时回到前面的阶段继续调整。
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-2 md:grid-cols-3 xl:grid-cols-6">
+              {STEPS.map((label, index) => {
+                const key = STEP_KEYS[index];
+                const active = key === step;
+                const completed = index < currentStepIndex;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    data-selected={active}
+                    onClick={() => setStep(key)}
+                    className="glass-option text-left"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-sm font-medium text-white">{label}</span>
+                      <span className="glass-pill text-[11px]">{completed ? "已完成" : `步骤 ${index + 1}`}</span>
+                    </div>
+                    <div className="mt-2 text-xs leading-6 text-stage-soft">{STEP_META[key].title}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </header>
+
+        <main className="space-y-4">
         {step === "script" && (
-          <div className="rounded-2xl border border-[#1a2744] bg-[#070f24] p-4">
-            <div className="mb-3 flex items-center justify-end gap-2">
-              <button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm" onClick={() => setEditingScript(true)}>编辑剧本</button>
-              <button type="button" className="rounded-lg border border-[#39588f] px-3 py-2 text-sm" onClick={extractAI} disabled={extracting}>
-                {extracting ? "提取中..." : "提取角色与场景"}
-              </button>
-              <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={() => setStep("characters")}>下一步</button>
+          <div className="glass-card">
+            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <p className="section-kicker">Episode script</p>
+                <h3 className="mt-2 text-2xl font-semibold text-white">确认本集剧本</h3>
+                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                  剧本是后续提取角色、识别场景和生成分镜的基础。建议先在这里把本集内容收顺。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="btn-secondary" onClick={() => setEditingScript(true)}>
+                  编辑剧本
+                </button>
+                <button type="button" className="btn-secondary" onClick={extractAI} disabled={extracting}>
+                  {extracting ? "正在提取角色与场景..." : "提取角色与场景"}
+                </button>
+                <button type="button" className="btn-primary" onClick={() => setStep("characters")}>
+                  下一步：角色设定
+                </button>
+              </div>
             </div>
             {!editingScript ? (
-              <div className="max-h-[74vh] overflow-auto rounded-xl border border-[#1a2744] bg-[#050a16] p-4 font-mono text-sm text-[#d7e5ff] whitespace-pre-wrap">{scriptText || "暂无剧本内容"}</div>
+              <div className="glass-panel max-h-[74vh] overflow-auto whitespace-pre-wrap font-mono text-sm leading-7 text-[#d7e5ff]">
+                {scriptText || "当前还没有本集剧本内容。"}
+              </div>
             ) : (
-              <div>
-                <textarea className="h-[74vh] w-full rounded-xl border border-[#1a2744] bg-[#050a16] p-4 text-sm outline-none" value={scriptText} onChange={(e) => setScriptText(e.target.value)} />
-                <div className="mt-2 flex justify-end gap-2">
-                  <button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => { setScriptText(episode.script || ""); setEditingScript(false); }}>取消</button>
-                  <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveScript} disabled={savingScript}>{savingScript ? "保存中..." : "保存"}</button>
+              <div className="space-y-3">
+                <textarea className="input h-[74vh] py-4 text-sm leading-7 outline-none" value={scriptText} onChange={(e) => setScriptText(e.target.value)} />
+                <div className="flex flex-wrap justify-end gap-3">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setScriptText(episode.script || "");
+                      setEditingScript(false);
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button type="button" className="btn-primary" onClick={saveScript} disabled={savingScript}>
+                    {savingScript ? "正在保存..." : "保存剧本"}
+                  </button>
                 </div>
               </div>
             )}
@@ -1442,37 +1552,49 @@ export default function EpisodePage() {
         )}
 
         {step === "characters" && (
-          <div className="rounded-2xl border border-[#1a2744] bg-[#070f24] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-sm text-[#93a6cc]">请为你的角色设置形象</div>
-              <div className="flex items-center gap-2">
-                <button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm" onClick={generateAllCharacterImages} disabled={batchGeneratingCharacters || !characters.length}>
-                  {batchGeneratingCharacters ? "批量生成中..." : "一键生成人物"}
+          <div className="glass-card">
+            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <p className="section-kicker">Character setup</p>
+                <h3 className="mt-2 text-2xl font-semibold text-white">统一角色设定</h3>
+                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                  角色形象会被后续关键帧、参考图和视频镜头反复引用，建议先把核心角色整理完整。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="btn-secondary" onClick={generateAllCharacterImages} disabled={batchGeneratingCharacters || !characters.length}>
+                  {batchGeneratingCharacters ? "正在批量生成..." : "一键生成人物"}
                 </button>
-                <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={() => setStep("scenes")}>下一步</button>
+                <button type="button" className="btn-primary" onClick={() => setStep("scenes")}>
+                  下一步：场景设定
+                </button>
               </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <button type="button" className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left" onClick={() => setCharacterDraft({ name: "", ageGroup: "青年", gender: "其他", description: "", backstory: "" })}>＋ 设置角色</button>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setCharacterDraft({ name: "", ageGroup: "青年", gender: "其他", description: "", backstory: "" })}>
+                <div className="text-lg font-semibold text-white">新增角色</div>
+                <div className="mt-2 text-sm leading-7 text-stage-soft">补充角色名称、外观设定与背景故事，并生成统一形象。</div>
+              </button>
               <button
                 type="button"
-                className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left"
+                className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30"
                 onClick={() => {
                   setCharacterLibraryMode("add");
                   setCharacterLibraryOpen(true);
                 }}
               >
-                ＋ 从角色库添加
+                <div className="text-lg font-semibold text-white">从角色库添加</div>
+                <div className="mt-2 text-sm leading-7 text-stage-soft">复用已有角色资产，加快整部短剧的人物统一。</div>
               </button>
               {characters.map((c) => (
-                <div key={c.id} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover object-center" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}</div>
+                <div key={c.id} className="glass-panel p-3">
+                  <div className="h-36 overflow-hidden rounded-2xl bg-white/5">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover object-center" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}</div>
                   <div className="mt-2 text-sm font-semibold">{c.name}</div>
-                  <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{c.description || c.backstory || "暂无描述"}</div>
-                  <div className="mt-2 flex gap-1">
-                    <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" onClick={() => setCharacterDraft({ id: c.id, name: c.name, ageGroup: c.ageGroup || "青年", gender: c.gender || "其他", description: c.description || "", backstory: c.backstory || "", imageUrl: c.images[0]?.url })}>设置</button>
-                    <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" disabled={generatingCharacterIds.includes(c.id)} onClick={async () => { setGeneratingCharacterIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id])); const aiUrl = await generateAIImage("character", { name: c.name, description: c.description || "", ageGroup: c.ageGroup, gender: c.gender, backstory: c.backstory }); if (aiUrl) await upsertCharacterAvatar(c, aiUrl); setGeneratingCharacterIds((prev) => prev.filter((id) => id !== c.id)); await refreshAll(); }}>{generatingCharacterIds.includes(c.id) ? "生成中..." : "AI生成"}</button>
-                    <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-xs">上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `character_${c.id}`); const now = new Date().toISOString(); const avatar = c.images.find((x) => x.type === "avatar"); const images = avatar ? c.images.map((x) => (x.type === "avatar" ? { ...x, url } : x)) : [...c.images, { id: crypto.randomUUID(), type: "avatar" as const, url, createdAt: now }]; await db.characters.update(c.id, { images, updatedAt: now }); await refreshAll(); input.value = ""; }} /></label>
+                  <div className="mt-1 line-clamp-2 text-xs text-stage-soft">{c.description || c.backstory || "暂无描述"}</div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={() => setCharacterDraft({ id: c.id, name: c.name, ageGroup: c.ageGroup || "青年", gender: c.gender || "其他", description: c.description || "", backstory: c.backstory || "", imageUrl: c.images[0]?.url })}>编辑设定</button>
+                    <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={generatingCharacterIds.includes(c.id)} onClick={async () => { setGeneratingCharacterIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id])); const aiUrl = await generateAIImage("character", { name: c.name, description: c.description || "", ageGroup: c.ageGroup, gender: c.gender, backstory: c.backstory }); if (aiUrl) await upsertCharacterAvatar(c, aiUrl); setGeneratingCharacterIds((prev) => prev.filter((id) => id !== c.id)); await refreshAll(); }}>{generatingCharacterIds.includes(c.id) ? "正在生成..." : "AI 生成"}</button>
+                    <label className="btn-secondary cursor-pointer px-3 py-2 text-xs">上传形象<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `character_${c.id}`); const now = new Date().toISOString(); const avatar = c.images.find((x) => x.type === "avatar"); const images = avatar ? c.images.map((x) => (x.type === "avatar" ? { ...x, url } : x)) : [...c.images, { id: crypto.randomUUID(), type: "avatar" as const, url, createdAt: now }]; await db.characters.update(c.id, { images, updatedAt: now }); await refreshAll(); input.value = ""; }} /></label>
                   </div>
                 </div>
               ))}
@@ -1481,37 +1603,49 @@ export default function EpisodePage() {
         )}
 
         {step === "scenes" && (
-          <div className="rounded-2xl border border-[#1a2744] bg-[#070f24] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-sm text-[#93a6cc]">请为你的镜头设置场景</div>
-              <div className="flex items-center gap-2">
-                <button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm" onClick={generateAllSceneImages} disabled={batchGeneratingScenes || !scenes.length}>
-                  {batchGeneratingScenes ? "批量生成中..." : "一键生成场景"}
+          <div className="glass-card">
+            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <p className="section-kicker">Scene setup</p>
+                <h3 className="mt-2 text-2xl font-semibold text-white">统一场景素材</h3>
+                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                  先把本集常用场景补齐，后面的分镜和镜头生成就能直接调用，不容易跑偏。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="btn-secondary" onClick={generateAllSceneImages} disabled={batchGeneratingScenes || !scenes.length}>
+                  {batchGeneratingScenes ? "正在批量生成..." : "一键生成场景"}
                 </button>
-                <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={() => setStep("storyboard")}>下一步</button>
+                <button type="button" className="btn-primary" onClick={() => setStep("storyboard")}>
+                  下一步：分镜拆解
+                </button>
               </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <button type="button" className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left" onClick={() => setSceneDraft({ name: "", description: "" })}>＋ 设置场景</button>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setSceneDraft({ name: "", description: "" })}>
+                <div className="text-lg font-semibold text-white">新增场景</div>
+                <div className="mt-2 text-sm leading-7 text-stage-soft">补充场景名称、空间描述和参考图，让镜头拥有稳定背景。</div>
+              </button>
               <button
                 type="button"
-                className="rounded-xl border border-dashed border-[#2b416e] p-4 text-left"
+                className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30"
                 onClick={() => {
                   setSceneLibraryMode("add");
                   setSceneLibraryOpen(true);
                 }}
               >
-                ＋ 从场景库添加
+                <div className="text-lg font-semibold text-white">从场景库添加</div>
+                <div className="mt-2 text-sm leading-7 text-stage-soft">复用已有场景资产，统一同一部短剧的空间风格。</div>
               </button>
               {scenes.map((s) => (
-                <div key={s.id} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-                  <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">{s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(s.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无场景图</div>}</div>
+                <div key={s.id} className="glass-panel p-3">
+                  <div className="h-36 overflow-hidden rounded-2xl bg-white/5">{s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(s.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无场景图</div>}</div>
                   <div className="mt-2 text-sm font-semibold">{s.name}</div>
-                  <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{s.description || "暂无描述"}</div>
-                  <div className="mt-2 flex gap-1">
-                    <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" onClick={() => setSceneDraft({ id: s.id, name: s.name, description: s.description, imageUrl: s.imageUrl })}>设置</button>
-                    <button type="button" className="rounded bg-[#12264f] px-2 py-1 text-xs" disabled={generatingSceneIds.includes(s.id)} onClick={async () => { setGeneratingSceneIds((prev) => (prev.includes(s.id) ? prev : [...prev, s.id])); const aiUrl = await generateAIImage("scene", { name: s.name, description: s.description || "" }); if (aiUrl) await db.scenes.update(s.id, { imageUrl: aiUrl, updatedAt: new Date().toISOString() }); setGeneratingSceneIds((prev) => prev.filter((id) => id !== s.id)); await refreshAll(); }}>{generatingSceneIds.includes(s.id) ? "生成中..." : "AI生成"}</button>
-                    <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-xs">上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `scene_${s.id}`); await db.scenes.update(s.id, { imageUrl: url, updatedAt: new Date().toISOString() }); await refreshAll(); input.value = ""; }} /></label>
+                  <div className="mt-1 line-clamp-2 text-xs text-stage-soft">{s.description || "暂无描述"}</div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={() => setSceneDraft({ id: s.id, name: s.name, description: s.description, imageUrl: s.imageUrl })}>编辑场景</button>
+                    <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={generatingSceneIds.includes(s.id)} onClick={async () => { setGeneratingSceneIds((prev) => (prev.includes(s.id) ? prev : [...prev, s.id])); const aiUrl = await generateAIImage("scene", { name: s.name, description: s.description || "" }); if (aiUrl) await db.scenes.update(s.id, { imageUrl: aiUrl, updatedAt: new Date().toISOString() }); setGeneratingSceneIds((prev) => prev.filter((id) => id !== s.id)); await refreshAll(); }}>{generatingSceneIds.includes(s.id) ? "正在生成..." : "AI 生成"}</button>
+                    <label className="btn-secondary cursor-pointer px-3 py-2 text-xs">上传场景图<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `scene_${s.id}`); await db.scenes.update(s.id, { imageUrl: url, updatedAt: new Date().toISOString() }); await refreshAll(); input.value = ""; }} /></label>
                   </div>
                 </div>
               ))}
@@ -1520,21 +1654,27 @@ export default function EpisodePage() {
         )}
 
         {step === "storyboard" && (
-          <div className="rounded-2xl border border-[#1a2744] bg-[#070f24] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-lg font-semibold">分镜列表</div>
-              <div className="flex gap-2">
-                <button type="button" className="rounded-lg border border-[#39588f] px-3 py-2 text-sm" onClick={generateShots} disabled={generatingShots}>{generatingShots ? "生成中..." : "根据剧本自动生成"}</button>
-                <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={() => setStep("production")}>下一步</button>
+          <div className="glass-card">
+            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <p className="section-kicker">Storyboard</p>
+                <h3 className="mt-2 text-2xl font-semibold text-white">拆解镜头分镜</h3>
+                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                  这里会把剧本拆成镜头单元，并关联场景、角色和时长信息，方便后续直接进入生成。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="btn-secondary" onClick={generateShots} disabled={generatingShots}>{generatingShots ? "正在生成分镜..." : "根据剧本自动生成"}</button>
+                <button type="button" className="btn-primary" onClick={() => setStep("production")}>下一步：镜头制作</button>
               </div>
             </div>
             <div className="space-y-3">
               {shots.map((s, i) => (
-                <div key={s.id} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-                  <div className="mb-2 flex items-start gap-3"><div className="flex h-6 w-6 items-center justify-center rounded-full bg-[#12264f] text-xs">{i + 1}</div><div className="flex-1 text-sm">{s.scriptLine}</div><div className="text-xs text-[#93a6cc]">{Math.round(s.durationMs / 1000)}s</div></div>
-                  <div className="mb-2 text-xs text-[#9fb4df]">运镜：{s.cameraNote || "中景固定镜头"}</div>
+                <div key={s.id} className="glass-panel">
+                  <div className="mb-2 flex items-start gap-3"><div className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-xs">{i + 1}</div><div className="flex-1 text-sm leading-7">{s.scriptLine}</div><div className="glass-pill text-[11px]">{Math.round(s.durationMs / 1000)}s</div></div>
+                  <div className="mb-2 text-xs text-[#9fb4df]">镜头说明：{s.cameraNote || "中景固定镜头"}</div>
                   {!!s.narration && (
-                    <div className="mb-2 whitespace-pre-wrap rounded-lg border border-[#1a2744] bg-[#070f24] p-2 text-xs text-[#b9c9eb]">
+                    <div className="mb-2 whitespace-pre-wrap rounded-2xl border border-white/8 bg-black/20 p-3 text-xs leading-6 text-[#b9c9eb]">
                       {s.narration
                         .split("\n")
                         .filter((line) => !line.startsWith("图片提示词：") && !line.startsWith("视频提示词："))
@@ -1542,36 +1682,58 @@ export default function EpisodePage() {
                     </div>
                   )}
                   <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="rounded bg-[#12264f] px-2 py-0.5">关联场景：{scenes.find((x) => x.id === s.sceneId)?.name || "未绑定"}</span>
+                    <span className="glass-pill">关联场景：{scenes.find((x) => x.id === s.sceneId)?.name || "未绑定"}</span>
                     {getEffectiveShotCharacterIds(s).map((cid) => (
-                      <span key={cid} className="rounded bg-[#233321] px-2 py-0.5">
+                      <span key={cid} className="glass-pill">
                         关联角色：{characters.find((c) => c.id === cid)?.name || "未知"}
                       </span>
                     ))}
                   </div>
                 </div>
               ))}
-              {!shots.length && <div className="rounded-xl border border-dashed border-[#2b416e] p-6 text-sm text-[#93a6cc]">暂无分镜，点击“根据剧本自动生成”。</div>}
+              {!shots.length && <div className="rounded-2xl border border-dashed border-white/12 p-6 text-sm text-stage-soft">当前还没有分镜，点击“根据剧本自动生成”开始拆解。</div>}
             </div>
           </div>
         )}
 
         {step === "production" && (
-          <div className="grid gap-3 rounded-2xl border border-[#1a2744] bg-[#070f24] p-4 lg:grid-cols-[260px_1fr_360px]">
-            <div className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3 lg:max-h-[calc(100vh-130px)] lg:overflow-hidden">
-              <div className="mb-2 text-sm font-semibold">分镜列表</div>
+          <div className="glass-card space-y-4">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <p className="section-kicker">Shot production</p>
+                <h3 className="mt-2 text-2xl font-semibold text-white">镜头生成与合成</h3>
+                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                  左侧选择镜头，中间预览素材与视频，右侧调整关键帧和视频生成参数。这里尽量保持逐镜头推进，方便排错。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="btn-secondary" onClick={() => setStep("storyboard")}>
+                  返回分镜
+                </button>
+                <button type="button" className="btn-primary" onClick={() => setStep("works")}>
+                  查看作品
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-3 lg:grid-cols-[260px_1fr_360px]">
+            <div className="glass-panel lg:max-h-[calc(100vh-130px)] lg:overflow-hidden">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="text-sm font-semibold text-white">分镜列表</div>
+                <span className="glass-pill text-[11px]">{shots.length} 个镜头</span>
+              </div>
               <div className="max-h-[70vh] space-y-2 overflow-auto">
                 {shots.map((s, idx) => (
-                  <button key={s.id} type="button" onClick={() => setSelectedShotId(s.id)} className={`w-full rounded-lg border p-2 text-left text-xs ${selectedShotId === s.id ? "border-[#2c6cff] bg-[#0b1d3d]" : "border-[#1a2744] bg-[#070f24]"}`}>
-                    <div className="font-medium">镜头{idx + 1}</div><div className="mt-1 line-clamp-2 text-[#93a6cc]">{s.scriptLine}</div>
+                  <button key={s.id} type="button" onClick={() => setSelectedShotId(s.id)} className={`w-full rounded-2xl border p-3 text-left text-xs ${selectedShotId === s.id ? "border-sky-400/50 bg-sky-500/10" : "border-white/8 bg-black/20"}`}>
+                    <div className="font-medium text-white">镜头 {idx + 1}</div><div className="mt-2 line-clamp-2 leading-6 text-stage-soft">{s.scriptLine}</div>
                   </button>
                 ))}
               </div>
             </div>
-            <div className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-              <div className="mb-2 flex items-center gap-2">
-                <button type="button" className={`rounded-lg px-3 py-1 text-sm ${productionTab === "media" ? "bg-[#12264f]" : "text-[#93a6cc]"}`} onClick={() => setProductionTab("media")}>媒体预览</button>
-                <button type="button" className={`rounded-lg px-3 py-1 text-sm ${productionTab === "edit" ? "bg-[#12264f]" : "text-[#93a6cc]"}`} onClick={() => setProductionTab("edit")}>视频编辑</button>
+            <div className="glass-panel">
+              <div className="mb-3 flex items-center gap-2">
+                <button type="button" className={productionTab === "media" ? "btn-primary px-4 py-2 text-sm" : "btn-secondary px-4 py-2 text-sm"} onClick={() => setProductionTab("media")}>媒体预览</button>
+                <button type="button" className={productionTab === "edit" ? "btn-primary px-4 py-2 text-sm" : "btn-secondary px-4 py-2 text-sm"} onClick={() => setProductionTab("edit")}>视频编辑</button>
               </div>
               {productionTab === "media" && (
                 <div className="space-y-3">
@@ -1738,11 +1900,11 @@ export default function EpisodePage() {
                 </div>
               )}
             </div>
-            <div className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
+            <div className="glass-panel">
               <div className="mb-2 flex items-center justify-between">
                 <div className="flex items-center gap-2 text-sm">
-                  <button type="button" data-selected={rightTab === "image"} className={`rounded px-2 py-1 ${rightTab === "image" ? "bg-[#12264f] text-white" : "text-[#93a6cc]"}`} onClick={() => setRightTab("image")}>镜头图片</button>
-                  <button type="button" data-selected={rightTab === "video"} className={`rounded px-2 py-1 ${rightTab === "video" ? "bg-[#12264f] text-white" : "text-[#93a6cc]"}`} onClick={() => setRightTab("video")}>视频生成</button>
+                  <button type="button" data-selected={rightTab === "image"} className={rightTab === "image" ? "btn-primary px-4 py-2 text-sm" : "btn-secondary px-4 py-2 text-sm"} onClick={() => setRightTab("image")}>镜头图片</button>
+                  <button type="button" data-selected={rightTab === "video"} className={rightTab === "video" ? "btn-primary px-4 py-2 text-sm" : "btn-secondary px-4 py-2 text-sm"} onClick={() => setRightTab("video")}>视频生成</button>
                 </div>
               </div>
               {selectedShot && currentAsset ? (
@@ -2003,32 +2165,43 @@ export default function EpisodePage() {
                   )}
                 </>
               ) : (
-                <div className="text-sm text-[#93a6cc]">请选择一个镜头后再操作。</div>
+                <div className="text-sm text-stage-soft">请先在左侧选择一个镜头，再继续调整素材或生成视频。</div>
               )}
             </div>
+          </div>
           </div>
         )}
 
         {step === "works" && (
-          <div className="rounded-2xl border border-[#1a2744] bg-[#070f24] p-4">
-            <div className="mb-3 flex items-center justify-between"><div className="text-xl font-semibold">我的作品</div><button type="button" className="rounded-lg border border-[#39588f] px-3 py-2 text-sm" onClick={() => refreshAll()}>刷新</button></div>
+          <div className="glass-card">
+            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <p className="section-kicker">Final works</p>
+                <h3 className="mt-2 text-2xl font-semibold text-white">查看作品成片</h3>
+                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                  这里会汇总当前分集已经合成出来的作品，方便你复核、下载和清理版本。
+                </p>
+              </div>
+              <button type="button" className="btn-secondary" onClick={() => refreshAll()}>刷新列表</button>
+            </div>
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {works.map((w) => (
-                <div key={w.id} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3">
-                  <video src={w.videoUrl} controls className="h-44 w-full rounded-lg object-cover" />
+                <div key={w.id} className="glass-panel p-3">
+                  <video src={w.videoUrl} controls className="h-44 w-full rounded-2xl object-cover" />
                   <div className="mt-2 font-medium">{w.title}</div>
-                  <div className="mt-1 text-xs text-[#93a6cc]">{w.clipCount} 个片段 · {w.durationSec}s</div>
+                  <div className="mt-1 text-xs text-stage-soft">{w.clipCount} 个片段 · {w.durationSec}s</div>
                   <div className="mt-3 flex gap-2 text-xs">
-                    <button type="button" className="rounded bg-[#12264f] px-2 py-1" onClick={() => { const a = document.createElement("a"); a.href = w.videoUrl; a.download = `${w.title}.mp4`; a.click(); }}>下载</button>
-                    <button type="button" className="rounded bg-[#3a1d28] px-2 py-1" onClick={async () => { await db.works.delete(w.id); await refreshAll(); }}>删除</button>
+                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={() => { const a = document.createElement("a"); a.href = w.videoUrl; a.download = `${w.title}.mp4`; a.click(); }}>下载作品</button>
+                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={async () => { await db.works.delete(w.id); await refreshAll(); }}>删除版本</button>
                   </div>
                 </div>
               ))}
             </div>
-            {!works.length && <div className="rounded-xl border border-dashed border-[#2b416e] p-6 text-sm text-[#93a6cc]">暂无作品，先到“制作”页合成。</div>}
+            {!works.length && <div className="rounded-2xl border border-dashed border-white/12 p-6 text-sm text-stage-soft">当前还没有作品，先去“制作”阶段生成视频并合成。</div>}
           </div>
         )}
-      </main>
+        </main>
+      </div>
 
       {characterDraft && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -2352,4 +2525,3 @@ export default function EpisodePage() {
     </div>
   );
 }
-
