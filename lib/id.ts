@@ -1,6 +1,6 @@
 export function createId(): string {
   const runtimeCrypto = getRuntimeCrypto();
-  if (runtimeCrypto?.randomUUID) {
+  if (runtimeCrypto?.randomUUID && !isAimjPolyfill(runtimeCrypto.randomUUID)) {
     return runtimeCrypto.randomUUID();
   }
 
@@ -12,9 +12,21 @@ export function createId(): string {
 export function ensureRandomUuidPolyfill(): void {
   const runtimeCrypto = getRuntimeCrypto();
   if (!runtimeCrypto) return;
-  if (typeof runtimeCrypto.randomUUID === "function") return;
+  if (typeof runtimeCrypto.randomUUID === "function" && !isAimjPolyfill(runtimeCrypto.randomUUID)) return;
 
-  runtimeCrypto.randomUUID = () => createId();
+  const polyfill = () => {
+    const randomPart = randomBase36(16);
+    const timePart = Date.now().toString(36);
+    return `aimj_${timePart}_${randomPart}`;
+  };
+  Object.defineProperty(polyfill, "__aimjPolyfill", {
+    value: true,
+    configurable: false,
+    enumerable: false,
+    writable: false,
+  });
+
+  runtimeCrypto.randomUUID = polyfill;
 }
 
 type RuntimeCryptoLike = {
@@ -26,6 +38,11 @@ function getRuntimeCrypto(): RuntimeCryptoLike | null {
   if (typeof globalThis === "undefined") return null;
   const value = (globalThis as { crypto?: RuntimeCryptoLike }).crypto;
   return value || null;
+}
+
+function isAimjPolyfill(fn: (() => string) | undefined): boolean {
+  if (!fn) return false;
+  return Boolean((fn as (() => string) & { __aimjPolyfill?: boolean }).__aimjPolyfill);
 }
 
 function randomBase36(length: number): string {
