@@ -198,21 +198,28 @@ async function normalizeAdminMemberRecord(): Promise<void> {
   await getPool().query(
     `update members
      set username = $2,
+         email = $1,
          is_admin = true,
          updated_at = now()
      where lower(coalesce(email, '')) = $1
-       and (username <> $2 or is_admin = false)`,
+        or lower(username) = $1`,
     [adminEmail, adminUsername],
   );
 }
 
 function toProfile(row: MemberRow): MemberProfile {
-  const email = row.email ? normalizeEmail(row.email) : undefined;
+  const email =
+    row.email && row.email.trim()
+      ? normalizeEmail(row.email)
+      : row.username.toLowerCase() === getAdminEmail()
+        ? getAdminEmail()
+        : undefined;
+  const isAdmin = email === getAdminEmail() || row.username.toLowerCase() === getAdminUsername() || row.is_admin;
   return {
     id: row.id,
-    username: row.username,
+    username: isAdmin ? getAdminUsername() : row.username,
     email,
-    isAdmin: email === getAdminEmail() || row.is_admin,
+    isAdmin,
     status: row.status,
     pointsBalance: row.points_balance,
     totalRechargedCents: row.total_recharged_cents,
@@ -293,8 +300,9 @@ export async function authenticateMember(login: string, password: string): Promi
     `update members
      set last_login_at = now(),
          updated_at = now(),
-         is_admin = case when lower(coalesce(email, '')) = $2 then true else is_admin end,
-         username = case when lower(coalesce(email, '')) = $2 then $3 else username end
+         is_admin = case when lower(coalesce(email, '')) = $2 or lower(username) = $2 then true else is_admin end,
+         email = case when lower(coalesce(email, '')) = $2 or lower(username) = $2 then $2 else email end,
+         username = case when lower(coalesce(email, '')) = $2 or lower(username) = $2 then $3 else username end
      where id = $1
      returning *`,
     [row.id, getAdminEmail(), getAdminUsername()],

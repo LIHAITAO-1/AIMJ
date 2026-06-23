@@ -14,6 +14,12 @@ import { createId } from "@/lib/id";
 
 const MENUS = ["短剧项目", "资产管理", "充值中心", "积分流水"] as const;
 
+function isAdminUser(user: User): boolean {
+  const normalizedEmail = (user.email || "").toLowerCase();
+  const normalizedUsername = (user.username || "").toLowerCase();
+  return Boolean(user.isAdmin) || normalizedEmail === ADMIN_EMAIL || normalizedUsername === ADMIN_EMAIL;
+}
+
 export default function HomeDashboard({
   user,
   onLogout,
@@ -31,7 +37,7 @@ export default function HomeDashboard({
   const [createOpen, setCreateOpen] = useState(false);
   const [activeMenu, setActiveMenu] = useState<(typeof MENUS)[number]>("短剧项目");
 
-  const isAdmin = (accountUser.email || "").toLowerCase() === ADMIN_EMAIL;
+  const isAdmin = isAdminUser(accountUser);
 
   const refreshDashboard = useCallback(async () => {
     setLoading(true);

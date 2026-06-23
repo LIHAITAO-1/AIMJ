@@ -21,7 +21,10 @@ export async function requireAdminMember(): Promise<MemberProfile | NextResponse
   const member = await requireSignedInMember();
   if (member instanceof NextResponse) return member;
 
-  if ((member.email || "").toLowerCase() !== getAdminEmail()) {
+  const adminEmail = getAdminEmail();
+  const normalizedEmail = (member.email || "").toLowerCase();
+  const normalizedUsername = (member.username || "").toLowerCase();
+  if (!member.isAdmin && normalizedEmail !== adminEmail && normalizedUsername !== adminEmail) {
     return NextResponse.json({ error: "你没有后台访问权限。" }, { status: 403 });
   }
 

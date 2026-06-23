@@ -1,7 +1,12 @@
 "use client";
 
 import { db } from "@/lib/db";
-import { readLocalCreativeSnapshot, replaceLocalCreativeSnapshot, type CreativeSnapshot } from "@/lib/creative-local";
+import {
+  isCreativeWriteSuspended,
+  readLocalCreativeSnapshot,
+  replaceLocalCreativeSnapshot,
+  type CreativeSnapshot,
+} from "@/lib/creative-local";
 import { getCurrentUserId } from "@/lib/auth";
 
 const SYNC_META_KEY = "aimj_creative_sync_meta";
@@ -18,36 +23,30 @@ let syncTimer: number | null = null;
 let syncing = false;
 let lastHash = "";
 let currentUserId = "";
+let focusHandlerBound = false;
+let creativeHooksBound = false;
 
 export function startCreativeSync(userId: string): void {
   if (typeof window === "undefined") return;
   currentUserId = userId;
-  if (started) return;
-  started = true;
-
-  void syncNow("startup");
-
-  const schedule = () => {
-    if (syncTimer) window.clearTimeout(syncTimer);
-    syncTimer = window.setTimeout(() => {
-      void syncNow("timer");
-    }, 1500);
-  };
-
-  const onStorageChange = () => {
-    schedule();
-  };
-
-  const creativeTables = [db.dramas, db.chapters, db.characters, db.scenes, db.voices, db.shots, db.works];
-  for (const table of creativeTables) {
-    table.hook("creating", onStorageChange);
-    table.hook("updating", onStorageChange);
-    table.hook("deleting", onStorageChange);
+  if (!creativeHooksBound) {
+    const creativeTables = [db.dramas, db.chapters, db.characters, db.scenes, db.voices, db.shots, db.works];
+    for (const table of creativeTables) {
+      table.hook("creating", onStorageChange);
+      table.hook("updating", onStorageChange);
+      table.hook("deleting", onStorageChange);
+    }
+    creativeHooksBound = true;
   }
 
-  window.addEventListener("focus", () => {
-    void syncNow("focus");
-  });
+  if (!focusHandlerBound) {
+    window.addEventListener("focus", handleWindowFocus);
+    focusHandlerBound = true;
+  }
+
+  if (started) return;
+  started = true;
+  void syncNow("startup");
 }
 
 export function stopCreativeSync(): void {
@@ -68,6 +67,9 @@ export async function syncNow(reason: "startup" | "timer" | "focus" | "manual"):
   try {
     const localSnapshot = await readLocalCreativeSnapshot(userId);
     const snapshotHash = hashSnapshot(localSnapshot);
+    if (reason !== "startup" && snapshotHash === lastHash) {
+      return;
+    }
     const syncMeta = readSyncMeta();
 
     const response = await fetch(REMOTE_SYNC_PATH, {
@@ -101,6 +103,23 @@ export async function syncNow(reason: "startup" | "timer" | "focus" | "manual"):
   } finally {
     syncing = false;
   }
+}
+
+function scheduleSync(): void {
+  if (typeof window === "undefined") return;
+  if (isCreativeWriteSuspended()) return;
+  if (syncTimer) window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(() => {
+    void syncNow("timer");
+  }, 1500);
+}
+
+function onStorageChange(): void {
+  scheduleSync();
+}
+
+function handleWindowFocus(): void {
+  void syncNow("focus");
 }
 
 function readSyncMeta(): SyncMeta | null {

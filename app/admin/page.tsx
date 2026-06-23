@@ -10,6 +10,13 @@ import type { LLMConfig, MemberProfile, PaymentOrder, User } from "@/lib/types";
 
 type AdminTab = "members" | "orders" | "models";
 
+function isAdminUser(user: User | null): boolean {
+  if (!user) return false;
+  const normalizedEmail = (user.email || "").toLowerCase();
+  const normalizedUsername = (user.username || "").toLowerCase();
+  return Boolean(user.isAdmin) || normalizedEmail === ADMIN_EMAIL || normalizedUsername === ADMIN_EMAIL;
+}
+
 export default function AdminPage() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -21,7 +28,7 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(false);
   const [passwordDrafts, setPasswordDrafts] = useState<Record<string, string>>({});
 
-  const isAdmin = (user?.email || "").toLowerCase() === ADMIN_EMAIL;
+  const isAdmin = isAdminUser(user);
 
   useEffect(() => {
     getCurrentUser().then((current) => {
