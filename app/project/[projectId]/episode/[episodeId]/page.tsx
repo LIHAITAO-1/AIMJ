@@ -2204,159 +2204,269 @@ export default function EpisodePage() {
       </div>
 
       {characterDraft && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-4xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
-            <div className="mb-3 flex items-center justify-between"><div className="text-lg font-semibold">角色设计</div><button type="button" className="text-[#93a6cc]" onClick={() => setCharacterDraft(null)}>✕</button></div>
-            <div className="grid gap-4 md:grid-cols-[1fr_320px]">
-              <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-4">
-                <div className="relative mb-2 aspect-square overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{characterDraft.imageUrl ? <img src={characterDraft.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(characterDraft.name || "角色", 768, 1024); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置头像</div>}{draftCharacterGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
-                <div className="flex gap-2">
-                  <label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setCharacterDraft({ ...characterDraft, imageUrl: await readFileAsCloudUrl(f, `character_draft_${characterDraft.id || "new"}`) }); input.value = ""; }} /></label>
-                  <button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftCharacterGenerating} onClick={async () => { setDraftCharacterGenerating(true); const aiUrl = await generateAIImage("character", { name: characterDraft.name, description: characterDraft.description, ageGroup: characterDraft.ageGroup, gender: characterDraft.gender, backstory: characterDraft.backstory }); if (aiUrl) setCharacterDraft({ ...characterDraft, imageUrl: aiUrl }); setDraftCharacterGenerating(false); }}>✦ {draftCharacterGenerating ? "生成中..." : "智能生成 40"}</button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm">
+          <div className="glass-card w-full max-w-5xl p-0 text-white">
+            <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="section-kicker">Character design</p>
+                  <h3 className="mt-2 text-2xl font-semibold text-white">角色设计台</h3>
+                  <p className="mt-2 text-sm leading-7 text-stage-soft">
+                    在这里统一角色姓名、年龄、性别、人物描述和形象素材，确保后续镜头生成始终沿用同一个角色设定。
+                  </p>
+                </div>
+                <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={() => setCharacterDraft(null)}>
+                  关闭
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-6 px-6 py-6 lg:grid-cols-[1fr_340px]">
+              <section className="glass-panel">
+                <div className="relative aspect-[3/4] overflow-hidden rounded-[24px] border border-white/10 bg-black/20">
+                  {characterDraft.imageUrl ? (
+                    <img
+                      src={characterDraft.imageUrl}
+                      alt=""
+                      className="h-full w-full object-contain"
+                      onError={(e) => {
+                        e.currentTarget.src = svgPlaceholderDataUrl(characterDraft.name || "角色", 768, 1024);
+                      }}
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-stage-soft">还没有角色形象</div>
+                  )}
+                  {draftCharacterGenerating && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/55 text-base font-semibold text-white">
+                      正在生成形象...
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 flex flex-wrap gap-3">
+                  <label className="btn-secondary cursor-pointer">
+                    上传图片
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const input = e.currentTarget;
+                        const f = input.files?.[0];
+                        if (!f) return;
+                        setCharacterDraft({
+                          ...characterDraft,
+                          imageUrl: await readFileAsCloudUrl(f, `character_draft_${characterDraft.id || "new"}`),
+                        });
+                        input.value = "";
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
-                    className="rounded-lg bg-[#12264f] px-3 py-2 text-sm font-medium"
+                    className="btn-primary"
+                    disabled={draftCharacterGenerating}
+                    onClick={async () => {
+                      setDraftCharacterGenerating(true);
+                      const aiUrl = await generateAIImage("character", {
+                        name: characterDraft.name,
+                        description: characterDraft.description,
+                        ageGroup: characterDraft.ageGroup,
+                        gender: characterDraft.gender,
+                        backstory: characterDraft.backstory,
+                      });
+                      if (aiUrl) setCharacterDraft({ ...characterDraft, imageUrl: aiUrl });
+                      setDraftCharacterGenerating(false);
+                    }}
+                  >
+                    {draftCharacterGenerating ? "正在生成..." : "AI 生成形象"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
                     onClick={() => {
                       setCharacterLibraryMode("draft");
                       setCharacterLibraryOpen(true);
                     }}
                   >
-                    从角色库添加
+                    从角色库引用
                   </button>
                 </div>
-              </div>
-              <div className="space-y-2">
+              </section>
+
+              <section className="glass-panel space-y-4">
                 <div>
-                  <label className="mb-1 block text-sm text-[#c9d8f5]">名称</label>
-                  <input className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入角色名称" value={characterDraft.name} onChange={(e) => setCharacterDraft({ ...characterDraft, name: e.target.value })} />
+                  <label className="field-label">角色名称</label>
+                  <input className="input" placeholder="请输入角色名称" value={characterDraft.name} onChange={(e) => setCharacterDraft({ ...characterDraft, name: e.target.value })} />
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm text-[#c9d8f5]">年龄</label>
-                  <select className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" value={characterDraft.ageGroup} onChange={(e) => setCharacterDraft({ ...characterDraft, ageGroup: e.target.value })}>
+                  <label className="field-label">年龄阶段</label>
+                  <select className="input" value={characterDraft.ageGroup} onChange={(e) => setCharacterDraft({ ...characterDraft, ageGroup: e.target.value })}>
                     {AGE_OPTIONS.map((x) => (
                       <option key={x} value={x}>{x}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm text-[#c9d8f5]">性别</label>
-                  <select className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" value={characterDraft.gender} onChange={(e) => setCharacterDraft({ ...characterDraft, gender: e.target.value })}>
+                  <label className="field-label">性别</label>
+                  <select className="input" value={characterDraft.gender} onChange={(e) => setCharacterDraft({ ...characterDraft, gender: e.target.value })}>
                     {GENDER_OPTIONS.map((x) => (
                       <option key={x} value={x}>{x}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm text-[#c9d8f5]">人物描述</label>
-                  <textarea className="h-28 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入人物描述（年龄/性别请以上方选项为准）" value={characterDraft.description} onChange={(e) => setCharacterDraft({ ...characterDraft, description: e.target.value })} />
+                  <label className="field-label">人物描述</label>
+                  <textarea className="input min-h-[140px]" placeholder="请输入人物外观、气质、身份或性格等信息。" value={characterDraft.description} onChange={(e) => setCharacterDraft({ ...characterDraft, description: e.target.value })} />
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm text-[#c9d8f5]">背景故事</label>
-                  <textarea className="h-28 w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入背景故事" value={characterDraft.backstory} onChange={(e) => setCharacterDraft({ ...characterDraft, backstory: e.target.value })} />
+                  <label className="field-label">背景故事</label>
+                  <textarea className="input min-h-[140px]" placeholder="请输入角色的经历、关系和背景设定。" value={characterDraft.backstory} onChange={(e) => setCharacterDraft({ ...characterDraft, backstory: e.target.value })} />
                 </div>
-                <div className="mt-4 flex justify-end gap-2">
+
+                <div className="flex flex-wrap justify-end gap-3 pt-2">
                   {characterDraft.id && (
-                    <button type="button" className="rounded-lg bg-[#3b1f2a] px-3 py-2 text-sm text-[#ffb7c5] hover:bg-[#53283a]" onClick={deleteCharacterDraft}>删除</button>
+                    <button type="button" className="btn-ghost-danger" onClick={deleteCharacterDraft}>
+                      删除角色
+                    </button>
                   )}
-                  <button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setCharacterDraft(null)}>取消</button>
-                  <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveCharacter}>确认</button>
+                  <button type="button" className="btn-secondary" onClick={() => setCharacterDraft(null)}>
+                    取消
+                  </button>
+                  <button type="button" className="btn-primary" onClick={saveCharacter}>
+                    保存角色
+                  </button>
                 </div>
-              </div>
+              </section>
             </div>
           </div>
         </div>
       )}
 
       {pickingCharacters && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-6xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-lg font-semibold">选择角色</div>
-              <button type="button" className="text-[#93a6cc]" onClick={() => setPickingCharacters(false)}>✕</button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm">
+          <div className="glass-card w-full max-w-6xl p-0 text-white">
+            <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="section-kicker">Shot casting</p>
+                  <h3 className="mt-2 text-2xl font-semibold text-white">选择出场角色</h3>
+                  <p className="mt-2 text-sm leading-7 text-stage-soft">
+                    这里会决定当前镜头关联哪些角色，后续关键帧和视频生成会优先参考这些人物素材。
+                  </p>
+                </div>
+                <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={() => setPickingCharacters(false)}>
+                  关闭
+                </button>
+              </div>
             </div>
-            <div className="grid max-h-[60vh] gap-3 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
-              {characters.map((c) => {
-                const checked = characterPickDraft.includes(c.id);
-                return (
-                  <div
-                    key={c.id}
-                    className={`rounded-xl border p-3 text-left ${checked ? "border-[#66a3ff] bg-[#13284f]" : "border-[#1a2744] bg-[#0a1228]"}`}
-                  >
-                    <div className="h-36 overflow-hidden rounded-lg bg-[#111a2e]">
-                      {c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}
-                    </div>
-                    <div className="mt-2 text-sm font-semibold">{c.name}</div>
-                    <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{c.description || "暂无描述"}</div>
-                    <div className="mt-2 flex flex-wrap gap-1 text-xs">
-                      <button
-                        type="button"
-                        className={`rounded px-2 py-1 ${checked ? "bg-[#8fd4ff] text-[#0b1d3d]" : "bg-[#12264f]"}`}
-                        onClick={() =>
-                          setCharacterPickDraft((prev) =>
-                            prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
-                          )
-                        }
-                      >
-                        {checked ? "已选择" : "选择"}
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded bg-[#12264f] px-2 py-1"
-                        disabled={generatingCharacterIds.includes(c.id)}
-                        onClick={async () => {
-                          setGeneratingCharacterIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id]));
-                          const aiUrl = await generateAIImage("character", {
-                            name: c.name,
-                            description: c.description || "",
-                            ageGroup: c.ageGroup,
-                            gender: c.gender,
-                            backstory: c.backstory,
-                          });
-                          if (aiUrl) await upsertCharacterAvatar(c, aiUrl);
-                          setGeneratingCharacterIds((prev) => prev.filter((id) => id !== c.id));
-                          await refreshAll();
-                        }}
-                      >
-                        {generatingCharacterIds.includes(c.id) ? "生成中..." : "AI生成"}
-                      </button>
-                      <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1">
-                        替换
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={async (e) => {
-                            const input = e.currentTarget;
-                            const f = input.files?.[0];
-                            if (!f) return;
-                            const url = await readFileAsCloudUrl(f, `shot_character_${c.id}`);
-                            await upsertCharacterAvatar(c, url);
+
+            <div className="px-6 py-6">
+              <div className="grid max-h-[60vh] gap-4 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
+                {characters.map((c) => {
+                  const checked = characterPickDraft.includes(c.id);
+                  return (
+                    <div
+                      key={c.id}
+                      className={`glass-panel text-left ${checked ? "border-sky-400/45 bg-sky-500/10" : ""}`}
+                    >
+                      <div className="h-40 overflow-hidden rounded-2xl bg-white/5">
+                        {c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}
+                      </div>
+                      <div className="mt-3 flex items-start justify-between gap-3">
+                        <div>
+                          <div className="text-sm font-semibold text-white">{c.name}</div>
+                          <div className="mt-1 line-clamp-2 text-xs text-stage-soft">{c.description || "暂未填写角色描述。"}</div>
+                        </div>
+                        <span className="glass-pill text-[11px]">{checked ? "已选中" : "未选中"}</span>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                        <button
+                          type="button"
+                          className={checked ? "btn-primary px-3 py-2 text-xs" : "btn-secondary px-3 py-2 text-xs"}
+                          onClick={() =>
+                            setCharacterPickDraft((prev) =>
+                              prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                            )
+                          }
+                        >
+                          {checked ? "取消选择" : "选择角色"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary px-3 py-2 text-xs"
+                          disabled={generatingCharacterIds.includes(c.id)}
+                          onClick={async () => {
+                            setGeneratingCharacterIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id]));
+                            const aiUrl = await generateAIImage("character", {
+                              name: c.name,
+                              description: c.description || "",
+                              ageGroup: c.ageGroup,
+                              gender: c.gender,
+                              backstory: c.backstory,
+                            });
+                            if (aiUrl) await upsertCharacterAvatar(c, aiUrl);
+                            setGeneratingCharacterIds((prev) => prev.filter((id) => id !== c.id));
                             await refreshAll();
-                            input.value = "";
                           }}
-                        />
-                      </label>
+                        >
+                          {generatingCharacterIds.includes(c.id) ? "生成中..." : "AI 生成"}
+                        </button>
+                        <label className="btn-secondary cursor-pointer px-3 py-2 text-xs">
+                          替换图片
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const input = e.currentTarget;
+                              const f = input.files?.[0];
+                              if (!f) return;
+                              const url = await readFileAsCloudUrl(f, `shot_character_${c.id}`);
+                              await upsertCharacterAvatar(c, url);
+                              await refreshAll();
+                              input.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button type="button" className="rounded-lg px-4 py-2 text-sm text-[#93a6cc]" onClick={() => setPickingCharacters(false)}>取消</button>
-              <button type="button" className="rounded-lg bg-[#8fd4ff] px-4 py-2 text-sm text-[#0b1d3d]" onClick={confirmCharacterPicker}>确认</button>
+
+            <div className="flex flex-wrap justify-end gap-3 border-t border-white/8 px-6 py-5">
+              <button type="button" className="btn-secondary" onClick={() => setPickingCharacters(false)}>
+                取消
+              </button>
+              <button type="button" className="btn-primary" onClick={confirmCharacterPicker}>
+                确认角色
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {pickingRefFromStoryboard && selectedShot && currentAsset && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-3xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-lg font-semibold">从分镜素材选择参考图</div>
-              <button type="button" className="text-[#93a6cc]" onClick={() => setPickingRefFromStoryboard(false)}>✕</button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm">
+          <div className="glass-card w-full max-w-4xl p-0 text-white">
+            <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="section-kicker">Reference picker</p>
+                  <h3 className="mt-2 text-2xl font-semibold text-white">从分镜素材选择参考图</h3>
+                  <p className="mt-2 text-sm leading-7 text-stage-soft">
+                    选择关键帧、首帧或尾帧作为当前镜头的视频参考图，帮助画面延续同一构图和角色状态。
+                  </p>
+                </div>
+                <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={() => setPickingRefFromStoryboard(false)}>
+                  关闭
+                </button>
+              </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-3">
+
+            <div className="grid gap-4 px-6 py-6 sm:grid-cols-3">
               {[
                 { key: "keyframeUrl", label: "关键帧" },
                 { key: "startFrameUrl", label: "首帧" },
@@ -2364,15 +2474,15 @@ export default function EpisodePage() {
               ].map((item) => {
                 const url = currentAsset[item.key as keyof ShotAssetState] as string | undefined;
                 return (
-                  <div key={item.key} className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-2">
-                    <div className="h-28 overflow-hidden rounded-lg border border-[#1a2744]">
-                      {url ? <img src={url} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-xs text-[#6f86b6]">未生成</div>}
+                  <div key={item.key} className="glass-panel">
+                    <div className="h-32 overflow-hidden rounded-2xl border border-white/10 bg-black/20">
+                      {url ? <img src={url} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-sm text-stage-soft">还没有生成素材</div>}
                     </div>
-                    <div className="mt-2 text-xs text-[#c7d8fb]">{item.label}</div>
-                    <div className="mt-2 flex gap-1 text-[11px]">
+                    <div className="mt-3 text-sm font-medium text-white">{item.label}</div>
+                    <div className="mt-3 flex flex-wrap gap-2 text-xs">
                       <button
                         type="button"
-                        className="rounded bg-[#12264f] px-2 py-1"
+                        className="btn-secondary px-3 py-2 text-xs"
                         disabled={!url}
                         onClick={() => {
                           if (!url) return;
@@ -2387,7 +2497,7 @@ export default function EpisodePage() {
                       </button>
                       <button
                         type="button"
-                        className="rounded bg-[#12264f] px-2 py-1"
+                        className="btn-secondary px-3 py-2 text-xs"
                         disabled={!url}
                         onClick={() => {
                           if (!url) return;
@@ -2401,123 +2511,245 @@ export default function EpisodePage() {
                 );
               })}
             </div>
-            <div className="mt-3 flex justify-end">
-              <button type="button" className="rounded-lg bg-[#8fd4ff] px-4 py-2 text-sm text-[#0b1d3d]" onClick={() => setPickingRefFromStoryboard(false)}>完成</button>
+
+            <div className="flex justify-end border-t border-white/8 px-6 py-5">
+              <button type="button" className="btn-primary" onClick={() => setPickingRefFromStoryboard(false)}>
+                完成选择
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {characterLibraryOpen && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-6xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-lg font-semibold">从角色库添加</div>
-              <button type="button" className="text-[#93a6cc]" onClick={() => setCharacterLibraryOpen(false)}>✕</button>
-            </div>
-            <div className="grid max-h-[65vh] gap-3 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
-              {characterLibrary.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3 text-left hover:border-[#3f66b5]"
-                  onClick={async () => {
-                    if (characterLibraryMode === "add") {
-                      await addCharacterFromLibrary(c);
-                    } else {
-                      setCharacterDraft((prev) => (prev ? { ...prev, imageUrl: c.images[0]?.url } : prev));
-                    }
-                    setCharacterLibraryOpen(false);
-                  }}
-                >
-                  <div className="aspect-square overflow-hidden rounded-lg bg-[#111a2e]">
-                    {c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无形象</div>}
-                  </div>
-                  <div className="mt-2 text-sm font-semibold">{c.name}</div>
-                  <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{c.description || c.backstory || "暂无描述"}</div>
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm">
+          <div className="glass-card w-full max-w-6xl p-0 text-white">
+            <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="section-kicker">Character library</p>
+                  <h3 className="mt-2 text-2xl font-semibold text-white">从角色库添加</h3>
+                  <p className="mt-2 text-sm leading-7 text-stage-soft">
+                    直接复用已生成的角色形象与设定，减少重复制作，保持多集之间人物一致。
+                  </p>
+                </div>
+                <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={() => setCharacterLibraryOpen(false)}>
+                  关闭
                 </button>
-              ))}
-              {!characterLibrary.length && <div className="text-sm text-[#93a6cc]">角色库为空</div>}
+              </div>
+            </div>
+
+            <div className="px-6 py-6">
+              <div className="grid max-h-[65vh] gap-4 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
+                {characterLibrary.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="glass-panel text-left hover:border-sky-400/30"
+                    onClick={async () => {
+                      if (characterLibraryMode === "add") {
+                        await addCharacterFromLibrary(c);
+                      } else {
+                        setCharacterDraft((prev) => (prev ? { ...prev, imageUrl: c.images[0]?.url } : prev));
+                      }
+                      setCharacterLibraryOpen(false);
+                    }}
+                  >
+                    <div className="aspect-square overflow-hidden rounded-2xl bg-white/5">
+                      {c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}
+                    </div>
+                    <div className="mt-3 text-sm font-semibold text-white">{c.name}</div>
+                    <div className="mt-2 line-clamp-2 text-xs text-stage-soft">{c.description || c.backstory || "暂未填写角色描述。"}</div>
+                  </button>
+                ))}
+                {!characterLibrary.length && <div className="rounded-2xl border border-dashed border-white/12 p-6 text-sm text-stage-soft">角色库还没有可复用的内容。</div>}
+              </div>
             </div>
           </div>
         </div>
       )}
 
       {sceneLibraryOpen && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-6xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-lg font-semibold">从场景库添加</div>
-              <button type="button" className="text-[#93a6cc]" onClick={() => setSceneLibraryOpen(false)}>✕</button>
-            </div>
-            <div className="grid max-h-[65vh] gap-3 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
-              {sceneLibrary.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className="rounded-xl border border-[#1a2744] bg-[#0a1228] p-3 text-left hover:border-[#3f66b5]"
-                  onClick={async () => {
-                    if (sceneLibraryMode === "add") {
-                      await addSceneFromLibrary(s);
-                    } else {
-                      setSceneDraft((prev) => (prev ? { ...prev, imageUrl: s.imageUrl } : prev));
-                    }
-                    setSceneLibraryOpen(false);
-                  }}
-                >
-                  <div className="aspect-square overflow-hidden rounded-lg bg-[#111a2e]">
-                    {s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">暂无场景图</div>}
-                  </div>
-                  <div className="mt-2 text-sm font-semibold">{s.name}</div>
-                  <div className="mt-1 line-clamp-2 text-xs text-[#93a6cc]">{s.description || "暂无描述"}</div>
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm">
+          <div className="glass-card w-full max-w-6xl p-0 text-white">
+            <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="section-kicker">Scene library</p>
+                  <h3 className="mt-2 text-2xl font-semibold text-white">从场景库添加</h3>
+                  <p className="mt-2 text-sm leading-7 text-stage-soft">
+                    复用已有场景图和场景描述，让不同分集共享统一空间风格和视觉氛围。
+                  </p>
+                </div>
+                <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={() => setSceneLibraryOpen(false)}>
+                  关闭
                 </button>
-              ))}
-              {!sceneLibrary.length && <div className="text-sm text-[#93a6cc]">场景库为空</div>}
+              </div>
+            </div>
+
+            <div className="px-6 py-6">
+              <div className="grid max-h-[65vh] gap-4 overflow-auto sm:grid-cols-2 lg:grid-cols-4">
+                {sceneLibrary.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="glass-panel text-left hover:border-sky-400/30"
+                    onClick={async () => {
+                      if (sceneLibraryMode === "add") {
+                        await addSceneFromLibrary(s);
+                      } else {
+                        setSceneDraft((prev) => (prev ? { ...prev, imageUrl: s.imageUrl } : prev));
+                      }
+                      setSceneLibraryOpen(false);
+                    }}
+                  >
+                    <div className="aspect-square overflow-hidden rounded-2xl bg-white/5">
+                      {s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无场景图</div>}
+                    </div>
+                    <div className="mt-3 text-sm font-semibold text-white">{s.name}</div>
+                    <div className="mt-2 line-clamp-2 text-xs text-stage-soft">{s.description || "暂未填写场景描述。"}</div>
+                  </button>
+                ))}
+                {!sceneLibrary.length && <div className="rounded-2xl border border-dashed border-white/12 p-6 text-sm text-stage-soft">场景库还没有可复用的内容。</div>}
+              </div>
             </div>
           </div>
         </div>
       )}
 
       {materialPreview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={() => setMaterialPreview(null)}>
-          <div className="w-full max-w-5xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-2 flex items-center justify-between">
-              <div className="text-sm font-medium text-[#d7e5ff]">分镜素材预览：{materialPreview.label}</div>
-              <button type="button" className="text-[#93a6cc]" onClick={() => setMaterialPreview(null)}>✕</button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-4 backdrop-blur-sm" onClick={() => setMaterialPreview(null)}>
+          <div className="glass-card w-full max-w-5xl p-0 text-white" onClick={(e) => e.stopPropagation()}>
+            <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="section-kicker">Material preview</p>
+                  <h3 className="mt-2 text-2xl font-semibold text-white">分镜素材预览</h3>
+                  <p className="mt-2 text-sm leading-7 text-stage-soft">{materialPreview.label}</p>
+                </div>
+                <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={() => setMaterialPreview(null)}>
+                  关闭
+                </button>
+              </div>
             </div>
-            <div className="overflow-hidden rounded-xl border border-[#1a2744] bg-[#070f24]">
-              <img src={materialPreview.url} alt={materialPreview.label} className="max-h-[75vh] w-full object-contain" />
+            <div className="px-6 py-6">
+              <div className="overflow-hidden rounded-[24px] border border-white/10 bg-black/20">
+                <img src={materialPreview.url} alt={materialPreview.label} className="max-h-[75vh] w-full object-contain" />
+              </div>
             </div>
           </div>
         </div>
       )}
 
       {sceneDraft && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-4xl rounded-2xl border border-[#1a2744] bg-[#0b132b] p-4">
-            <div className="mb-3 flex items-center justify-between"><div className="text-lg font-semibold">场景设计</div><button type="button" className="text-[#93a6cc]" onClick={() => setSceneDraft(null)}>✕</button></div>
-            <div className="grid gap-4 md:grid-cols-[1fr_320px]">
-              <div className="rounded-xl border border-[#1a2744] bg-[#070f24] p-4">
-                <div className="relative aspect-square overflow-hidden rounded-xl border border-[#1a2744] bg-[#0a1228]">{sceneDraft.imageUrl ? <img src={sceneDraft.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(sceneDraft.name || "场景", 1280, 720); }} /> : <div className="flex h-full items-center justify-center text-[#93a6cc]">未设置场景图</div>}{draftSceneGenerating && <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-base font-semibold text-white">生成中...</div>}</div>
-                <div className="mt-2 flex gap-2"><label className="cursor-pointer rounded-lg bg-[#e6f0ff] px-3 py-2 text-sm font-medium text-[#0b1d3d]">手动上传<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; setSceneDraft({ ...sceneDraft, imageUrl: await readFileAsCloudUrl(f, `scene_draft_${sceneDraft.id || "new"}`) }); input.value = ""; }} /></label><button type="button" className="rounded-lg bg-[#7dd3fc] px-3 py-2 text-sm font-medium text-[#0b1d3d]" disabled={draftSceneGenerating} onClick={async () => { setDraftSceneGenerating(true); const aiUrl = await generateAIImage("scene", { name: sceneDraft.name, description: sceneDraft.description }); if (aiUrl) setSceneDraft({ ...sceneDraft, imageUrl: aiUrl }); setDraftSceneGenerating(false); }}>✦ {draftSceneGenerating ? "生成中..." : "智能生成 40"}</button><button type="button" className="rounded-lg bg-[#12264f] px-3 py-2 text-sm font-medium" onClick={() => { setSceneLibraryMode("draft"); setSceneLibraryOpen(true); }}>从场景库添加</button></div>
-              </div>
-              <div className="flex h-full flex-col gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm">
+          <div className="glass-card w-full max-w-5xl p-0 text-white">
+            <div className="hero-sheen rounded-t-[28px] px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
                 <div>
-                  <label className="mb-1 block text-sm text-[#c9d8f5]">场景名称</label>
-                  <input className="w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入场景名称" value={sceneDraft.name} onChange={(e) => setSceneDraft({ ...sceneDraft, name: e.target.value })} />
+                  <p className="section-kicker">Scene design</p>
+                  <h3 className="mt-2 text-2xl font-semibold text-white">场景设计台</h3>
+                  <p className="mt-2 text-sm leading-7 text-stage-soft">
+                    在这里统一场景名称、空间描述和场景图，方便后续镜头直接继承背景与氛围设定。
+                  </p>
                 </div>
-                <div className="flex-1">
-                  <label className="mb-1 block text-sm text-[#c9d8f5]">场景描述</label>
-                  <textarea className="h-[300px] w-full rounded-lg border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm" placeholder="请输入场景描述" value={sceneDraft.description} onChange={(e) => setSceneDraft({ ...sceneDraft, description: e.target.value })} />
-                </div>
-                <div className="mt-auto flex justify-end gap-2 pt-2">
-                  {sceneDraft.id && (
-                    <button type="button" className="rounded-lg bg-[#3b1f2a] px-3 py-2 text-sm text-[#ffb7c5] hover:bg-[#53283a]" onClick={deleteSceneDraft}>删除</button>
-                  )}
-                  <button type="button" className="rounded-lg px-3 py-2 text-sm text-[#93a6cc]" onClick={() => setSceneDraft(null)}>取消</button>
-                  <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-sm" onClick={saveScene}>确认</button>
-                </div>
+                <button type="button" className="glass-pill text-sm text-stage-soft hover:text-white" onClick={() => setSceneDraft(null)}>
+                  关闭
+                </button>
               </div>
+            </div>
+
+            <div className="grid gap-6 px-6 py-6 lg:grid-cols-[1fr_340px]">
+              <section className="glass-panel">
+                <div className="relative aspect-square overflow-hidden rounded-[24px] border border-white/10 bg-black/20">
+                  {sceneDraft.imageUrl ? (
+                    <img
+                      src={sceneDraft.imageUrl}
+                      alt=""
+                      className="h-full w-full object-contain"
+                      onError={(e) => {
+                        e.currentTarget.src = svgPlaceholderDataUrl(sceneDraft.name || "场景", 1280, 720);
+                      }}
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-stage-soft">还没有场景图</div>
+                  )}
+                  {draftSceneGenerating && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/55 text-base font-semibold text-white">
+                      正在生成场景...
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 flex flex-wrap gap-3">
+                  <label className="btn-secondary cursor-pointer">
+                    上传场景图
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const input = e.currentTarget;
+                        const f = input.files?.[0];
+                        if (!f) return;
+                        setSceneDraft({
+                          ...sceneDraft,
+                          imageUrl: await readFileAsCloudUrl(f, `scene_draft_${sceneDraft.id || "new"}`),
+                        });
+                        input.value = "";
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={draftSceneGenerating}
+                    onClick={async () => {
+                      setDraftSceneGenerating(true);
+                      const aiUrl = await generateAIImage("scene", { name: sceneDraft.name, description: sceneDraft.description });
+                      if (aiUrl) setSceneDraft({ ...sceneDraft, imageUrl: aiUrl });
+                      setDraftSceneGenerating(false);
+                    }}
+                  >
+                    {draftSceneGenerating ? "正在生成..." : "AI 生成场景"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setSceneLibraryMode("draft");
+                      setSceneLibraryOpen(true);
+                    }}
+                  >
+                    从场景库引用
+                  </button>
+                </div>
+              </section>
+
+              <section className="glass-panel space-y-4">
+                <div>
+                  <label className="field-label">场景名称</label>
+                  <input className="input" placeholder="请输入场景名称" value={sceneDraft.name} onChange={(e) => setSceneDraft({ ...sceneDraft, name: e.target.value })} />
+                </div>
+                <div>
+                  <label className="field-label">场景描述</label>
+                  <textarea className="input min-h-[340px]" placeholder="请输入场景位置、时间、空间氛围和视觉重点。" value={sceneDraft.description} onChange={(e) => setSceneDraft({ ...sceneDraft, description: e.target.value })} />
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-3 pt-2">
+                  {sceneDraft.id && (
+                    <button type="button" className="btn-ghost-danger" onClick={deleteSceneDraft}>
+                      删除场景
+                    </button>
+                  )}
+                  <button type="button" className="btn-secondary" onClick={() => setSceneDraft(null)}>
+                    取消
+                  </button>
+                  <button type="button" className="btn-primary" onClick={saveScene}>
+                    保存场景
+                  </button>
+                </div>
+              </section>
             </div>
           </div>
         </div>
