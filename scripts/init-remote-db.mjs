@@ -103,7 +103,128 @@ await pool.query(`
   );
 
   create index if not exists point_transactions_member_idx on point_transactions(member_id, created_at desc);
+
+  create table if not exists dramas (
+    id text primary key,
+    user_id text not null references members(id) on delete cascade,
+    title text not null,
+    cover_url text,
+    current_chapter_id text,
+    aspect_ratio text,
+    genre text,
+    art_style_category text,
+    art_style_preset_id text,
+    art_style_prompt text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists dramas_user_idx on dramas(user_id, updated_at desc);
+
+  create table if not exists chapters (
+    id text primary key,
+    drama_id text not null references dramas(id) on delete cascade,
+    title text not null,
+    source_text text not null default '',
+    script text not null default '',
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists chapters_drama_idx on chapters(drama_id, created_at asc);
+
+  create table if not exists characters (
+    id text primary key,
+    drama_id text not null references dramas(id) on delete cascade,
+    name text not null,
+    description text not null default '',
+    style_id text not null default '',
+    voice_id text,
+    age_group text,
+    gender text,
+    persona_summary text,
+    backstory text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists characters_drama_idx on characters(drama_id, created_at asc);
+
+  create table if not exists character_images (
+    id text primary key,
+    character_id text not null references characters(id) on delete cascade,
+    type text not null,
+    url text not null,
+    prompt text,
+    created_at timestamptz not null default now()
+  );
+  create index if not exists character_images_character_idx on character_images(character_id, created_at asc);
+
+  create table if not exists scenes (
+    id text primary key,
+    drama_id text not null references dramas(id) on delete cascade,
+    chapter_id text not null references chapters(id) on delete cascade,
+    name text not null,
+    description text not null default '',
+    image_url text,
+    prompt text,
+    tags_json text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists scenes_drama_idx on scenes(drama_id, created_at asc);
+  create index if not exists scenes_chapter_idx on scenes(chapter_id, created_at asc);
+
+  create table if not exists voices (
+    id text primary key,
+    drama_id text not null references dramas(id) on delete cascade,
+    character_id text not null references characters(id) on delete cascade,
+    name text not null,
+    audio_sample_url text,
+    provider_id text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists voices_drama_idx on voices(drama_id, created_at asc);
+
+  create table if not exists shots (
+    id text primary key,
+    chapter_id text not null references chapters(id) on delete cascade,
+    order_index integer not null default 0,
+    scene_id text not null default '',
+    character_ids_json text not null default '[]',
+    script_line text not null default '',
+    narration text,
+    duration_ms integer not null default 0,
+    camera_note text,
+    audio_url text,
+    video_fragment_url text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists shots_chapter_idx on shots(chapter_id, order_index asc, created_at asc);
+
+  create table if not exists works (
+    id text primary key,
+    drama_id text not null references dramas(id) on delete cascade,
+    chapter_id text not null references chapters(id) on delete cascade,
+    title text not null,
+    video_url text not null,
+    duration_sec integer not null default 0,
+    clip_count integer not null default 0,
+    status text not null default 'done',
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists works_drama_idx on works(drama_id, created_at asc);
+  create index if not exists works_chapter_idx on works(chapter_id, created_at asc);
 `);
+
+await pool.query(
+  `update members
+   set username = $2,
+       is_admin = true,
+       updated_at = now()
+   where lower(coalesce(email, '')) = $1`,
+  [String(process.env.ADMIN_EMAIL || "2262448419@qq.com").trim().toLowerCase(), "2262448419@qq.com"],
+);
 
 await pool.end();
 console.log("Remote database schema is ready.");

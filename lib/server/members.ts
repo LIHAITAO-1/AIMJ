@@ -2,6 +2,7 @@ import { Pool } from "pg";
 import { randomBytes, randomUUID } from "crypto";
 import type { MemberProfile, PaymentOrder, PaymentOrderStatus, PointTransaction } from "@/lib/types";
 import { hashPassword, verifyPassword } from "./password";
+import { ensureCreativeSchema } from "./creative";
 
 type MemberRow = {
   id: string;
@@ -64,7 +65,7 @@ type PointTransactionRow = {
 let pool: Pool | null = null;
 let schemaReady: Promise<void> | null = null;
 
-function getPool(): Pool {
+export function getPool(): Pool {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is not configured");
   }
@@ -94,6 +95,10 @@ function normalizeEmail(value: string): string {
 
 export function getAdminEmail(): string {
   return normalizeEmail(process.env.ADMIN_EMAIL || "2262448419@qq.com");
+}
+
+function getAdminUsername(): string {
+  return getAdminEmail();
 }
 
 export function isRemoteDatabaseConfigured(): boolean {
@@ -178,10 +183,27 @@ async function ensureSchema(): Promise<void> {
       );
 
       create index if not exists point_transactions_member_idx on point_transactions(member_id, created_at desc);
-    `).then(() => undefined);
+    `).then(async () => {
+      await ensureCreativeSchema(getPool());
+      await normalizeAdminMemberRecord();
+    });
   }
 
   return schemaReady;
+}
+
+async function normalizeAdminMemberRecord(): Promise<void> {
+  const adminEmail = getAdminEmail();
+  const adminUsername = getAdminUsername();
+  await getPool().query(
+    `update members
+     set username = $2,
+         is_admin = true,
+         updated_at = now()
+     where lower(coalesce(email, '')) = $1
+       and (username <> $2 or is_admin = false)`,
+    [adminEmail, adminUsername],
+  );
 }
 
 function toProfile(row: MemberRow): MemberProfile {
@@ -241,8 +263,8 @@ function toTransaction(row: PointTransactionRow): PointTransaction {
 export async function createMember(username: string, email: string, password: string): Promise<MemberProfile> {
   await ensureSchema();
 
-  const normalizedUsername = normalizeUsername(username);
   const normalizedEmail = normalizeEmail(email);
+  const normalizedUsername = normalizedEmail === getAdminEmail() ? getAdminUsername() : normalizeUsername(username);
   const result = await getPool().query<MemberRow>(
     `insert into members (id, username, email, password_hash, is_admin)
      values ($1, $2, $3, $4, $5)
@@ -271,10 +293,11 @@ export async function authenticateMember(login: string, password: string): Promi
     `update members
      set last_login_at = now(),
          updated_at = now(),
-         is_admin = case when lower(coalesce(email, '')) = $2 then true else is_admin end
+         is_admin = case when lower(coalesce(email, '')) = $2 then true else is_admin end,
+         username = case when lower(coalesce(email, '')) = $2 then $3 else username end
      where id = $1
      returning *`,
-    [row.id, getAdminEmail()],
+    [row.id, getAdminEmail(), getAdminUsername()],
   );
   return toProfile(updated.rows[0]);
 }
@@ -310,22 +333,25 @@ export async function updateMember(
   const existing = current.rows[0];
   const nextEmail = values.email ? normalizeEmail(values.email) : existing.email;
   const shouldBeAdmin = nextEmail === getAdminEmail() ? true : values.isAdmin;
+  const nextUsername = nextEmail === getAdminEmail() ? getAdminUsername() : existing.username;
 
   const result = await getPool().query<MemberRow>(
     `update members
      set email = coalesce($2, email),
-         is_admin = coalesce($3, is_admin),
-         status = coalesce($4, status),
-         points_balance = coalesce($5, points_balance),
-         total_bonus_points = coalesce($6, total_bonus_points),
-         total_recharged_cents = coalesce($7, total_recharged_cents),
-         password_hash = coalesce($8, password_hash),
+         username = coalesce($3, username),
+         is_admin = coalesce($4, is_admin),
+         status = coalesce($5, status),
+         points_balance = coalesce($6, points_balance),
+         total_bonus_points = coalesce($7, total_bonus_points),
+         total_recharged_cents = coalesce($8, total_recharged_cents),
+         password_hash = coalesce($9, password_hash),
          updated_at = now()
      where id = $1
      returning *`,
     [
       id,
       values.email ? normalizeEmail(values.email) : undefined,
+      nextUsername,
       typeof shouldBeAdmin === "boolean" ? shouldBeAdmin : undefined,
       values.status,
       values.pointsBalance,

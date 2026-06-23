@@ -5,6 +5,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { getCurrentUserId } from "@/lib/auth";
 import type { Drama } from "@/lib/types";
+import { createId } from "@/lib/id";
 
 export default function DramaList() {
   const [list, setList] = useState<Drama[]>([]);
@@ -22,7 +23,7 @@ export default function DramaList() {
   async function createDrama() {
     const uid = getCurrentUserId();
     if (!uid) return;
-    const id = crypto.randomUUID();
+    const id = createId();
     const now = new Date().toISOString();
     await db.dramas.add({
       id,

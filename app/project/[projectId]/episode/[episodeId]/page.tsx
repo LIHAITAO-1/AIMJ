@@ -13,6 +13,7 @@ import { cacheShotVideoLocally, deleteShotVideoCache } from "@/lib/shot-video-ca
 import { CachedShotVideoPreview } from "@/components/CachedShotVideo";
 import { APP_NAME } from "@/lib/brand";
 import type { Chapter, Character, Drama, Scene, Shot, Work } from "@/lib/types";
+import { createId } from "@/lib/id";
 
 const STEPS = ["剧本", "角色", "场景", "分镜", "制作", "作品"] as const;
 const STEP_KEYS = ["script", "characters", "scenes", "storyboard", "production", "works"] as const;
@@ -789,7 +790,7 @@ export default function EpisodePage() {
     const avatar = character.images.find((x) => x.type === "avatar");
     const images = avatar
       ? character.images.map((x) => (x.type === "avatar" ? { ...x, url } : x))
-      : [...character.images, { id: crypto.randomUUID(), type: "avatar" as const, url, createdAt: now }];
+      : [...character.images, { id: createId(), type: "avatar" as const, url, createdAt: now }];
     await db.characters.update(character.id, { images, updatedAt: now });
   }
 
@@ -833,7 +834,7 @@ export default function EpisodePage() {
           });
         } else {
           await db.characters.add({
-            id: crypto.randomUUID(),
+            id: createId(),
             dramaId: projectId,
             name: c.name,
             description: characterDescription,
@@ -856,7 +857,7 @@ export default function EpisodePage() {
           await db.scenes.update(ex.id, { description: sceneDescription, updatedAt: now });
         } else {
           await db.scenes.add({
-            id: crypto.randomUUID(),
+            id: createId(),
             dramaId: projectId,
             chapterId: episodeId,
             name: s.name,
@@ -890,7 +891,7 @@ export default function EpisodePage() {
       const images = characterDraft.imageUrl
         ? avatar
           ? old.images.map((x) => (x.type === "avatar" ? { ...x, url: characterDraft.imageUrl! } : x))
-          : [...old.images, { id: crypto.randomUUID(), type: "avatar" as const, url: characterDraft.imageUrl, createdAt: now }]
+          : [...old.images, { id: createId(), type: "avatar" as const, url: characterDraft.imageUrl, createdAt: now }]
         : old.images;
       await db.characters.update(old.id, {
         name: characterDraft.name,
@@ -903,12 +904,12 @@ export default function EpisodePage() {
       });
     } else {
       await db.characters.add({
-        id: crypto.randomUUID(),
+        id: createId(),
         dramaId: projectId,
         name: characterDraft.name,
         styleId: project?.artStylePresetId || "",
         images: characterDraft.imageUrl
-          ? [{ id: crypto.randomUUID(), type: "avatar" as const, url: characterDraft.imageUrl, createdAt: now }]
+          ? [{ id: createId(), type: "avatar" as const, url: characterDraft.imageUrl, createdAt: now }]
           : [],
         ageGroup: characterDraft.ageGroup,
         gender: characterDraft.gender,
@@ -964,7 +965,7 @@ export default function EpisodePage() {
       });
     } else {
       await db.scenes.add({
-        id: crypto.randomUUID(),
+        id: createId(),
         dramaId: projectId,
         chapterId: episodeId,
         name: sceneDraft.name,
@@ -1005,11 +1006,11 @@ export default function EpisodePage() {
     }
     const now = new Date().toISOString();
     await db.characters.add({
-      id: crypto.randomUUID(),
+      id: createId(),
       dramaId: projectId,
       name: source.name,
       styleId: source.styleId || project?.artStylePresetId || "",
-      images: source.images.map((img) => ({ ...img, id: crypto.randomUUID(), createdAt: now })),
+      images: source.images.map((img) => ({ ...img, id: createId(), createdAt: now })),
       ageGroup: source.ageGroup,
       gender: source.gender,
       description: source.description || "",
@@ -1029,7 +1030,7 @@ export default function EpisodePage() {
     }
     const now = new Date().toISOString();
     await db.scenes.add({
-      id: crypto.randomUUID(),
+      id: createId(),
       dramaId: projectId,
       chapterId: episodeId,
       name: source.name,
@@ -1184,7 +1185,7 @@ export default function EpisodePage() {
           cameraNote: `${g.lens || "中景"} ${g.movement || "静止"} ${g.angle || "平视"}`,
           audioUrl: "",
           videoFragmentUrl: "",
-          id: crypto.randomUUID(),
+          id: createId(),
           createdAt: now,
           updatedAt: now,
         }))
@@ -1412,7 +1413,7 @@ export default function EpisodePage() {
     try {
       const now = new Date().toISOString();
       await db.works.add({
-        id: crypto.randomUUID(),
+        id: createId(),
         dramaId: projectId,
         chapterId: episodeId,
         title: episode?.title || "新作品",
@@ -1594,7 +1595,7 @@ export default function EpisodePage() {
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={() => setCharacterDraft({ id: c.id, name: c.name, ageGroup: c.ageGroup || "青年", gender: c.gender || "其他", description: c.description || "", backstory: c.backstory || "", imageUrl: c.images[0]?.url })}>编辑设定</button>
                     <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={generatingCharacterIds.includes(c.id)} onClick={async () => { setGeneratingCharacterIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id])); const aiUrl = await generateAIImage("character", { name: c.name, description: c.description || "", ageGroup: c.ageGroup, gender: c.gender, backstory: c.backstory }); if (aiUrl) await upsertCharacterAvatar(c, aiUrl); setGeneratingCharacterIds((prev) => prev.filter((id) => id !== c.id)); await refreshAll(); }}>{generatingCharacterIds.includes(c.id) ? "正在生成..." : "AI 生成"}</button>
-                    <label className="btn-secondary cursor-pointer px-3 py-2 text-xs">上传形象<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `character_${c.id}`); const now = new Date().toISOString(); const avatar = c.images.find((x) => x.type === "avatar"); const images = avatar ? c.images.map((x) => (x.type === "avatar" ? { ...x, url } : x)) : [...c.images, { id: crypto.randomUUID(), type: "avatar" as const, url, createdAt: now }]; await db.characters.update(c.id, { images, updatedAt: now }); await refreshAll(); input.value = ""; }} /></label>
+                    <label className="btn-secondary cursor-pointer px-3 py-2 text-xs">上传形象<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `character_${c.id}`); const now = new Date().toISOString(); const avatar = c.images.find((x) => x.type === "avatar"); const images = avatar ? c.images.map((x) => (x.type === "avatar" ? { ...x, url } : x)) : [...c.images, { id: createId(), type: "avatar" as const, url, createdAt: now }]; await db.characters.update(c.id, { images, updatedAt: now }); await refreshAll(); input.value = ""; }} /></label>
                   </div>
                 </div>
               ))}

@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { db } from "@/lib/db";
 import type { Chapter } from "@/lib/types";
+import { createId } from "@/lib/id";
 
 interface Props {
   dramaId: string;
@@ -76,7 +77,7 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
       });
       onChapterChange({ ...chapter, title, sourceText, script, updatedAt: now });
     } else {
-      const id = crypto.randomUUID();
+      const id = createId();
       await db.chapters.add({
         id,
         dramaId,

@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { db } from "@/lib/db";
 import type { Scene } from "@/lib/types";
+import { createId } from "@/lib/id";
 
 interface Props {
   dramaId: string;
@@ -29,7 +30,7 @@ export default function SceneSection({ dramaId, chapterId, scriptText }: Props) 
     // 占位：根据剧本解析场景并调用图像模型，同一场景保持一致性
     const mockScenes: Scene[] = [
       {
-        id: crypto.randomUUID(),
+        id: createId(),
         dramaId,
         chapterId,
         name: "室内-日",

@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { db } from "@/lib/db";
 import type { Character, Voice } from "@/lib/types";
+import { createId } from "@/lib/id";
 
 interface Props {
   dramaId: string;
@@ -22,7 +23,7 @@ export default function VoiceSection({ dramaId }: Props) {
     if (!char) return;
     const existing = voices.find((v) => v.characterId === characterId);
     if (existing) return;
-    const id = crypto.randomUUID();
+    const id = createId();
     const now = new Date().toISOString();
     const voice: Voice = {
       id,

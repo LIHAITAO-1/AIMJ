@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { formatJimengVideoErrorForUser } from "@/lib/jimeng-errors";
 import { exportDramaToJson, downloadBlob } from "@/lib/export";
 import type { Shot } from "@/lib/types";
+import { createId } from "@/lib/id";
 
 interface Props {
   chapterId: string | null;
@@ -78,7 +79,7 @@ export default function VideoSection({ chapterId, dramaId }: Props) {
 
       const now = new Date().toISOString();
       const shot: Shot = {
-        id: crypto.randomUUID(),
+        id: createId(),
         chapterId,
         order: shots.length,
         sceneId: "",

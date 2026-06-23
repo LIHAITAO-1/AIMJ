@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { APP_NAME } from "@/lib/brand";
 import type { Chapter, Drama, Character, Scene } from "@/lib/types";
 import UploadScriptModal from "@/components/UploadScriptModal";
+import { createId } from "@/lib/id";
 
 type Tab = "episodes" | "characters" | "scenes";
 
@@ -78,7 +79,7 @@ export default function ProjectPage() {
   async function createEmptyEpisode() {
     const now = new Date().toISOString();
     const ep: Chapter = {
-      id: crypto.randomUUID(),
+      id: createId(),
       dramaId: projectId,
       title: `第${episodes.length + 1}集`,
       sourceText: "",
@@ -105,7 +106,7 @@ export default function ProjectPage() {
     if (oldIds.length) await db.chapters.bulkDelete(oldIds);
 
     const list: Chapter[] = parts.map((p, idx) => ({
-      id: crypto.randomUUID(),
+      id: createId(),
       dramaId: projectId,
       title: p.title || `第${idx + 1}集`,
       sourceText: "",

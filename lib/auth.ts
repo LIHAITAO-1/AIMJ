@@ -1,5 +1,7 @@
 import { db } from "./db";
 import type { PaymentOrder, PointTransaction, User } from "./types";
+import { createId } from "@/lib/id";
+import { stopCreativeSync } from "@/lib/creative-sync";
 
 const CURRENT_USER_KEY = "aimj_current_user_id";
 
@@ -64,7 +66,7 @@ export async function registerLocalOnly(username: string, email: string, passwor
   const existingByEmail = await db.users.filter((item) => item.email?.toLowerCase() === normalizedEmail).first();
   if (existingByEmail) throw new Error("邮箱已存在。");
 
-  const id = crypto.randomUUID();
+  const id = createId();
   const passwordHash = await simpleHash(password);
   const now = new Date().toISOString();
   const user: User = {
@@ -157,6 +159,7 @@ export async function listMyPointTransactions(): Promise<PointTransaction[]> {
 export function logout(): void {
   if (typeof window !== "undefined") {
     localStorage.removeItem(CURRENT_USER_KEY);
+    stopCreativeSync();
     fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
   }
 }

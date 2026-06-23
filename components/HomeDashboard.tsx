@@ -5,10 +5,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { APP_NAME, ADMIN_EMAIL } from "@/lib/brand";
 import { db } from "@/lib/db";
+import { CREATIVE_SYNC_EVENT } from "@/lib/creative-sync";
 import { formatPoints, getUserPointsBalance } from "@/lib/recharge";
 import type { Character, Drama, Scene, User } from "@/lib/types";
 import CreateProjectModal, { type CreateProjectValues } from "@/components/CreateProjectModal";
 import RechargeCenter from "@/components/RechargeCenter";
+import { createId } from "@/lib/id";
 
 const MENUS = ["短剧项目", "资产管理", "充值中心", "积分流水"] as const;
 
@@ -67,6 +69,15 @@ export default function HomeDashboard({
   }, [refreshDashboard]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleSynced = () => {
+      void refreshDashboard();
+    };
+    window.addEventListener(CREATIVE_SYNC_EVENT, handleSynced);
+    return () => window.removeEventListener(CREATIVE_SYNC_EVENT, handleSynced);
+  }, [refreshDashboard]);
+
+  useEffect(() => {
     let cancelled = false;
     db.users.get(user.id).then((localUser) => {
       if (cancelled) return;
@@ -102,7 +113,7 @@ export default function HomeDashboard({
   );
 
   async function createProject(values: CreateProjectValues) {
-    const id = crypto.randomUUID();
+    const id = createId();
     const now = new Date().toISOString();
     const item: Drama = {
       id,

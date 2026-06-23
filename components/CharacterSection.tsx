@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { db } from "@/lib/db";
 import type { Character, ComicStyle } from "@/lib/types";
+import { createId } from "@/lib/id";
 
 interface Props {
   dramaId: string;
@@ -31,7 +32,7 @@ export default function CharacterSection({ dramaId, scriptText }: Props) {
       alert("该人物已存在");
       return;
     }
-    const id = crypto.randomUUID();
+    const id = createId();
     const now = new Date().toISOString();
     const styleId = selectedStyleId || styles[0]?.id || "";
     const char: Character = {
@@ -66,7 +67,7 @@ export default function CharacterSection({ dramaId, scriptText }: Props) {
         reader.onload = async () => {
           const url = reader.result as string;
           const img = {
-            id: crypto.randomUUID(),
+            id: createId(),
             type,
             url,
             createdAt: new Date().toISOString(),
