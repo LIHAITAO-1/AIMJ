@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { PERSONAL_ALIPAY_QR } from "@/lib/brand";
 import { RECHARGE_TIERS } from "@/lib/recharge";
 import { requireSignedInMember } from "@/lib/server/access";
+import { sendRechargeOrderCreatedMail, sendRechargeOrderSubmittedMail } from "@/lib/server/mail";
 import {
   cancelRechargeOrder,
   createRechargeOrder,
@@ -42,6 +43,14 @@ export async function POST(request: NextRequest) {
     qrImageUrl: provider === "alipay" ? PERSONAL_ALIPAY_QR : undefined,
   });
 
+  sendRechargeOrderCreatedMail({
+    order,
+    username: member.username,
+    email: member.email,
+  }).catch((error) => {
+    console.error("Failed to send recharge order created mail:", error);
+  });
+
   return NextResponse.json({ order });
 }
 
@@ -59,6 +68,13 @@ export async function PATCH(request: NextRequest) {
   try {
     if (action === "submit") {
       const order = await submitRechargeOrder(orderId, member.id, String(body.receiptNote || ""));
+      sendRechargeOrderSubmittedMail({
+        order,
+        username: member.username,
+        email: member.email,
+      }).catch((error) => {
+        console.error("Failed to send recharge order submitted mail:", error);
+      });
       return NextResponse.json({ order });
     }
     if (action === "cancel") {

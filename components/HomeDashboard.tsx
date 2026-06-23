@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { APP_NAME, ADMIN_EMAIL } from "@/lib/brand";
 import { db } from "@/lib/db";
@@ -31,7 +31,7 @@ export default function HomeDashboard({
 
   const isAdmin = (accountUser.email || "").toLowerCase() === ADMIN_EMAIL;
 
-  async function refreshDashboard() {
+  const refreshDashboard = useCallback(async () => {
     setLoading(true);
     const dramas = await db.dramas.where("userId").equals(user.id).reverse().sortBy("updatedAt");
     setProjects(dramas);
@@ -60,11 +60,11 @@ export default function HomeDashboard({
     }
     setEpisodeCountByDrama(countMap);
     setLoading(false);
-  }
+  }, [user.id]);
 
   useEffect(() => {
     refreshDashboard();
-  }, [user.id]);
+  }, [refreshDashboard]);
 
   useEffect(() => {
     let cancelled = false;
@@ -116,9 +116,16 @@ export default function HomeDashboard({
       artStylePresetId: values.artStylePresetId,
       artStylePrompt: values.artStylePrompt,
     };
-    await db.dramas.add(item);
-    setProjects((prev) => [item, ...prev]);
-    router.push(`/project/${id}`);
+
+    try {
+      await db.dramas.add(item);
+      await refreshDashboard();
+      setCreateOpen(false);
+      router.push(`/project/${id}`);
+    } catch (error) {
+      console.error("Create project failed:", error);
+      throw new Error("创建项目失败，请检查浏览器本地存储权限后重试。");
+    }
   }
 
   async function deleteProject(dramaId: string) {
@@ -171,7 +178,7 @@ export default function HomeDashboard({
             </div>
             <div className="mt-4 flex flex-wrap gap-2 text-xs text-stage-soft">
               <span className="glass-pill">{item.genre || "通用"}</span>
-              <span className="glass-pill">{episodeCountByDrama[item.id] || 0} 集</span>
+              <span className="glass-pill">{episodeCountByDrama[item.id] || 0} 章</span>
               <span className="glass-pill">
                 {characterAssets.filter((asset) => asset.dramaId === item.id).length} 角色
               </span>
@@ -202,7 +209,7 @@ export default function HomeDashboard({
               <p className="section-kicker">Characters</p>
               <h3 className="text-lg font-semibold text-white">角色资产</h3>
             </div>
-            <span className="text-xs text-stage-soft">{characterAssets.length} 个</span>
+            <span className="text-xs text-stage-soft">{characterAssets.length} 项</span>
           </div>
           <div className="space-y-3">
             {characterAssets.length ? (
@@ -235,7 +242,7 @@ export default function HomeDashboard({
               <p className="section-kicker">Scenes</p>
               <h3 className="text-lg font-semibold text-white">场景资产</h3>
             </div>
-            <span className="text-xs text-stage-soft">{sceneAssets.length} 个</span>
+            <span className="text-xs text-stage-soft">{sceneAssets.length} 项</span>
           </div>
           <div className="space-y-3">
             {sceneAssets.length ? (
@@ -308,16 +315,17 @@ export default function HomeDashboard({
         </aside>
 
         <main className="min-w-0 flex-1 space-y-5">
-          <section className="glass-card hero-sheen overflow-hidden">
-            <div className="grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
+          <section
+            className="glass-card hero-sheen workspace-hero overflow-hidden"
+            style={{ backgroundImage: "url('/workspace/workspace-hero.png')" }}
+          >
+            <div className="workspace-hero-overlay" />
+            <div className="relative grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
               <div>
                 <p className="section-kicker">Workspace</p>
-                <h1 className="mt-2 text-4xl font-semibold text-white md:text-5xl">
-                  欢迎回来，{accountUser.username}
-                </h1>
+                <h1 className="mt-2 text-4xl font-semibold text-white md:text-5xl">欢迎回来，{accountUser.username}</h1>
                 <p className="mt-3 max-w-2xl text-sm leading-7 text-stage-soft">
-                  这里是你的短剧工作台。项目、资产、充值与后台权限已经统一整理到一套深色玻璃界面里，
-                  现在可以直接继续创作了。
+                  这里是你的叮咛短剧工作台。项目、资产、充值与后台权限已经统一整理到这一套深色玻璃界面里，现在可以直接继续创作了。
                 </p>
                 <div className="mt-5 flex flex-wrap gap-3">
                   <button type="button" className="btn-primary" onClick={() => setCreateOpen(true)}>
@@ -326,6 +334,11 @@ export default function HomeDashboard({
                   <button type="button" className="btn-secondary" onClick={() => setActiveMenu("充值中心")}>
                     去充值
                   </button>
+                  {isAdmin && (
+                    <Link href="/admin" className="btn-secondary">
+                      后台管理
+                    </Link>
+                  )}
                 </div>
               </div>
 
@@ -340,25 +353,31 @@ export default function HomeDashboard({
             </div>
           </section>
 
+          {isAdmin && (
+            <section className="glass-card lg:hidden">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="section-kicker">Admin</p>
+                  <h3 className="mt-1 text-lg font-semibold text-white">管理员入口</h3>
+                  <p className="mt-2 text-sm text-stage-soft">你当前登录的是管理员邮箱，可直接进入后台查看成员、订单和积分数据。</p>
+                </div>
+                <Link href="/admin" className="btn-primary">
+                  打开后台
+                </Link>
+              </div>
+            </section>
+          )}
+
           {activeMenu === "短剧项目" && renderProjects()}
           {activeMenu === "资产管理" && renderAssets()}
-          {activeMenu === "充值中心" && (
-            <RechargeCenter user={accountUser} mode="billing" onUserUpdated={setAccountUser} />
-          )}
+          {activeMenu === "充值中心" && <RechargeCenter user={accountUser} mode="billing" onUserUpdated={setAccountUser} />}
           {activeMenu === "积分流水" && (
             <RechargeCenter user={accountUser} mode="transactions" onUserUpdated={setAccountUser} />
           )}
         </main>
       </div>
 
-      <CreateProjectModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onCreate={(values) => {
-          setCreateOpen(false);
-          createProject(values);
-        }}
-      />
+      <CreateProjectModal open={createOpen} onClose={() => setCreateOpen(false)} onCreate={createProject} />
     </div>
   );
 }
