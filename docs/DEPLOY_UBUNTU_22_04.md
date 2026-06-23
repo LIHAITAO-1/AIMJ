@@ -89,6 +89,7 @@ NODE_ENV=production
 AUTH_SECRET=replace_with_a_long_random_secret
 DATABASE_URL=postgresql://aimj_user:change_this_to_a_strong_password@127.0.0.1:5432/aimj
 DATABASE_SSL=false
+SESSION_COOKIE_SECURE=false
 ```
 
 Generate a strong secret with:

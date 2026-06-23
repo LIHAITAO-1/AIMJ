@@ -13,6 +13,13 @@ function getSecret(): string {
   return process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || "aimj-dev-secret-change-me";
 }
 
+function shouldUseSecureCookie(): boolean {
+  const raw = process.env.SESSION_COOKIE_SECURE?.trim().toLowerCase();
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return process.env.NODE_ENV === "production";
+}
+
 function sign(value: string): string {
   return createHmac("sha256", getSecret()).update(value).digest("base64url");
 }
@@ -44,7 +51,7 @@ export function setSessionCookie(userId: string): void {
   cookies().set(SESSION_COOKIE, encodeSession({ userId, expiresAt: Date.now() + SESSION_TTL_MS }), {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookie(),
     path: "/",
     maxAge: Math.floor(SESSION_TTL_MS / 1000),
   });
@@ -54,7 +61,7 @@ export function clearSessionCookie(): void {
   cookies().set(SESSION_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookie(),
     path: "/",
     maxAge: 0,
   });
