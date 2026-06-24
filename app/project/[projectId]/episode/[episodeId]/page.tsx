@@ -1438,11 +1438,11 @@ export default function EpisodePage() {
   return (
     <div className="bg-stage min-h-screen px-4 py-4 text-white lg:px-6">
       <div className="mx-auto max-w-[1500px] space-y-5">
-        <header className="glass-card hero-sheen sticky top-4 z-20 overflow-hidden">
-          <div className="flex flex-col gap-6">
-            <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
+        <header className="glass-card hero-sheen sticky top-4 z-20 overflow-hidden px-5 py-4">
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
               <div className="min-w-0 flex-1">
-                <div className="mb-4 flex flex-wrap items-center gap-3">
+                <div className="mb-3 flex flex-wrap items-center gap-2">
                   <Link href="/" className="glass-pill text-sm text-stage-soft hover:text-white">
                     返回工作台
                   </Link>
@@ -1456,11 +1456,11 @@ export default function EpisodePage() {
                   <span className="glass-pill text-xs">{APP_NAME}</span>
                 </div>
 
-                <div className="text-3xl font-semibold text-white md:text-4xl">{episode.title}</div>
-                <div className="mt-2 text-sm text-stage-soft">{project.title}</div>
-                <p className="mt-4 max-w-3xl text-sm leading-7 text-stage-soft">{currentStepMeta.description}</p>
+                <div className="text-2xl font-semibold text-white md:text-3xl">{episode.title}</div>
+                <div className="mt-1 text-sm text-stage-soft">{project.title}</div>
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-stage-soft">{currentStepMeta.description}</p>
 
-                <div className="mt-4 flex flex-wrap gap-2 text-sm">
+                <div className="mt-3 flex flex-wrap gap-2 text-sm">
                   <span className="glass-pill">{shots.length} 个镜头</span>
                   <span className="glass-pill">{characters.length} 个角色</span>
                   <span className="glass-pill">{scenes.length} 个场景</span>
@@ -1468,10 +1468,13 @@ export default function EpisodePage() {
                 </div>
               </div>
 
-              <div className="glass-panel w-full xl:w-[360px]">
+              <div className="glass-panel w-full xl:w-[320px] xl:self-center">
                 <p className="section-kicker">Episode workspace</p>
-                <h2 className="mt-2 text-xl font-semibold text-white">{currentStepMeta.title}</h2>
-                <p className="mt-2 text-sm leading-7 text-stage-soft">
+                <div className="mt-2 flex items-center justify-between gap-3">
+                  <h2 className="text-lg font-semibold text-white">{currentStepMeta.title}</h2>
+                  <span className="glass-pill text-[11px]">步骤 {currentStepIndex + 1}</span>
+                </div>
+                <p className="mt-2 text-sm leading-6 text-stage-soft">
                   当前进度在第 {currentStepIndex + 1} 步。你可以按顺序推进，也可以随时回到前面的阶段继续调整。
                 </p>
               </div>
@@ -1488,14 +1491,14 @@ export default function EpisodePage() {
                     type="button"
                     data-selected={active}
                     onClick={() => setStep(key)}
-                    className="glass-option text-left"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-sm font-medium text-white">{label}</span>
-                      <span className="glass-pill text-[11px]">{completed ? "已完成" : `步骤 ${index + 1}`}</span>
-                    </div>
-                    <div className="mt-2 text-xs leading-6 text-stage-soft">{STEP_META[key].title}</div>
-                  </button>
+                      className="glass-option min-h-[88px] px-4 py-3 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-sm font-medium text-white">{label}</span>
+                        <span className="glass-pill text-[11px]">{completed ? "已完成" : `步骤 ${index + 1}`}</span>
+                      </div>
+                      <div className="mt-1 text-xs leading-5 text-stage-soft">{STEP_META[key].title}</div>
+                    </button>
                 );
               })}
             </div>
