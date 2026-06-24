@@ -1438,69 +1438,75 @@ export default function EpisodePage() {
   return (
     <div className="bg-stage min-h-screen px-4 py-4 text-white lg:px-6">
       <div className="mx-auto max-w-[1500px] space-y-5">
-        <header className="glass-card hero-sheen sticky top-4 z-20 overflow-hidden px-5 py-4">
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-              <div className="min-w-0 flex-1">
-                <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <Link href="/" className="glass-pill text-sm text-stage-soft hover:text-white">
-                    返回工作台
-                  </Link>
-                  <button
-                    type="button"
-                    className="glass-pill text-sm text-stage-soft hover:text-white"
-                    onClick={() => router.push(`/project/${projectId}`)}
-                  >
-                    返回项目
-                  </button>
-                  <span className="glass-pill text-xs">{APP_NAME}</span>
-                </div>
-
-                <div className="text-2xl font-semibold text-white md:text-3xl">{episode.title}</div>
-                <div className="mt-1 text-sm text-stage-soft">{project.title}</div>
-                <p className="mt-2 max-w-3xl text-sm leading-6 text-stage-soft">{currentStepMeta.description}</p>
-
-                <div className="mt-3 flex flex-wrap gap-2 text-sm">
-                  <span className="glass-pill">{shots.length} 个镜头</span>
-                  <span className="glass-pill">{characters.length} 个角色</span>
-                  <span className="glass-pill">{scenes.length} 个场景</span>
-                  <span className="glass-pill">{works.length} 个作品</span>
-                </div>
-              </div>
-
-              <div className="glass-panel w-full xl:w-[320px] xl:self-center">
-                <p className="section-kicker">Episode workspace</p>
-                <div className="mt-2 flex items-center justify-between gap-3">
-                  <h2 className="text-lg font-semibold text-white">{currentStepMeta.title}</h2>
-                  <span className="glass-pill text-[11px]">步骤 {currentStepIndex + 1}</span>
-                </div>
-                <p className="mt-2 text-sm leading-6 text-stage-soft">
-                  当前进度在第 {currentStepIndex + 1} 步。你可以按顺序推进，也可以随时回到前面的阶段继续调整。
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-2 md:grid-cols-3 xl:grid-cols-6">
-              {STEPS.map((label, index) => {
-                const key = STEP_KEYS[index];
-                const active = key === step;
-                const completed = index < currentStepIndex;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    data-selected={active}
-                    onClick={() => setStep(key)}
-                      className="glass-option min-h-[88px] px-4 py-3 text-left"
+        <header className="glass-card hero-sheen sticky top-4 z-20 overflow-hidden px-4 py-4">
+          <div className="grid gap-4 xl:grid-cols-[180px_minmax(0,1fr)]">
+            <aside className="glass-panel p-3">
+              <div className="space-y-2">
+                {STEPS.map((label, index) => {
+                  const key = STEP_KEYS[index];
+                  const active = key === step;
+                  const completed = index < currentStepIndex;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      data-selected={active}
+                      onClick={() => setStep(key)}
+                      className="glass-option w-full px-3 py-2.5 text-left"
                     >
-                      <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-medium text-white">{label}</span>
-                        <span className="glass-pill text-[11px]">{completed ? "已完成" : `步骤 ${index + 1}`}</span>
+                        <span className="glass-pill px-2 py-1 text-[10px]">
+                          {completed ? "已完成" : index + 1}
+                        </span>
                       </div>
-                      <div className="mt-1 text-xs leading-5 text-stage-soft">{STEP_META[key].title}</div>
+                      <div className="mt-1 text-[11px] leading-4 text-stage-soft">{STEP_META[key].title}</div>
                     </button>
-                );
-              })}
+                  );
+                })}
+              </div>
+            </aside>
+
+            <div className="min-w-0">
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <Link href="/" className="glass-pill text-sm text-stage-soft hover:text-white">
+                  返回工作台
+                </Link>
+                <button
+                  type="button"
+                  className="glass-pill text-sm text-stage-soft hover:text-white"
+                  onClick={() => router.push(`/project/${projectId}`)}
+                >
+                  返回项目
+                </button>
+                <span className="glass-pill text-xs">{APP_NAME}</span>
+              </div>
+
+              <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
+                <div className="min-w-0">
+                  <div className="text-2xl font-semibold text-white md:text-3xl">{episode.title}</div>
+                  <div className="mt-1 text-sm text-stage-soft">{project.title}</div>
+                  <p className="mt-2 max-w-3xl text-sm leading-6 text-stage-soft">{currentStepMeta.description}</p>
+
+                  <div className="mt-3 flex flex-wrap gap-2 text-sm">
+                    <span className="glass-pill">{shots.length} 个镜头</span>
+                    <span className="glass-pill">{characters.length} 个角色</span>
+                    <span className="glass-pill">{scenes.length} 个场景</span>
+                    <span className="glass-pill">{works.length} 个作品</span>
+                  </div>
+                </div>
+
+                <div className="glass-panel p-4">
+                  <p className="section-kicker">Episode workspace</p>
+                  <div className="mt-2 flex items-center justify-between gap-3">
+                    <h2 className="text-lg font-semibold text-white">{currentStepMeta.title}</h2>
+                    <span className="glass-pill text-[11px]">步骤 {currentStepIndex + 1}</span>
+                  </div>
+                  <p className="mt-2 text-sm leading-6 text-stage-soft">
+                    当前进度在第 {currentStepIndex + 1} 步。你可以按顺序推进，也可以随时回到前面的阶段继续调整。
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
         </header>
