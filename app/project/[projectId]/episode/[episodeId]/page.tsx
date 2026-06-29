@@ -2266,7 +2266,6 @@ export default function EpisodePage() {
                         ) : (
                           <div className="space-y-2">
                             <div className="grid grid-cols-2 gap-2">
-                              <div className="h-16 overflow-hidden rounded border border-[#1a2744]">{currentAsset.startRefUrl ? <img src={currentAsset.startRefUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl("首帧", 240, 100); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">首帧未选择</div>}</div>
                               <div className="h-16 overflow-hidden rounded border border-[#1a2744]">
                                 {getReferencePreviewFrame(currentAsset).url ? (
                                   <img
@@ -2278,7 +2277,21 @@ export default function EpisodePage() {
                                     }}
                                   />
                                 ) : (
-                                  <div className="flex h-full items-center justify-center text-[#6f86b6]">图2未选择</div>
+                                  <div className="flex h-full items-center justify-center text-[#6f86b6]">未选择参考图</div>
+                                )}
+                              </div>
+                              <div className="h-16 overflow-hidden rounded border border-[#1a2744]">
+                                {currentAsset.endRefUrl || currentAsset.startRefUrl ? (
+                                  <img
+                                    src={currentAsset.endRefUrl || currentAsset.startRefUrl || ""}
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                    onError={(e) => {
+                                      e.currentTarget.src = svgPlaceholderDataUrl("尾帧参考", 240, 100);
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="flex h-full items-center justify-center text-[#6f86b6]">尾帧未选择</div>
                                 )}
                               </div>
                             </div>
@@ -2300,11 +2313,11 @@ export default function EpisodePage() {
                       </div>
                       <div>
                         <label className="mb-1 block text-[#9fb4df]">镜头描述</label>
-                        <textarea className="h-20 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.videoPrompt} onChange={(e) => updateShotAsset(selectedShot.id, { videoPrompt: e.target.value })} placeholder="镜头描述（仅保留景别/运镜/角度/音效/台词之外的补充内容）" />
+                        <textarea className="h-[7.5rem] w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.videoPrompt} onChange={(e) => updateShotAsset(selectedShot.id, { videoPrompt: e.target.value })} placeholder="镜头描述（仅保留景别/运镜/角度/音效/台词之外的补充内容）" />
                       </div>
                       <div>
                         <label className="mb-1 block text-[#9fb4df]">动作描述</label>
-                        <textarea className="h-16 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.actionPrompt} onChange={(e) => updateShotAsset(selectedShot.id, { actionPrompt: e.target.value })} placeholder="动作描述" />
+                        <textarea className="h-24 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.actionPrompt} onChange={(e) => updateShotAsset(selectedShot.id, { actionPrompt: e.target.value })} placeholder="动作描述" />
                       </div>
                       <div className="grid grid-cols-3 gap-2">
                         <div>
