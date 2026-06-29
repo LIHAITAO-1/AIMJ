@@ -1539,7 +1539,7 @@ export default function EpisodePage() {
   return (
     <div className="bg-stage min-h-screen px-4 py-4 text-white lg:px-6">
       <div className="mx-auto max-w-[1500px] space-y-5">
-        <header className="glass-card hero-sheen sticky top-4 z-20 overflow-hidden px-4 py-4">
+        <header className="glass-card hero-sheen overflow-hidden px-4 py-4">
           <div className="min-w-0">
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <Link href="/" className="glass-pill text-sm text-stage-soft hover:text-white">
