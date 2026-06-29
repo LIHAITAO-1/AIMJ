@@ -5,7 +5,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { APP_NAME, ADMIN_EMAIL } from "@/lib/brand";
 import { db } from "@/lib/db";
+import { ACCOUNT_BALANCE_CHANGED_EVENT } from "@/lib/account-events";
 import { CREATIVE_SYNC_EVENT } from "@/lib/creative-sync";
+import { getCurrentUser } from "@/lib/auth";
 import { formatPoints, getUserPointsBalance } from "@/lib/recharge";
 import type { Character, Drama, Scene, User } from "@/lib/types";
 import CreateProjectModal, { type CreateProjectValues } from "@/components/CreateProjectModal";
@@ -82,6 +84,21 @@ export default function HomeDashboard({
     window.addEventListener(CREATIVE_SYNC_EVENT, handleSynced);
     return () => window.removeEventListener(CREATIVE_SYNC_EVENT, handleSynced);
   }, [refreshDashboard]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleBalanceChanged = () => {
+      void getCurrentUser().then((nextUser) => {
+        if (!nextUser) return;
+        setAccountUser({
+          ...nextUser,
+          isAdmin: isAdminUser(nextUser),
+        });
+      });
+    };
+    window.addEventListener(ACCOUNT_BALANCE_CHANGED_EVENT, handleBalanceChanged);
+    return () => window.removeEventListener(ACCOUNT_BALANCE_CHANGED_EVENT, handleBalanceChanged);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

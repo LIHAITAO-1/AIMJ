@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { deepseekChatJson } from "@/lib/deepseek";
 import { CHARACTER_FULL_BODY_PROMPT, SCENE_IMAGE_PROMPT } from "@/lib/promptTemplates";
 import { submitJimengImage2Image, submitJimengText2Image } from "@/lib/jimeng-image";
+import { IMAGE_GENERATION_POINTS } from "@/lib/model-pricing";
+import { requireSignedInMember } from "@/lib/server/access";
+import { createInsufficientPointsResponse, refundModelPoints, reserveModelPoints } from "@/lib/server/model-billing";
+import { InsufficientPointsError } from "@/lib/server/members";
 
 type Req = {
   kind: "character" | "scene" | "shot";
@@ -35,6 +39,11 @@ function sanitizeStylePromptForScene(stylePrompt?: string) {
 }
 
 export async function POST(req: NextRequest) {
+  const member = await requireSignedInMember();
+  if (member instanceof NextResponse) return member;
+
+  let charged = false;
+
   try {
     const body = (await req.json()) as Req;
     const kind = body.kind;
@@ -45,7 +54,7 @@ export async function POST(req: NextRequest) {
     }
 
     const styleForScene = sanitizeStylePromptForScene(body.stylePrompt);
-    const stylePrefixForCharacterOrShot = body.stylePrompt?.trim() ? `style constraint: ${body.stylePrompt?.trim()}; ` : "";
+    const stylePrefixForCharacterOrShot = body.stylePrompt?.trim() ? `style constraint: ${body.stylePrompt.trim()}; ` : "";
     const stylePrefixForScene = styleForScene ? `style constraint: ${styleForScene}; ` : "";
     const isShotImageToImage = kind === "shot" && body.useImageToImage === true;
     const visibleCharacters = (body.characterNames || []).filter(Boolean);
@@ -67,6 +76,7 @@ export async function POST(req: NextRequest) {
               }; related characters: ${(body.characterNames || []).join(", ")}; camera: ${
                 body.cameraNote || "cinematic fixed shot"
               }; detailed shot description: ${description}`;
+
     const prompt = isShotImageToImage
       ? basePrompt.trim().slice(0, 1200)
       : (
@@ -75,24 +85,25 @@ export async function POST(req: NextRequest) {
               {
                 role: "system",
                 content:
-                  "你是文生图提示词优化助手。请把用户输入整理为简洁、可直接用于图像生成的英文prompt。只返回JSON：{ prompt: string }。",
+                  "你是文生图提示词优化助手。请把用户输入整理为简洁、可直接用于图像生成的英文 prompt。只返回 JSON：{ prompt: string }。",
               },
               { role: "user", content: basePrompt },
             ],
-            { prompt: basePrompt }
+            { prompt: basePrompt },
           )
         ).prompt?.trim().slice(0, 1200) || basePrompt.trim().slice(0, 1200);
+
     const isSquare = kind === "character" || kind === "scene";
     const width = isSquare ? 1024 : 1280;
     const height = isSquare ? 1024 : 720;
     const refItems = Array.isArray(body.referenceImageItems) ? body.referenceImageItems : [];
-    const normalizedRefItems = refItems.filter((x) => {
-      const u = (x.url || "").trim();
-      return /^https?:\/\//.test(u) || u.startsWith("data:image/");
+    const normalizedRefItems = refItems.filter((item) => {
+      const url = (item.url || "").trim();
+      return /^https?:\/\//.test(url) || url.startsWith("data:image/");
     });
-    const normalizedRefUrls = (Array.isArray(body.referenceImageUrls) ? body.referenceImageUrls : []).filter((x) => {
-      const u = (x || "").trim();
-      return /^https?:\/\//.test(u) || u.startsWith("data:image/");
+    const normalizedRefUrls = (Array.isArray(body.referenceImageUrls) ? body.referenceImageUrls : []).filter((item) => {
+      const url = (item || "").trim();
+      return /^https?:\/\//.test(url) || url.startsWith("data:image/");
     });
     const canUseImageToImage =
       kind === "shot" &&
@@ -101,44 +112,51 @@ export async function POST(req: NextRequest) {
     const i2iGuide =
       canUseImageToImage && normalizedRefItems.length
         ? ` reference binding: ${normalizedRefItems
-            .map((x, i) => `@${i + 1}=${x.label || `reference-${i + 1}`}`)
+            .map((item, index) => `@${index + 1}=${item.label || `reference-${index + 1}`}`)
             .join("; ")}. strictly match generation content with these @ references.`
         : "";
-    let result;
-    if (canUseImageToImage) {
-      result = await submitJimengImage2Image({
-        prompt: `${prompt}${i2iGuide}`.trim(),
-        width,
-        height,
-        referenceImageUrls: normalizedRefItems.length ? normalizedRefItems.map((x) => x.url) : normalizedRefUrls,
-        seed: Date.now(),
-      });
-    } else {
-      result = await submitJimengText2Image({
-        prompt,
-        width,
-        height,
-        seed: Date.now(),
-      });
-    }
+
+    await reserveModelPoints({
+      member,
+      points: IMAGE_GENERATION_POINTS,
+      title: canUseImageToImage ? "图生图生成" : "文生图生成",
+      note: `${canUseImageToImage ? "图生图" : "文生图"}扣费 ${IMAGE_GENERATION_POINTS} 积分`,
+    });
+    charged = true;
+
+    const result = canUseImageToImage
+      ? await submitJimengImage2Image({
+          prompt: `${prompt}${i2iGuide}`.trim(),
+          width,
+          height,
+          referenceImageUrls: normalizedRefItems.length ? normalizedRefItems.map((item) => item.url) : normalizedRefUrls,
+          seed: Date.now(),
+        })
+      : await submitJimengText2Image({
+          prompt,
+          width,
+          height,
+          seed: Date.now(),
+        });
 
     if (result.imageUrl) {
       return NextResponse.json({
         imageUrl: result.imageUrl,
         prompt,
         provider: "deepseek+jimeng",
+        billing: { chargedPoints: IMAGE_GENERATION_POINTS },
         raw: result.raw,
       });
     }
 
     if (result.taskId) {
-      /** 异步任务改由浏览器轮询 /api/ai/generate-image/result，避免服务端长时间等待被 Vercel 等 10～60s 函数超时掐断（云端仍计费但前端拿不到图）。 */
       return NextResponse.json({
         status: "processing",
         taskId: result.taskId,
         pollKind: canUseImageToImage ? "i2i" : "t2i",
         prompt,
         provider: "deepseek+jimeng",
+        billing: { chargedPoints: IMAGE_GENERATION_POINTS },
         raw: result.raw,
       });
     }
@@ -146,10 +164,23 @@ export async function POST(req: NextRequest) {
     const rawText = JSON.stringify(result.raw || {});
     const snippet = rawText.slice(0, 600);
     throw new Error(
-      `即梦已响应但未解析到图片地址或 task_id。请检查：${canUseImageToImage ? "JIMENG_REQ_KEY_IMG2IMG（图生图）" : "JIMENG_REQ_KEY_TEXT2IMG（文生图）"} 是否正确、Action/Version 是否匹配当前能力。raw=${snippet}`
+      `即梦已响应但未解析到图片地址或 task_id。请检查：${canUseImageToImage ? "JIMENG_REQ_KEY_IMG2IMG（图生图）" : "JIMENG_REQ_KEY_TEXT2IMG（文生图）"} 是否正确、Action/Version 是否匹配当前能力。raw=${snippet}`,
     );
-  } catch (e) {
-    const message = e instanceof Error ? e.message : "生成失败";
+  } catch (error) {
+    if (error instanceof InsufficientPointsError) {
+      return createInsufficientPointsResponse(error);
+    }
+
+    if (charged) {
+      await refundModelPoints({
+        memberId: member.id,
+        points: IMAGE_GENERATION_POINTS,
+        title: "图像生成退款",
+        note: "图像生成未成功提交，已退回积分",
+      }).catch(() => undefined);
+    }
+
+    const message = error instanceof Error ? error.message : "生成失败";
     return NextResponse.json(
       {
         error: message,
@@ -169,8 +200,7 @@ export async function POST(req: NextRequest) {
               ]
             : undefined,
       },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }
-

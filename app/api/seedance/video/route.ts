@@ -1,0 +1,128 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  coerceSeedanceUiResolution,
+  submitSeedanceVideo,
+  type SeedanceUiResolution,
+  type SeedanceVideoMode,
+  type SeedanceVideoModelKey,
+} from "@/lib/seedance-video";
+import { getVideoPricingSummary } from "@/lib/model-pricing";
+import { requireSignedInMember } from "@/lib/server/access";
+import { createInsufficientPointsResponse, refundModelPoints, reserveModelPoints } from "@/lib/server/model-billing";
+import { InsufficientPointsError } from "@/lib/server/members";
+
+interface ReqBody {
+  modelKey?: SeedanceVideoModelKey;
+  mode: SeedanceVideoMode;
+  prompt: string;
+  duration?: number;
+  resolution?: SeedanceUiResolution;
+  videoAspectRatio?: string;
+  imageUrl?: string;
+  startImageUrl?: string;
+  endImageUrl?: string;
+  cameraScript?: string;
+}
+
+export async function POST(req: NextRequest) {
+  const member = await requireSignedInMember();
+  if (member instanceof NextResponse) return member;
+
+  let charged = false;
+  let chargedPoints = 0;
+
+  try {
+    const body = (await req.json()) as ReqBody;
+    if (!body?.mode) {
+      return NextResponse.json({ ok: false, error: "缺少 mode 参数" }, { status: 400 });
+    }
+    if (!body?.prompt?.trim()) {
+      return NextResponse.json({ ok: false, error: "缺少 prompt 参数" }, { status: 400 });
+    }
+
+    const modelKey = body.modelKey || "seedance-mini";
+    const resolution = coerceSeedanceUiResolution(modelKey, body.resolution);
+    const pricing = getVideoPricingSummary({
+      provider: "seedance",
+      duration: body.duration,
+      seedanceModelKey: modelKey,
+    });
+    chargedPoints = pricing.points;
+
+    await reserveModelPoints({
+      member,
+      points: pricing.points,
+      title: modelKey === "seedance-pro" ? "Seedance 2.0 视频生成" : "Seedance 2 mini 视频生成",
+      note: `Seedance 视频计费 ${pricing.billedSeconds}s x ${pricing.ratePerSecond} 积分/秒`,
+    });
+    charged = true;
+
+    const result = await submitSeedanceVideo({
+      modelKey,
+      mode: body.mode,
+      prompt: body.prompt.trim(),
+      duration: body.duration,
+      resolution,
+      videoAspectRatio: body.videoAspectRatio?.trim(),
+      imageUrl: body.imageUrl?.trim(),
+      startImageUrl: body.startImageUrl?.trim(),
+      endImageUrl: body.endImageUrl?.trim(),
+      cameraScript: body.cameraScript?.trim(),
+    });
+
+    if (result.error) {
+      await refundModelPoints({
+        memberId: member.id,
+        points: chargedPoints,
+        title: "Seedance 视频生成退款",
+        note: "Seedance 视频任务提交失败，已退回积分",
+      }).catch(() => undefined);
+      charged = false;
+      return NextResponse.json({ ok: false, error: result.error, result: result.raw }, { status: 400 });
+    }
+
+    if (!result.taskId) {
+      await refundModelPoints({
+        memberId: member.id,
+        points: chargedPoints,
+        title: "Seedance 视频生成退款",
+        note: "Seedance 视频任务未成功提交，已退回积分",
+      }).catch(() => undefined);
+      charged = false;
+      return NextResponse.json(
+        { ok: false, error: "Seedance 未返回 task_id", result: result.raw },
+        { status: 502 },
+      );
+    }
+
+    return NextResponse.json({
+      ok: true,
+      status: "processing",
+      provider: "seedance",
+      modelKey,
+      taskId: result.taskId,
+      billing: {
+        chargedPoints: pricing.points,
+        billedSeconds: pricing.billedSeconds,
+        ratePerSecond: pricing.ratePerSecond,
+      },
+      result: result.raw,
+    });
+  } catch (error) {
+    if (error instanceof InsufficientPointsError) {
+      return createInsufficientPointsResponse(error);
+    }
+
+    if (charged && chargedPoints > 0) {
+      await refundModelPoints({
+        memberId: member.id,
+        points: chargedPoints,
+        title: "Seedance 视频生成退款",
+        note: "Seedance 视频生成失败，已退回积分",
+      }).catch(() => undefined);
+    }
+
+    const message = error instanceof Error ? error.message : "调用 Seedance 视频接口失败";
+    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  }
+}

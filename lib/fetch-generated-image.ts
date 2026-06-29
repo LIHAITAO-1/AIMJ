@@ -1,3 +1,5 @@
+import { emitAccountBalanceChanged } from "@/lib/account-events";
+
 type PollKind = "t2i" | "i2i";
 
 /**
@@ -23,6 +25,16 @@ export async function fetchGeneratedImageWithJimengPoll(body: Record<string, unk
       error: String(data.error || "AI 生成失败"),
       need,
     };
+  }
+
+  const billing =
+    data.billing && typeof data.billing === "object" ? (data.billing as Record<string, unknown>) : undefined;
+  const chargedPoints = Number(billing?.chargedPoints || 0);
+  if (chargedPoints > 0) {
+    emitAccountBalanceChanged({
+      scene: "image-generation",
+      chargedPoints,
+    });
   }
 
   if (typeof data.imageUrl === "string" && data.imageUrl) {

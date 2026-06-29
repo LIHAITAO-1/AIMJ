@@ -7,6 +7,7 @@ import Hls from "hls.js";
 import { db } from "@/lib/db";
 import { formatJimengVideoErrorForUser } from "@/lib/jimeng-errors";
 import { seededImageUrl } from "@/lib/aiExtract";
+import { emitAccountBalanceChanged } from "@/lib/account-events";
 import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { getStylePromptByPresetId } from "@/lib/stylePrompt";
 import { cacheShotVideoLocally, deleteShotVideoCache } from "@/lib/shot-video-cache";
@@ -81,7 +82,27 @@ type RefMode = "single" | "first-last";
 type Resolution = "720p" | "768p" | "1080p";
 type VideoAspectRatio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
 type JimengMode = "text2video" | "image2video-first" | "image2video-first-last" | "image2video-camera";
-type VideoGenProvider = "jimeng" | "minimax";
+type VideoGenProvider = "jimeng" | "minimax" | "seedance";
+type SingleImageVideoMode = "image2video-first" | "image2video-camera";
+
+const JIMENG_VIDEO_MODEL = "即梦视频";
+const MINIMAX_VIDEO_MODEL = "MiniMax视频";
+const SEEDANCE_MINI_VIDEO_MODEL = "Seedance 2 mini";
+const SEEDANCE_PRO_VIDEO_MODEL = "Seedance 2.0";
+
+function isSeedanceVideoModel(videoModel: string): boolean {
+  return videoModel === SEEDANCE_MINI_VIDEO_MODEL || videoModel === SEEDANCE_PRO_VIDEO_MODEL;
+}
+
+function getSeedanceModelKey(videoModel: string): "seedance-mini" | "seedance-pro" {
+  return videoModel === SEEDANCE_PRO_VIDEO_MODEL ? "seedance-pro" : "seedance-mini";
+}
+
+function getVideoProviderByModel(videoModel: string): VideoGenProvider {
+  if (videoModel === MINIMAX_VIDEO_MODEL) return "minimax";
+  if (isSeedanceVideoModel(videoModel)) return "seedance";
+  return "jimeng";
+}
 
 type ShotAssetState = {
   keyframeUrl?: string;
@@ -103,6 +124,7 @@ type ShotAssetState = {
   selectedCharacterIds?: string[];
   backgroundOverrideUrl?: string;
   refMode: RefMode;
+  singleImageVideoMode: SingleImageVideoMode;
   resolution: Resolution;
   videoAspectRatio: VideoAspectRatio;
   durationSec: number;
@@ -131,8 +153,15 @@ function snapMiniMaxUiDurationSec(sec: number): number {
   return n <= 8 ? 6 : 10;
 }
 
+function snapSeedanceUiDurationSec(sec: number): number {
+  const n = Math.round(Number(sec) || 5);
+  return Math.max(4, Math.min(15, n));
+}
+
 function coerceResolutionForVideoModel(videoModel: string, resolution: string | undefined): Resolution {
-  const isMini = videoModel === "MiniMax视频";
+  const isMini = videoModel === MINIMAX_VIDEO_MODEL;
+  const isSeedanceMini = videoModel === SEEDANCE_MINI_VIDEO_MODEL;
+  const isSeedancePro = videoModel === SEEDANCE_PRO_VIDEO_MODEL;
   let r = String(resolution || "");
   if (r === "480p") r = isMini ? "768p" : "720p";
   if (isMini) {
@@ -140,6 +169,8 @@ function coerceResolutionForVideoModel(videoModel: string, resolution: string | 
     if (r === "768p") return "768p";
     return "768p";
   }
+  if (isSeedanceMini) return "720p";
+  if (isSeedancePro) return r === "1080p" ? "1080p" : "720p";
   if (r === "1080p") return "1080p";
   return "720p";
 }
@@ -148,16 +179,25 @@ function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetState>): R
   const out: Record<string, ShotAssetState> = {};
   for (const [id, a] of Object.entries(parsed)) {
     if (!a || typeof a !== "object") continue;
-    const vm = a.videoModel || "即梦视频";
+    const vm = a.videoModel || SEEDANCE_MINI_VIDEO_MODEL;
     const dur = Number(a.durationSec);
     const durationSec = Number.isFinite(dur)
-      ? vm === "MiniMax视频"
+      ? vm === MINIMAX_VIDEO_MODEL
         ? snapMiniMaxUiDurationSec(dur)
+        : isSeedanceVideoModel(vm)
+          ? snapSeedanceUiDurationSec(dur)
         : snapJimengUiDurationSec(dur)
-      : vm === "MiniMax视频"
+      : vm === MINIMAX_VIDEO_MODEL
         ? 6
+        : isSeedanceVideoModel(vm)
+          ? 5
         : 5;
-    out[id] = { ...a, resolution: coerceResolutionForVideoModel(vm, a.resolution as string), durationSec };
+    out[id] = {
+      ...a,
+      singleImageVideoMode: a.singleImageVideoMode || "image2video-camera",
+      resolution: coerceResolutionForVideoModel(vm, a.resolution as string),
+      durationSec,
+    };
   }
   return out;
 }
@@ -288,6 +328,7 @@ export default function EpisodePage() {
   const [characterLibraryMode, setCharacterLibraryMode] = useState<"add" | "draft">("add");
   const [sceneLibraryMode, setSceneLibraryMode] = useState<"add" | "draft">("add");
   const [materialPreview, setMaterialPreview] = useState<{ url: string; label: string } | null>(null);
+  const [referencePreviewProgress, setReferencePreviewProgress] = useState(0);
   /** 主预览区：链接非真正视频（如误存封面图）或浏览器无法解码 */
   const [previewVideoBad, setPreviewVideoBad] = useState(false);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -518,12 +559,48 @@ export default function EpisodePage() {
     const asset = shotAssets[selectedShot.id];
     if (!asset) return;
     const patch: Partial<ShotAssetState> = {};
+    if (!asset.singleImageVideoMode) patch.singleImageVideoMode = "image2video-camera";
     if (asset.keyframeUrl && asset.singleRefUrl !== asset.keyframeUrl) patch.singleRefUrl = asset.keyframeUrl;
     if (asset.startFrameUrl && asset.startRefUrl !== asset.startFrameUrl) patch.startRefUrl = asset.startFrameUrl;
     if (asset.endFrameUrl && asset.endRefUrl !== asset.endFrameUrl) patch.endRefUrl = asset.endFrameUrl;
     if (Object.keys(patch).length) updateShotAsset(selectedShot.id, patch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedShot?.id, shotAssets]);
+
+  useEffect(() => {
+    setReferencePreviewProgress(0);
+  }, [selectedShotId, rightTab, pickingRefFromStoryboard]);
+
+  function buildCompactImageToVideoPrompt(shot: Shot, asset: ShotAssetState, mode: JimengMode): string {
+    const promptParts = [
+      mode === "image2video-first-last"
+        ? "图生短剧视频，以首帧和尾帧参考图为准，保持人物身份与场景连续。"
+        : "图生短剧视频，以参考图为准，保持人物身份与场景连续。",
+      `镜头：${asset.lens}，运动：${asset.movement}，角度：${asset.angle}。`,
+      `剧情：${(shot.scriptLine || "").trim().slice(0, 80)}`,
+      (asset.actionPrompt || "").trim().slice(0, 80),
+    ];
+    return promptParts.filter(Boolean).join("\n");
+  }
+
+  function getReferencePreviewFrame(asset: ShotAssetState) {
+    if (asset.refMode !== "first-last") {
+      return {
+        url: asset.singleRefUrl || "",
+        label: "单图参考",
+      };
+    }
+    if (referencePreviewProgress <= 0) {
+      return {
+        url: asset.startRefUrl || "",
+        label: "首帧参考",
+      };
+    }
+    return {
+      url: asset.endRefUrl || asset.startRefUrl || "",
+      label: referencePreviewProgress >= 100 ? "尾帧参考" : "图2预览",
+    };
+  }
 
   useEffect(() => {
     if (!Object.keys(pendingVideoTasks).length) return;
@@ -562,9 +639,13 @@ export default function EpisodePage() {
         }
         try {
           const resultUrl =
-            task.provider === "minimax" ? "/api/minimax/video/result" : "/api/jimeng/video/result";
-          const resultBody =
             task.provider === "minimax"
+              ? "/api/minimax/video/result"
+              : task.provider === "seedance"
+                ? "/api/seedance/video/result"
+                : "/api/jimeng/video/result";
+          const resultBody =
+            task.provider === "minimax" || task.provider === "seedance"
               ? JSON.stringify({ taskId: task.taskId })
               : JSON.stringify({
                   taskId: task.taskId,
@@ -730,14 +811,15 @@ export default function EpisodePage() {
       bgm: bgm || "低强度情绪音乐",
       dialogue: dialogue === "无" ? "" : dialogue,
       imageModel: "即梦",
-      videoModel: "即梦视频",
+      videoModel: SEEDANCE_MINI_VIDEO_MODEL,
       lens: mainMeta.lens || "中景",
       movement: mainMeta.movement || "静止",
       angle: mainMeta.angle || "平视",
       refMode: "single",
+      singleImageVideoMode: "image2video-camera",
       resolution: "720p",
       videoAspectRatio: projectRatio,
-      durationSec: snapJimengUiDurationSec(Math.round(shot.durationMs / 1000) || 5),
+      durationSec: snapSeedanceUiDurationSec(Math.round(shot.durationMs / 1000) || 5),
       compactVideoRiskPrompt: false,
     };
   }
@@ -1300,20 +1382,22 @@ export default function EpisodePage() {
       .map((id) => characters.find((c) => c.id === id)?.name)
       .filter(Boolean)
       .join("、");
-    const mode: JimengMode =
-      asset.refMode === "first-last" && asset.startRefUrl && asset.endRefUrl
-        ? "image2video-first-last"
-        : asset.singleRefUrl
-          ? "image2video-first"
-          : "text2video";
+    const hasFirstLastRefs = asset.refMode === "first-last" && asset.startRefUrl && asset.endRefUrl;
+    const hasSingleRef = asset.refMode === "single" && asset.singleRefUrl;
+    const mode: JimengMode = hasFirstLastRefs
+      ? "image2video-first-last"
+      : hasSingleRef
+        ? asset.singleImageVideoMode || "image2video-camera"
+        : "text2video";
     const compact = asset.compactVideoRiskPrompt === true;
-    const prompt = compact
+    const useCompactPrompt = compact || mode !== "text2video";
+    const prompt = useCompactPrompt
       ? [
-          mode !== "text2video" ? "图生视频：构图与人物以参考图为准，镜头平稳。" : "",
-          `景别${asset.lens}，运镜${asset.movement}，角度${asset.angle}，画幅${asset.videoAspectRatio}，${asset.resolution}。`,
-          `剧情要点：${(shot.scriptLine || "").trim().slice(0, 200)}`,
-          (asset.videoPrompt || "").trim().slice(0, 400),
-          (asset.actionPrompt || "").trim().slice(0, 200),
+          mode !== "text2video" ? buildCompactImageToVideoPrompt(shot, asset, mode) : "",
+          mode === "text2video" ? `景别${asset.lens}，运镜${asset.movement}，角度${asset.angle}，画幅${asset.videoAspectRatio}，${asset.resolution}。` : "",
+          mode === "text2video" ? `剧情要点：${(shot.scriptLine || "").trim().slice(0, 200)}` : "",
+          mode === "text2video" ? (asset.videoPrompt || "").trim().slice(0, 400) : "",
+          mode === "text2video" ? (asset.actionPrompt || "").trim().slice(0, 200) : "",
         ]
           .filter(Boolean)
           .join("\n")
@@ -1350,12 +1434,21 @@ export default function EpisodePage() {
       cameraScript: `景别:${asset.lens}; 运镜:${asset.movement}; 角度:${asset.angle}; 画幅:${asset.videoAspectRatio}; 清晰度:${asset.resolution}; ${shot.cameraNote || ""}`,
     };
     if (mode === "image2video-first") reqBody.imageUrl = asset.singleRefUrl;
+    if (mode === "image2video-camera") reqBody.imageUrl = asset.singleRefUrl;
     if (mode === "image2video-first-last") {
       reqBody.startImageUrl = asset.startRefUrl;
       reqBody.endImageUrl = asset.endRefUrl;
     }
-    const provider: VideoGenProvider = asset.videoModel === "MiniMax视频" ? "minimax" : "jimeng";
-    const videoApi = provider === "minimax" ? "/api/minimax/video" : "/api/jimeng/video";
+    const provider: VideoGenProvider = getVideoProviderByModel(asset.videoModel);
+    const videoApi =
+      provider === "minimax"
+        ? "/api/minimax/video"
+        : provider === "seedance"
+          ? "/api/seedance/video"
+          : "/api/jimeng/video";
+    if (provider === "seedance") {
+      reqBody.modelKey = getSeedanceModelKey(asset.videoModel);
+    }
 
     setGeneratingVideo(true);
     setVideoGeneratingShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
@@ -1369,6 +1462,14 @@ export default function EpisodePage() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "视频生成失败");
+      if (Number(data.billing?.chargedPoints || 0) > 0) {
+        emitAccountBalanceChanged({
+          scene: "video-generation",
+          chargedPoints: Number(data.billing?.chargedPoints || 0),
+          billedSeconds: Number(data.billing?.billedSeconds || 0),
+          ratePerSecond: Number(data.billing?.ratePerSecond || 0),
+        });
+      }
       if (data.status === "ready" && data.videoUrl) {
         await db.shots.update(shot.id, {
           videoFragmentUrl: data.videoUrl,
@@ -1995,6 +2096,9 @@ export default function EpisodePage() {
                           )
                         }
                       />
+                      <div className="rounded border border-sky-400/15 bg-sky-500/10 px-3 py-2 text-[11px] leading-6 text-sky-100">
+                        文生图 / 图生图每次扣 20 积分。
+                      </div>
                       <div className="flex gap-2">
                         <button type="button" className="rounded bg-[#9ed0ff] px-3 py-2 text-[#0b1d3d]" onClick={generateFrameImage} disabled={generatingFrame}>
                           {generatingFrame ? "生成中..." : "生成图片"}
@@ -2014,41 +2118,84 @@ export default function EpisodePage() {
                             const v = e.target.value;
                             const res = coerceResolutionForVideoModel(v, currentAsset.resolution);
                             const durationSec =
-                              v === "MiniMax视频"
+                              v === MINIMAX_VIDEO_MODEL
                                 ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
-                                : snapJimengUiDurationSec(currentAsset.durationSec);
+                                : isSeedanceVideoModel(v)
+                                  ? snapSeedanceUiDurationSec(currentAsset.durationSec)
+                                  : snapJimengUiDurationSec(currentAsset.durationSec);
                             updateShotAsset(selectedShot.id, { videoModel: v, resolution: res, durationSec });
                           }}
                         >
-                          <option value="即梦视频">即梦视频（火山引擎 3.0）</option>
-                          <option value="MiniMax视频">MiniMax 视频（海螺 API）</option>
+                          <option value={SEEDANCE_MINI_VIDEO_MODEL}>Seedance 2 mini（默认）</option>
+                          <option value={JIMENG_VIDEO_MODEL}>即梦视频（火山引擎 3.0）</option>
+                          <option value={MINIMAX_VIDEO_MODEL}>MiniMax 视频（海螺 API）</option>
+                          <option value={SEEDANCE_PRO_VIDEO_MODEL}>Seedance 2.0（预留）</option>
                         </select>
-                        {currentAsset.videoModel === "MiniMax视频" && (
+                        {currentAsset.videoModel === MINIMAX_VIDEO_MODEL && (
                           <p className="mt-1 text-[10px] leading-relaxed text-[#6f86b6]">
                             需在服务端配置 <code className="text-[#9fb4df]">MINIMAX_API_KEY</code>
                             ；可选 <code className="text-[#9fb4df]">MINIMAX_MODEL_*</code> 覆盖默认模型（见 .env.example）。
                           </p>
                         )}
+                        {isSeedanceVideoModel(currentAsset.videoModel) && (
+                          <p className="mt-1 text-[10px] leading-relaxed text-[#6f86b6]">
+                            需在服务端配置 <code className="text-[#9fb4df]">SEEDANCE_API_KEY</code>。
+                            {currentAsset.videoModel === SEEDANCE_PRO_VIDEO_MODEL
+                              ? " Seedance 2.0 还需要填写 SEEDANCE_MODEL_2_0；未购买时会直接返回提示。"
+                              : " Mini 版默认回退到官方 model id。"}
+                          </p>
+                        )}
+                        <div className="mt-2 rounded border border-amber-400/15 bg-amber-500/10 px-3 py-2 text-[11px] leading-6 text-amber-100">
+                          <div>Seedance 2.0：100 积分/秒</div>
+                          <div>即梦 / MiniMax / Seedance 2 mini：60 积分/秒</div>
+                        </div>
                       </div>
                       <div className="flex gap-1">
                         <button type="button" data-selected={currentAsset.refMode === "single"} className={`rounded px-2 py-1 ${currentAsset.refMode === "single" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { refMode: "single" })}>单图</button>
                         <button type="button" data-selected={currentAsset.refMode === "first-last"} className={`rounded px-2 py-1 ${currentAsset.refMode === "first-last" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { refMode: "first-last" })}>首尾帧</button>
                       </div>
+                      {currentAsset.refMode === "single" && (
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            data-selected={currentAsset.singleImageVideoMode === "image2video-first"}
+                            className={`rounded px-2 py-1 ${currentAsset.singleImageVideoMode === "image2video-first" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`}
+                            onClick={() => updateShotAsset(selectedShot.id, { singleImageVideoMode: "image2video-first" })}
+                          >
+                            首帧图生
+                          </button>
+                          <button
+                            type="button"
+                            data-selected={currentAsset.singleImageVideoMode === "image2video-camera"}
+                            className={`rounded px-2 py-1 ${currentAsset.singleImageVideoMode === "image2video-camera" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`}
+                            onClick={() => updateShotAsset(selectedShot.id, { singleImageVideoMode: "image2video-camera" })}
+                          >
+                            运镜图生
+                          </button>
+                        </div>
+                      )}
                       <div className="flex gap-1">
                         {(["16:9", "9:16", "4:3", "3:4", "1:1"] as VideoAspectRatio[]).map((r) => (
                           <button key={r} type="button" data-selected={currentAsset.videoAspectRatio === r} className={`rounded px-2 py-1 ${currentAsset.videoAspectRatio === r ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { videoAspectRatio: r })}>{r}</button>
                         ))}
                       </div>
                       <div className="flex flex-wrap gap-1">
-                        {(currentAsset.videoModel === "MiniMax视频"
+                        {(currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                           ? (["768p", "1080p"] as const)
                           : (["720p", "1080p"] as const)
                         ).map((r) => (
                           <button
                             key={r}
                             type="button"
+                            disabled={currentAsset.videoModel === SEEDANCE_MINI_VIDEO_MODEL && r === "1080p"}
                             data-selected={currentAsset.resolution === r}
-                            className={`rounded px-2 py-1 ${currentAsset.resolution === r ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`}
+                            className={`rounded px-2 py-1 ${
+                              currentAsset.videoModel === SEEDANCE_MINI_VIDEO_MODEL && r === "1080p"
+                                ? "cursor-not-allowed bg-[#0f1a33] text-[#5f729d]"
+                                : currentAsset.resolution === r
+                                  ? "bg-[#1b4ea4]"
+                                  : "bg-[#12264f]"
+                            }`}
                             onClick={() => updateShotAsset(selectedShot.id, { resolution: r })}
                           >
                             {r === "768p" ? "768P" : r === "720p" ? "720P" : "1080P"}
@@ -2060,28 +2207,36 @@ export default function EpisodePage() {
                           <span className="text-[#9fb4df]">时长</span>
                           <input
                             type="range"
-                            min={currentAsset.videoModel === "MiniMax视频" ? 6 : 5}
-                            max={10}
-                            step={currentAsset.videoModel === "MiniMax视频" ? 4 : 5}
+                            min={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 6 : isSeedanceVideoModel(currentAsset.videoModel) ? 4 : 5}
+                            max={isSeedanceVideoModel(currentAsset.videoModel) ? 15 : 10}
+                            step={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 4 : 1}
                             value={
-                              currentAsset.videoModel === "MiniMax视频"
+                              currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                                 ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
-                                : snapJimengUiDurationSec(currentAsset.durationSec)
+                                : isSeedanceVideoModel(currentAsset.videoModel)
+                                  ? snapSeedanceUiDurationSec(currentAsset.durationSec)
+                                  : snapJimengUiDurationSec(currentAsset.durationSec)
                             }
                             onChange={(e) => updateShotAsset(selectedShot.id, { durationSec: Number(e.target.value) })}
                             className="flex-1"
                           />
                           <span>
-                            {currentAsset.videoModel === "MiniMax视频"
+                            {currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                               ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
-                              : snapJimengUiDurationSec(currentAsset.durationSec)}
+                              : isSeedanceVideoModel(currentAsset.videoModel)
+                                ? snapSeedanceUiDurationSec(currentAsset.durationSec)
+                                : snapJimengUiDurationSec(currentAsset.durationSec)}
                             s
                           </span>
                         </div>
                         <p className="text-[10px] leading-relaxed text-[#6f86b6]">
-                          {currentAsset.videoModel === "MiniMax视频"
+                          {currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                             ? "MiniMax（海螺）多为 6s / 10s，更短按 6s。"
-                            : "即梦 3.0 多为 5s / 10s，最短一般 5s（见火山文档）；服务端会按档位对齐。"}
+                            : currentAsset.videoModel === SEEDANCE_MINI_VIDEO_MODEL
+                              ? "Seedance 2 mini 支持 4-15s，当前按官方限制锁到 720P。"
+                              : currentAsset.videoModel === SEEDANCE_PRO_VIDEO_MODEL
+                                ? "Seedance 2.0 支持 4-15s；先开放到 1080P，4K 等你买完再接。"
+                                : "即梦 3.0 多为 5s / 10s，最短一般 5s（见火山文档）；服务端会按档位对齐。"}
                         </p>
                       </div>
                       <label className="flex cursor-pointer items-start gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-[11px] leading-snug text-[#b8cce8]">
@@ -2109,9 +2264,37 @@ export default function EpisodePage() {
                             {currentAsset.singleRefUrl ? <img src={currentAsset.singleRefUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl("单图参考", 240, 100); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">未选择单图</div>}
                           </div>
                         ) : (
-                          <div className="grid grid-cols-2 gap-2">
-                            <div className="h-16 overflow-hidden rounded border border-[#1a2744]">{currentAsset.startRefUrl ? <img src={currentAsset.startRefUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl("首帧", 240, 100); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">首帧未选择</div>}</div>
-                            <div className="h-16 overflow-hidden rounded border border-[#1a2744]">{currentAsset.endRefUrl ? <img src={currentAsset.endRefUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl("尾帧", 240, 100); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">尾帧未选择</div>}</div>
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="h-16 overflow-hidden rounded border border-[#1a2744]">{currentAsset.startRefUrl ? <img src={currentAsset.startRefUrl} alt="" className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl("首帧", 240, 100); }} /> : <div className="flex h-full items-center justify-center text-[#6f86b6]">首帧未选择</div>}</div>
+                              <div className="h-16 overflow-hidden rounded border border-[#1a2744]">
+                                {getReferencePreviewFrame(currentAsset).url ? (
+                                  <img
+                                    src={getReferencePreviewFrame(currentAsset).url}
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                    onError={(e) => {
+                                      e.currentTarget.src = svgPlaceholderDataUrl(getReferencePreviewFrame(currentAsset).label, 240, 100);
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="flex h-full items-center justify-center text-[#6f86b6]">图2未选择</div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 text-[11px] text-[#93a6cc]">
+                              <span>图2</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                step={100}
+                                value={referencePreviewProgress}
+                                onChange={(e) => setReferencePreviewProgress(Number(e.target.value))}
+                                className="flex-1"
+                              />
+                              <span>{getReferencePreviewFrame(currentAsset).label}</span>
+                            </div>
                           </div>
                         )}
                       </div>

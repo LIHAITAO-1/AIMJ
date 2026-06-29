@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { emitAccountBalanceChanged } from "@/lib/account-events";
 
 type InputMode = "novel" | "script";
 
@@ -65,6 +66,12 @@ export default function UploadScriptModal({
       if (!res.ok) throw new Error(data.error || "剧本生成失败");
       const nextScript = String(data.script || "").trim();
       setGeneratedScript(nextScript);
+      if (Number(data.billing?.chargedPoints || 0) > 0) {
+        emitAccountBalanceChanged({
+          scene: "script-generation",
+          chargedPoints: Number(data.billing?.chargedPoints || 0),
+        });
+      }
       return nextScript;
     } catch (err) {
       setError(err instanceof Error ? err.message : "剧本生成失败");
@@ -151,6 +158,9 @@ export default function UploadScriptModal({
 
             <div className="rounded-2xl border border-white/8 bg-black/20 p-4 text-sm leading-7 text-stage-soft">
               建议在剧本中保留“第 1 集”“第 2 集”这样的集数标记，后续拆分和排版会更稳定。
+            </div>
+            <div className="rounded-2xl border border-sky-400/15 bg-sky-500/10 p-4 text-sm leading-7 text-sky-100">
+              使用 DeepSeek 生成剧本时，每次扣 5 积分。
             </div>
           </aside>
 

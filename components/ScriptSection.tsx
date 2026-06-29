@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { db } from "@/lib/db";
 import type { Chapter } from "@/lib/types";
+import { emitAccountBalanceChanged } from "@/lib/account-events";
 import { createId } from "@/lib/id";
 
 interface Props {
@@ -58,6 +59,12 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "剧本生成失败");
       setScript(String(data.script || ""));
+      if (Number(data.billing?.chargedPoints || 0) > 0) {
+        emitAccountBalanceChanged({
+          scene: "script-generation",
+          chargedPoints: Number(data.billing?.chargedPoints || 0),
+        });
+      }
     } catch (err) {
       setParseError(err instanceof Error ? err.message : "剧本生成失败");
     } finally {
@@ -116,6 +123,7 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
         <p className="mb-2 text-sm text-stage-muted">
           上传 Word/PDF 或直接粘贴小说内容，然后生成漫剧剧本（2000-5000 字）。
         </p>
+        <p className="mb-2 text-xs text-stage-soft">使用 DeepSeek 生成剧本时，每次扣 5 积分。</p>
         <div className="flex flex-wrap gap-2">
           <input
             ref={fileInputRef}

@@ -11,6 +11,11 @@ interface DeepSeekResponse {
   }>;
 }
 
+export interface DeepSeekJsonResult<T> {
+  data: T;
+  usedModel: boolean;
+}
+
 function stripCodeFence(text: string): string {
   const t = text.trim();
   if (t.startsWith("```")) {
@@ -19,12 +24,12 @@ function stripCodeFence(text: string): string {
   return t;
 }
 
-export async function deepseekChatJson<T>(
+export async function deepseekChatJsonDetailed<T>(
   messages: DeepSeekMessage[],
   fallback: T
-): Promise<T> {
+): Promise<DeepSeekJsonResult<T>> {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
-  if (!apiKey) return fallback;
+  if (!apiKey) return { data: fallback, usedModel: false };
 
   const baseUrl = process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com";
   const model = process.env.DEEPSEEK_MODEL?.trim() || "deepseek-chat";
@@ -45,17 +50,25 @@ export async function deepseekChatJson<T>(
   });
 
   if (!res.ok) {
-    return fallback;
+    return { data: fallback, usedModel: false };
   }
 
   const data = (await res.json()) as DeepSeekResponse;
   const raw = data.choices?.[0]?.message?.content || "";
-  if (!raw) return fallback;
+  if (!raw) return { data: fallback, usedModel: false };
 
   try {
-    return JSON.parse(stripCodeFence(raw)) as T;
+    return { data: JSON.parse(stripCodeFence(raw)) as T, usedModel: true };
   } catch {
-    return fallback;
+    return { data: fallback, usedModel: false };
   }
+}
+
+export async function deepseekChatJson<T>(
+  messages: DeepSeekMessage[],
+  fallback: T
+): Promise<T> {
+  const result = await deepseekChatJsonDetailed(messages, fallback);
+  return result.data;
 }
 

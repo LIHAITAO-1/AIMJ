@@ -65,6 +65,18 @@ type PointTransactionRow = {
 let pool: Pool | null = null;
 let schemaReady: Promise<void> | null = null;
 
+export class InsufficientPointsError extends Error {
+  required: number;
+  balance: number;
+
+  constructor(required: number, balance: number) {
+    super(`积分不足：当前余额 ${balance}，本次需要 ${required} 积分`);
+    this.name = "InsufficientPointsError";
+    this.required = required;
+    this.balance = balance;
+  }
+}
+
 export function getPool(): Pool {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is not configured");
@@ -601,4 +613,125 @@ export async function listPointTransactionsForMember(memberId: string): Promise<
     [memberId],
   );
   return result.rows.map(toTransaction);
+}
+
+export async function spendMemberPoints(input: {
+  memberId: string;
+  points: number;
+  title: string;
+  note?: string;
+}): Promise<MemberProfile> {
+  await ensureSchema();
+  const points = Math.max(0, Math.floor(input.points));
+  if (!points) {
+    const member = await getMemberById(input.memberId);
+    if (!member) throw new Error("Member not found");
+    return member;
+  }
+
+  const client = await getPool().connect();
+  try {
+    await client.query("begin");
+    const memberResult = await client.query<MemberRow>(
+      "select * from members where id = $1 limit 1 for update",
+      [input.memberId],
+    );
+    const member = memberResult.rows[0];
+    if (!member) throw new Error("Member not found");
+    if (member.points_balance < points) {
+      throw new InsufficientPointsError(points, member.points_balance);
+    }
+
+    const balanceAfter = member.points_balance - points;
+    const updated = await client.query<MemberRow>(
+      `update members
+       set points_balance = $2,
+           updated_at = now()
+       where id = $1
+       returning *`,
+      [member.id, balanceAfter],
+    );
+
+    await client.query(
+      `insert into point_transactions (
+         id, member_id, type, points, balance_after, title, note
+       )
+       values ($1, $2, 'spend', $3, $4, $5, $6)`,
+      [
+        randomUUID(),
+        member.id,
+        -points,
+        balanceAfter,
+        input.title,
+        input.note?.trim() || null,
+      ],
+    );
+
+    await client.query("commit");
+    return toProfile(updated.rows[0]);
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function refundMemberPoints(input: {
+  memberId: string;
+  points: number;
+  title: string;
+  note?: string;
+}): Promise<MemberProfile> {
+  await ensureSchema();
+  const points = Math.max(0, Math.floor(input.points));
+  if (!points) {
+    const member = await getMemberById(input.memberId);
+    if (!member) throw new Error("Member not found");
+    return member;
+  }
+
+  const client = await getPool().connect();
+  try {
+    await client.query("begin");
+    const memberResult = await client.query<MemberRow>(
+      "select * from members where id = $1 limit 1 for update",
+      [input.memberId],
+    );
+    const member = memberResult.rows[0];
+    if (!member) throw new Error("Member not found");
+
+    const balanceAfter = member.points_balance + points;
+    const updated = await client.query<MemberRow>(
+      `update members
+       set points_balance = $2,
+           updated_at = now()
+       where id = $1
+       returning *`,
+      [member.id, balanceAfter],
+    );
+
+    await client.query(
+      `insert into point_transactions (
+         id, member_id, type, points, balance_after, title, note
+       )
+       values ($1, $2, 'refund', $3, $4, $5, $6)`,
+      [
+        randomUUID(),
+        member.id,
+        points,
+        balanceAfter,
+        input.title,
+        input.note?.trim() || null,
+      ],
+    );
+
+    await client.query("commit");
+    return toProfile(updated.rows[0]);
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
