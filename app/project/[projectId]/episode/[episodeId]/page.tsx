@@ -131,6 +131,9 @@ type ShotAssetState = {
   singleRefUrl?: string;
   startRefUrl?: string;
   endRefUrl?: string;
+  referenceVideoUrl?: string;
+  referenceAudioUrl?: string;
+  generateAudio?: boolean;
   /** 开启后视频接口只送短 prompt，减少「Text Risk」类风控误杀（图生视频仍以参考图为主） */
   compactVideoRiskPrompt?: boolean;
 };
@@ -704,8 +707,12 @@ export default function EpisodePage() {
           }
           if (data.status === "ready" && data.videoUrl) {
             const now = new Date().toISOString();
-            await db.shots.update(shotId, { videoFragmentUrl: data.videoUrl, updatedAt: now });
-            setShots((prev) => prev.map((s) => (s.id === shotId ? { ...s, videoFragmentUrl: data.videoUrl, updatedAt: now } : s)));
+            const patch: Partial<Shot> = { videoFragmentUrl: data.videoUrl, updatedAt: now };
+            if (typeof data.audioUrl === "string" && data.audioUrl.trim()) {
+              patch.audioUrl = data.audioUrl.trim();
+            }
+            await db.shots.update(shotId, patch);
+            setShots((prev) => prev.map((s) => (s.id === shotId ? { ...s, ...patch } : s)));
             clearVideoWait(shotId);
             void cacheShotVideoLocally(shotId, data.videoUrl).then((ok) => {
               if (ok) setVideoCacheRev((x) => x + 1);
@@ -820,6 +827,9 @@ export default function EpisodePage() {
       resolution: "720p",
       videoAspectRatio: projectRatio,
       durationSec: snapSeedanceUiDurationSec(Math.round(shot.durationMs / 1000) || 5),
+      referenceVideoUrl: "",
+      referenceAudioUrl: shot.audioUrl || "",
+      generateAudio: false,
       compactVideoRiskPrompt: false,
     };
   }
@@ -1448,6 +1458,9 @@ export default function EpisodePage() {
           : "/api/jimeng/video";
     if (provider === "seedance") {
       reqBody.modelKey = getSeedanceModelKey(asset.videoModel);
+      reqBody.referenceVideoUrl = asset.referenceVideoUrl;
+      reqBody.referenceAudioUrl = asset.referenceAudioUrl;
+      reqBody.generateAudio = asset.generateAudio === true;
     }
 
     setGeneratingVideo(true);
@@ -1471,10 +1484,14 @@ export default function EpisodePage() {
         });
       }
       if (data.status === "ready" && data.videoUrl) {
-        await db.shots.update(shot.id, {
+        const patch: Partial<Shot> = {
           videoFragmentUrl: data.videoUrl,
           updatedAt: new Date().toISOString(),
-        });
+        };
+        if (typeof data.audioUrl === "string" && data.audioUrl.trim()) {
+          patch.audioUrl = data.audioUrl.trim();
+        }
+        await db.shots.update(shot.id, patch);
         await refreshAll();
         void cacheShotVideoLocally(shot.id, data.videoUrl).then((ok) => {
           if (ok) setVideoCacheRev((x) => x + 1);
@@ -2311,6 +2328,85 @@ export default function EpisodePage() {
                           </div>
                         )}
                       </div>
+                      {isSeedanceVideoModel(currentAsset.videoModel) && (
+                        <>
+                          <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
+                            <div className="mb-2 flex items-center justify-between gap-2 text-[#9fb4df]">
+                              <span>参考视频（可选）</span>
+                              <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-[11px]">
+                                上传视频
+                                <input
+                                  type="file"
+                                  accept="video/*"
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const input = e.currentTarget;
+                                    const f = input.files?.[0];
+                                    if (!f) return;
+                                    const url = await readFileAsCloudUrl(f, `seedance_ref_video_${selectedShot.id}`);
+                                    updateShotAsset(selectedShot.id, { referenceVideoUrl: url });
+                                    input.value = "";
+                                  }}
+                                />
+                              </label>
+                            </div>
+                            <input
+                              className="w-full rounded border border-[#1a2744] bg-[#091127] px-2 py-2 text-[12px]"
+                              value={currentAsset.referenceVideoUrl || ""}
+                              onChange={(e) => updateShotAsset(selectedShot.id, { referenceVideoUrl: e.target.value })}
+                              placeholder="粘贴 Seedance 参考视频 URL"
+                            />
+                          </div>
+                          <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
+                            <div className="mb-2 flex items-center justify-between gap-2 text-[#9fb4df]">
+                              <span>参考音频（可选）</span>
+                              <label className="cursor-pointer rounded bg-[#12264f] px-2 py-1 text-[11px]">
+                                上传音频
+                                <input
+                                  type="file"
+                                  accept="audio/*"
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const input = e.currentTarget;
+                                    const f = input.files?.[0];
+                                    if (!f) return;
+                                    const url = await readFileAsCloudUrl(f, `seedance_ref_audio_${selectedShot.id}`);
+                                    updateShotAsset(selectedShot.id, { referenceAudioUrl: url });
+                                    input.value = "";
+                                  }}
+                                />
+                              </label>
+                            </div>
+                            <input
+                              className="w-full rounded border border-[#1a2744] bg-[#091127] px-2 py-2 text-[12px]"
+                              value={currentAsset.referenceAudioUrl || ""}
+                              onChange={(e) => updateShotAsset(selectedShot.id, { referenceAudioUrl: e.target.value })}
+                              placeholder="粘贴 Seedance 参考音频 URL"
+                            />
+                            {selectedShot.audioUrl && !currentAsset.referenceAudioUrl && (
+                              <button
+                                type="button"
+                                className="mt-2 rounded bg-[#12264f] px-2 py-1 text-[11px] text-[#c7d8fb]"
+                                onClick={() => updateShotAsset(selectedShot.id, { referenceAudioUrl: selectedShot.audioUrl || "" })}
+                              >
+                                使用当前镜头音频
+                              </button>
+                            )}
+                          </div>
+                          <label className="flex cursor-pointer items-start gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-[11px] leading-snug text-[#b8cce8]">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={currentAsset.generateAudio === true}
+                              onChange={(e) => updateShotAsset(selectedShot.id, { generateAudio: e.target.checked })}
+                            />
+                            <span>
+                              <span className="font-medium text-[#e6f0ff]">生成音频</span>
+                              向 Seedance 透传 <code className="text-[#9fb4df]">generate_audio=true</code>，有参考音频时会一并提交。
+                            </span>
+                          </label>
+                        </>
+                      )}
                       <div>
                         <label className="mb-1 block text-[#9fb4df]">镜头描述</label>
                         <textarea className="h-[7.5rem] w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.videoPrompt} onChange={(e) => updateShotAsset(selectedShot.id, { videoPrompt: e.target.value })} placeholder="镜头描述（仅保留景别/运镜/角度/音效/台词之外的补充内容）" />

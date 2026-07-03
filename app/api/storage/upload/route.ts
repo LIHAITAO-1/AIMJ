@@ -23,6 +23,15 @@ function extFromMime(mime: string) {
   if (mime === "image/png") return "png";
   if (mime === "image/webp") return "webp";
   if (mime === "image/gif") return "gif";
+  if (mime === "video/mp4") return "mp4";
+  if (mime === "video/webm") return "webm";
+  if (mime === "video/quicktime") return "mov";
+  if (mime === "audio/mpeg") return "mp3";
+  if (mime === "audio/mp3") return "mp3";
+  if (mime === "audio/wav" || mime === "audio/x-wav") return "wav";
+  if (mime === "audio/mp4") return "m4a";
+  if (mime === "audio/aac") return "aac";
+  if (mime === "audio/ogg") return "ogg";
   return "bin";
 }
 

@@ -12,6 +12,9 @@ export interface SeedanceVideoRequest {
   imageUrl?: string;
   startImageUrl?: string;
   endImageUrl?: string;
+  referenceVideoUrl?: string;
+  referenceAudioUrl?: string;
+  generateAudio?: boolean;
   cameraScript?: string;
 }
 
@@ -24,6 +27,7 @@ export interface SeedanceSubmitResult {
 export interface SeedancePollResult {
   raw: unknown;
   videoUrl: string | null;
+  audioUrl?: string | null;
   failed?: boolean;
   failMessage?: string;
 }
@@ -51,7 +55,7 @@ function modelIdFor(modelKey: SeedanceVideoModelKey): string {
     }
     return configured;
   }
-  return getOptionalEnv("SEEDANCE_MODEL_MINI") || "Doubao-Seedance-2.0-mini";
+  return getOptionalEnv("SEEDANCE_MODEL_MINI") || "doubao-seedance-2-0-mini-260615";
 }
 
 export function coerceSeedanceUiResolution(
@@ -68,10 +72,23 @@ function clampDuration(duration: number | undefined): number {
 }
 
 function buildPrompt(input: SeedanceVideoRequest): string {
+  const promptParts: string[] = [];
+  if (input.mode === "image2video-first-last") {
+    promptParts.push("参考素材说明：图片1为首帧参考，图片2为尾帧参考。");
+  } else if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
+    promptParts.push("参考素材说明：图片1为主要参考图。");
+  }
+  if ((input.referenceVideoUrl || "").trim()) {
+    promptParts.push("参考素材说明：视频1为构图、运镜或节奏参考。");
+  }
+  if ((input.referenceAudioUrl || "").trim()) {
+    promptParts.push("参考素材说明：音频1为背景音乐或节奏参考。");
+  }
   const prompt = (input.prompt || "").trim();
+  if (prompt) promptParts.push(prompt);
   const camera = (input.cameraScript || "").trim();
-  if (!camera) return prompt;
-  return [prompt, `Camera notes: ${camera}`].filter(Boolean).join("\n");
+  if (camera) promptParts.push(`Camera notes: ${camera}`);
+  return promptParts.filter(Boolean).join("\n");
 }
 
 function buildContent(input: SeedanceVideoRequest): Array<Record<string, unknown>> {
@@ -93,24 +110,39 @@ function buildContent(input: SeedanceVideoRequest): Array<Record<string, unknown
     }
     content.push({
       type: "image_url",
-      role: "first_frame",
+      role: "reference_image",
       image_url: { url: first },
     });
     content.push({
       type: "image_url",
-      role: "last_frame",
+      role: "reference_image",
       image_url: { url: last },
     });
-    return content;
-  }
-
-  if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
+  } else if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
     const first = (input.imageUrl || input.startImageUrl || "").trim();
     if (!first) throw new Error("Image-to-video mode requires imageUrl");
     content.push({
       type: "image_url",
-      role: "first_frame",
+      role: "reference_image",
       image_url: { url: first },
+    });
+  }
+
+  const referenceVideoUrl = (input.referenceVideoUrl || "").trim();
+  if (referenceVideoUrl) {
+    content.push({
+      type: "video_url",
+      role: "reference_video",
+      video_url: { url: referenceVideoUrl },
+    });
+  }
+
+  const referenceAudioUrl = (input.referenceAudioUrl || "").trim();
+  if (referenceAudioUrl) {
+    content.push({
+      type: "audio_url",
+      role: "reference_audio",
+      audio_url: { url: referenceAudioUrl },
     });
   }
 
@@ -124,7 +156,7 @@ function buildSubmitBody(input: SeedanceVideoRequest): Record<string, unknown> {
     resolution: coerceSeedanceUiResolution(input.modelKey, input.resolution),
     ratio: input.videoAspectRatio?.trim() || "16:9",
     duration: clampDuration(input.duration),
-    generate_audio: false,
+    generate_audio: input.generateAudio === true,
     watermark: false,
   };
 }
@@ -236,6 +268,59 @@ function isProcessing(status: string): boolean {
   return status === "queued" || status === "running" || status === "";
 }
 
+function readUrlLike(value: unknown): string | null {
+  if (typeof value === "string") return value.trim() || null;
+  if (!value || typeof value !== "object") return null;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.url === "string") return rec.url.trim() || null;
+  return null;
+}
+
+function extractTaskOutputUrl(task: Record<string, unknown>, kind: "video" | "audio"): string | null {
+  const directKeys = kind === "video" ? ["video_url", "videoUrl"] : ["audio_url", "audioUrl"];
+  for (const key of directKeys) {
+    const value = readUrlLike(task[key]);
+    if (value) return value;
+  }
+
+  const containerKeys = ["content", "result", "output", "outputs", "data"];
+  for (const containerKey of containerKeys) {
+    const container = task[containerKey];
+    if (!container) continue;
+
+    if (Array.isArray(container)) {
+      for (const item of container) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        for (const key of directKeys) {
+          const value = readUrlLike(rec[key]);
+          if (value) return value;
+        }
+        const type = String(rec.type ?? "").trim().toLowerCase();
+        if (kind === "video" && type === "video_url") {
+          const value = readUrlLike(rec.video_url) || readUrlLike(rec.url);
+          if (value) return value;
+        }
+        if (kind === "audio" && type === "audio_url") {
+          const value = readUrlLike(rec.audio_url) || readUrlLike(rec.url);
+          if (value) return value;
+        }
+      }
+      continue;
+    }
+
+    if (typeof container === "object") {
+      const rec = container as Record<string, unknown>;
+      for (const key of directKeys) {
+        const value = readUrlLike(rec[key]);
+        if (value) return value;
+      }
+    }
+  }
+
+  return null;
+}
+
 async function querySeedanceTask(taskId: string): Promise<{ raw: unknown; task: Record<string, unknown> | null }> {
   const headers = { Authorization: `Bearer ${getSeedanceApiKey()}` };
   const listUrl = `${apiBase()}/api/v3/contents/generations/tasks?filter.task_ids=${encodeURIComponent(taskId)}`;
@@ -269,14 +354,11 @@ export async function querySeedanceVideoResult(taskId: string): Promise<Seedance
     };
   }
 
-  const content = task.content as Record<string, unknown> | undefined;
-  const videoUrl =
-    (typeof content?.video_url === "string" && content.video_url.trim()) ||
-    (typeof task.video_url === "string" && String(task.video_url).trim()) ||
-    null;
+  const videoUrl = extractTaskOutputUrl(task, "video");
+  const audioUrl = extractTaskOutputUrl(task, "audio");
 
   if (isSucceeded(status) && videoUrl) {
-    return { raw, videoUrl };
+    return { raw, videoUrl, audioUrl };
   }
 
   if (isSucceeded(status) && !videoUrl) {
@@ -289,8 +371,8 @@ export async function querySeedanceVideoResult(taskId: string): Promise<Seedance
   }
 
   if (isProcessing(status)) {
-    return { raw, videoUrl: null };
+    return { raw, videoUrl: null, audioUrl: null };
   }
 
-  return { raw, videoUrl: null };
+  return { raw, videoUrl: null, audioUrl: null };
 }

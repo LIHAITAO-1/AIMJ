@@ -21,6 +21,9 @@ interface ReqBody {
   imageUrl?: string;
   startImageUrl?: string;
   endImageUrl?: string;
+  referenceVideoUrl?: string;
+  referenceAudioUrl?: string;
+  generateAudio?: boolean;
   cameraScript?: string;
 }
 
@@ -67,6 +70,9 @@ export async function POST(req: NextRequest) {
       imageUrl: body.imageUrl?.trim(),
       startImageUrl: body.startImageUrl?.trim(),
       endImageUrl: body.endImageUrl?.trim(),
+      referenceVideoUrl: body.referenceVideoUrl?.trim(),
+      referenceAudioUrl: body.referenceAudioUrl?.trim(),
+      generateAudio: body.generateAudio === true,
       cameraScript: body.cameraScript?.trim(),
     });
 

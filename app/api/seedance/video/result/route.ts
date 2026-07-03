@@ -29,6 +29,7 @@ export async function POST(req: NextRequest) {
         ok: true,
         status: "ready",
         videoUrl: result.videoUrl,
+        audioUrl: result.audioUrl || null,
         result: result.raw,
       });
     }
