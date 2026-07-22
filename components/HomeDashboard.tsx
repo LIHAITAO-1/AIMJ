@@ -306,7 +306,7 @@ export default function HomeDashboard({
 
   return (
     <div className="bg-stage min-h-screen">
-      <div className="mx-auto flex max-w-[1440px] gap-6 px-4 py-4 lg:px-6">
+      <div className="flex w-full gap-6 px-4 py-4 lg:px-6">
         <aside className="glass-card sticky top-4 hidden h-[calc(100vh-2rem)] w-72 shrink-0 flex-col justify-between lg:flex">
           <div>
             <div className="mb-8">

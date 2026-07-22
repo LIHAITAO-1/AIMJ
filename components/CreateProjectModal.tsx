@@ -191,7 +191,7 @@ export default function CreateProjectModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="glass-card w-full max-w-6xl p-0">
+      <div className="glass-card w-full max-w-7xl p-0">
         <div className="hero-sheen rounded-t-[28px] px-6 py-5">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -212,7 +212,7 @@ export default function CreateProjectModal({
           </div>
         </div>
 
-        <div className="grid gap-6 px-6 py-6 xl:grid-cols-[340px_1fr]">
+        <div className="grid gap-6 px-6 py-6 xl:grid-cols-[480px_1fr]">
           <section className="glass-panel space-y-6">
             <div>
               <label className="field-label">项目名称</label>
@@ -236,7 +236,7 @@ export default function CreateProjectModal({
 
             <div>
               <label className="field-label">视频比例</label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 xl:grid-cols-3">
                 {ASPECT_OPTIONS.map((option) => (
                   <button
                     key={option.value}
