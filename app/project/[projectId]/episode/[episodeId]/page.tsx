@@ -297,6 +297,8 @@ export default function EpisodePage() {
   const [productionTab, setProductionTab] = useState<"media" | "edit">("media");
   const [selectedShotId, setSelectedShotId] = useState("");
   const [rightTab, setRightTab] = useState<"image" | "video">("image");
+  const [showSeedanceReferences, setShowSeedanceReferences] = useState(false);
+  const [includeSoundDetails, setIncludeSoundDetails] = useState(false);
   const [frameType, setFrameType] = useState<FrameType>("keyframe");
   const [shotAssets, setShotAssets] = useState<Record<string, ShotAssetState>>({});
   const [shotAssetsHydrated, setShotAssetsHydrated] = useState(false);
@@ -1434,9 +1436,16 @@ export default function EpisodePage() {
         ]
           .filter(Boolean)
           .join("\n");
+    // 默认关闭时移除音效、背景音乐和台词，避免这些内容注入视频提示词。
+    const promptToSend = includeSoundDetails
+      ? prompt
+      : prompt
+          .split("\n")
+          .filter((line) => !line.includes("\u97f3\u6548") && !line.includes("\u80cc\u666f\u97f3\u4e50") && !line.includes("\u53f0\u8bcd"))
+          .join("\n");
     const reqBody: Record<string, unknown> = {
       mode,
-      prompt,
+      prompt: promptToSend,
       duration: asset.durationSec,
       /** 传给即梦 API（req_key / resolution 等），此前仅写在 prompt 里未生效 */
       resolution: asset.resolution,
@@ -1840,7 +1849,7 @@ export default function EpisodePage() {
               </div>
             </div>
 
-            <div className="grid gap-3 lg:grid-cols-[260px_1fr_360px]">
+            <div className="grid gap-3 lg:grid-cols-[390px_minmax(0,1fr)_540px]">
             <div className="glass-panel lg:max-h-[calc(100vh-130px)] lg:overflow-hidden">
               <div className="mb-3 flex items-center justify-between">
                 <div className="text-sm font-semibold text-white">分镜列表</div>
@@ -2133,6 +2142,7 @@ export default function EpisodePage() {
                           value={currentAsset.videoModel}
                           onChange={(e) => {
                             const v = e.target.value;
+                            setShowSeedanceReferences(false);
                             const res = coerceResolutionForVideoModel(v, currentAsset.resolution);
                             const durationSec =
                               v === MINIMAX_VIDEO_MODEL
@@ -2256,7 +2266,8 @@ export default function EpisodePage() {
                                 : "即梦 3.0 多为 5s / 10s，最短一般 5s（见火山文档）；服务端会按档位对齐。"}
                         </p>
                       </div>
-                      <label className="flex cursor-pointer items-start gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-[11px] leading-snug text-[#b8cce8]">
+                      {currentAsset.videoModel === JIMENG_VIDEO_MODEL && (
+                        <label className="flex cursor-pointer items-start gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-[11px] leading-snug text-[#b8cce8]">
                         <input
                           type="checkbox"
                           className="mt-0.5"
@@ -2268,7 +2279,8 @@ export default function EpisodePage() {
                           （推荐在出现「Text Risk Not Pass」时勾选）只向即梦发送短 prompt，不带全局风格/场景长描述/参考图
                           URL，图生视频仍以参考图为准。
                         </span>
-                      </label>
+                        </label>
+                      )}
                       <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
                         <div className="mb-1 flex items-center justify-between text-[#9fb4df]">
                           <span>参考图</span>
@@ -2330,6 +2342,17 @@ export default function EpisodePage() {
                       </div>
                       {isSeedanceVideoModel(currentAsset.videoModel) && (
                         <>
+                          <button
+                            type="button"
+                            className="flex w-full items-center justify-between rounded border border-[#2b416e] bg-[#0a1228] px-3 py-2 text-left text-sm text-[#c7d8fb]"
+                            aria-expanded={showSeedanceReferences}
+                            onClick={() => setShowSeedanceReferences((open) => !open)}
+                          >
+                            <span>参考视频、参考音频与生成音频</span>
+                            <span aria-hidden="true" className="text-base">{showSeedanceReferences ? "▴" : "▾"}</span>
+                          </button>
+                          {showSeedanceReferences && (
+                            <div className="space-y-2">
                           <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
                             <div className="mb-2 flex items-center justify-between gap-2 text-[#9fb4df]">
                               <span>参考视频（可选）</span>
@@ -2405,6 +2428,8 @@ export default function EpisodePage() {
                               向 Seedance 透传 <code className="text-[#9fb4df]">generate_audio=true</code>，有参考音频时会一并提交。
                             </span>
                           </label>
+                            </div>
+                          )}
                         </>
                       )}
                       <div>
@@ -2415,6 +2440,10 @@ export default function EpisodePage() {
                         <label className="mb-1 block text-[#9fb4df]">动作描述</label>
                         <textarea className="h-24 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.actionPrompt} onChange={(e) => updateShotAsset(selectedShot.id, { actionPrompt: e.target.value })} placeholder="动作描述" />
                       </div>
+                      <label className="flex cursor-pointer items-center gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-sm text-[#b8cce8]">
+                        <input type="checkbox" checked={includeSoundDetails} onChange={(e) => setIncludeSoundDetails(e.target.checked)} />
+                        <span>显示音效、背景音乐和台词</span>
+                      </label>
                       <div className="grid grid-cols-3 gap-2">
                         <div>
                           <label className="mb-1 block text-[#9fb4df]">景别</label>
@@ -2441,18 +2470,22 @@ export default function EpisodePage() {
                           </select>
                         </div>
                       </div>
-                      <div>
-                        <label className="mb-1 block text-[#9fb4df]">音效</label>
-                        <textarea className="h-12 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.sfx} onChange={(e) => updateShotAsset(selectedShot.id, { sfx: e.target.value })} placeholder="音效" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[#9fb4df]">背景音乐</label>
-                        <textarea className="h-12 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.bgm} onChange={(e) => updateShotAsset(selectedShot.id, { bgm: e.target.value })} placeholder="背景音乐" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[#9fb4df]">台词</label>
-                        <textarea className="h-12 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.dialogue} onChange={(e) => updateShotAsset(selectedShot.id, { dialogue: e.target.value })} placeholder="台词" />
-                      </div>
+                      {includeSoundDetails && (
+                        <>
+                          <div>
+                            <label className="mb-1 block text-[#9fb4df]">音效</label>
+                            <textarea className="h-12 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.sfx} onChange={(e) => updateShotAsset(selectedShot.id, { sfx: e.target.value })} placeholder="音效" />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[#9fb4df]">背景音乐</label>
+                            <textarea className="h-12 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.bgm} onChange={(e) => updateShotAsset(selectedShot.id, { bgm: e.target.value })} placeholder="背景音乐" />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[#9fb4df]">台词</label>
+                            <textarea className="h-12 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.dialogue} onChange={(e) => updateShotAsset(selectedShot.id, { dialogue: e.target.value })} placeholder="台词" />
+                          </div>
+                        </>
+                      )}
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button type="button" className="rounded-lg bg-white px-3 py-2 text-xs font-medium text-[#0b1d3d]" onClick={() => generateShotVideo(selectedShot)} disabled={generatingVideo}>{generatingVideo ? "生成中..." : "生成视频"}</button>
                         <button type="button" className="rounded-lg bg-[#7c3aed] px-3 py-2 text-xs" onClick={async () => { for (const s of shots) await generateShotVideo(s); }}>批量生成</button>

@@ -145,6 +145,18 @@ select {
     line-height: 1.25rem;
   }
 
+  .production-workspace textarea.h-36 {
+    min-height: 13.5rem;
+  }
+
+  .production-workspace textarea[class*="h-[7.5rem]"] {
+    min-height: 11.25rem;
+  }
+
+  .production-workspace textarea.h-24 {
+    min-height: 9rem;
+  }
+
   .glass-pill {
     @apply inline-flex items-center rounded-full border px-3 py-1.5;
     background: rgba(255, 255, 255, 0.05);
