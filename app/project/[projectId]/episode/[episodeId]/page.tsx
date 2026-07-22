@@ -868,7 +868,12 @@ export default function EpisodePage() {
   }
 
   function getUsableFrameReferenceItems(shot: Shot, asset: ShotAssetState): Array<FrameReferenceItem & { at: string }> {
-    return getFrameReferenceItems(shot, asset).map((x, i) => ({ ...x, at: `@${i + 1}` }));
+    let backgroundIndex = 0;
+    let characterIndex = 0;
+    return getFrameReferenceItems(shot, asset).map((item) => ({
+      ...item,
+      at: item.source === "scene" ? `@背景${++backgroundIndex}` : `@角色${++characterIndex}`,
+    }));
   }
 
   function updateShotAsset(shotId: string, patch: Partial<ShotAssetState>) {
@@ -2084,24 +2089,6 @@ export default function EpisodePage() {
                         <select className="w-full rounded border border-[#1a2744] bg-[#070f24] px-2 py-2" value={currentAsset.imageModel} onChange={(e) => updateShotAsset(selectedShot.id, { imageModel: e.target.value })}>
                           <option value="即梦">即梦</option>
                         </select>
-                      </div>
-                      <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
-                        <div className="mb-1 text-[#9fb4df]">图生图参考来源（本次生成将使用）</div>
-                        <div className="grid grid-cols-3 gap-2">
-                          {getFrameReferenceItems(selectedShot, currentAsset).map((item, idx) => (
-                            <div key={`${item.source}-${idx}`} className="overflow-hidden rounded border border-[#1a2744] bg-[#0a1228]">
-                              <div className="h-14">
-                                <img src={item.url} alt={item.label} className="h-full w-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(item.label, 180, 80); }} />
-                              </div>
-                              <div className="px-1 py-1 text-[10px] text-[#c7d8fb]">{item.label}</div>
-                            </div>
-                          ))}
-                          {!getFrameReferenceItems(selectedShot, currentAsset).length && (
-                            <div className="col-span-3 rounded border border-dashed border-[#2b416e] px-2 py-3 text-center text-[11px] text-[#6f86b6]">
-                              当前无可用参考图，将自动回退文生图
-                            </div>
-                          )}
-                        </div>
                       </div>
                       <div className="flex gap-1">
                         <button type="button" data-selected={frameType === "keyframe"} className={`rounded px-2 py-1 ${frameType === "keyframe" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => setFrameType("keyframe")}>关键帧</button>

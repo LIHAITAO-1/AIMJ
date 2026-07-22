@@ -112,7 +112,7 @@ export async function POST(req: NextRequest) {
     const i2iGuide =
       canUseImageToImage && normalizedRefItems.length
         ? ` reference binding: ${normalizedRefItems
-            .map((item, index) => `@${index + 1}=${item.label || `reference-${index + 1}`}`)
+            .map((item, index) => item.label || `@参考${index + 1}`)
             .join("; ")}. strictly match generation content with these @ references.`
         : "";
 
