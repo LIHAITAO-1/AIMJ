@@ -831,7 +831,7 @@ export default function EpisodePage() {
       durationSec: snapSeedanceUiDurationSec(Math.round(shot.durationMs / 1000) || 5),
       referenceVideoUrl: "",
       referenceAudioUrl: shot.audioUrl || "",
-      generateAudio: false,
+      generateAudio: true,
       compactVideoRiskPrompt: false,
     };
   }
