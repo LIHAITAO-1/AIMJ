@@ -58,7 +58,10 @@ export function stopCreativeSync(): void {
   }
 }
 
-export async function syncNow(reason: "startup" | "timer" | "focus" | "manual"): Promise<void> {
+export async function syncNow(
+  reason: "startup" | "timer" | "focus" | "manual",
+  options?: { authoritative?: boolean },
+): Promise<void> {
   if (syncing) return;
   const userId = currentUserId || getCurrentUserId();
   if (!userId) return;
@@ -78,6 +81,7 @@ export async function syncNow(reason: "startup" | "timer" | "focus" | "manual"):
       body: JSON.stringify({
         reason,
         hasSyncedBefore: syncMeta?.userId === userId,
+        authoritative: Boolean(options?.authoritative),
         snapshot: localSnapshot,
       }),
     });

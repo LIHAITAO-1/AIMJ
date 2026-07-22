@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import { APP_NAME, ADMIN_EMAIL } from "@/lib/brand";
 import { db } from "@/lib/db";
 import { ACCOUNT_BALANCE_CHANGED_EVENT } from "@/lib/account-events";
-import { CREATIVE_SYNC_EVENT } from "@/lib/creative-sync";
+import { CREATIVE_SYNC_EVENT, syncNow } from "@/lib/creative-sync";
+import { withCreativeWriteSuspended } from "@/lib/creative-local";
 import { getCurrentUser } from "@/lib/auth";
 import { formatPoints, getUserPointsBalance } from "@/lib/recharge";
 import type { Character, Drama, Scene, User } from "@/lib/types";
@@ -165,18 +166,21 @@ export default function HomeDashboard({
   async function deleteProject(dramaId: string) {
     if (!confirm("确认删除这个项目以及其章节、角色、场景、镜头和作品吗？")) return;
 
-    const chapters = await db.chapters.where("dramaId").equals(dramaId).toArray();
-    const chapterIds = chapters.map((item) => item.id);
-    await Promise.all([
-      db.dramas.delete(dramaId),
-      db.chapters.where("dramaId").equals(dramaId).delete(),
-      db.characters.where("dramaId").equals(dramaId).delete(),
-      db.scenes.where("dramaId").equals(dramaId).delete(),
-      db.voices.where("dramaId").equals(dramaId).delete(),
-      db.works.where("dramaId").equals(dramaId).delete(),
-      chapterIds.length ? db.shots.where("chapterId").anyOf(chapterIds).delete() : Promise.resolve(),
-    ]);
+    await withCreativeWriteSuspended(async () => {
+      await db.transaction("rw", db.tables, async () => {
+        const chapters = await db.chapters.where("dramaId").equals(dramaId).toArray();
+        const chapterIds = chapters.map((item) => item.id);
+        if (chapterIds.length) await db.shots.where("chapterId").anyOf(chapterIds).delete();
+        await db.works.where("dramaId").equals(dramaId).delete();
+        await db.voices.where("dramaId").equals(dramaId).delete();
+        await db.scenes.where("dramaId").equals(dramaId).delete();
+        await db.characters.where("dramaId").equals(dramaId).delete();
+        await db.chapters.where("dramaId").equals(dramaId).delete();
+        await db.dramas.delete(dramaId);
+      });
+    });
     await refreshDashboard();
+    await syncNow("manual", { authoritative: true });
   }
 
   function renderProjects() {

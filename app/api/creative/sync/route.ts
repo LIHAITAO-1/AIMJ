@@ -13,11 +13,13 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({}));
   const localSnapshot = normalizeSnapshot(body.snapshot);
   const hasSyncedBefore = Boolean(body.hasSyncedBefore);
+  const authoritative = Boolean(body.authoritative);
 
   try {
     const pool = getPool();
     const remoteSnapshot = await getCreativeSnapshot(pool, member.id);
-    const nextSnapshot = hasSyncedBefore ? localSnapshot : mergeCreativeSnapshots(remoteSnapshot, localSnapshot);
+    // 删除项目时由本地事务生成完整快照，必须覆盖服务器旧数据，避免已删除项目被合并恢复。
+    const nextSnapshot = authoritative || hasSyncedBefore ? localSnapshot : mergeCreativeSnapshots(remoteSnapshot, localSnapshot);
     await applyCreativeSnapshot(pool, member.id, nextSnapshot, { replaceExisting: true });
     const latestSnapshot = await getCreativeSnapshot(pool, member.id);
     return NextResponse.json({ snapshot: latestSnapshot });
