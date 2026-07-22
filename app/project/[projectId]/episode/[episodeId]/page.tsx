@@ -2440,10 +2440,6 @@ export default function EpisodePage() {
                         <label className="mb-1 block text-[#9fb4df]">动作描述</label>
                         <textarea className="h-24 w-full rounded border border-[#1a2744] bg-[#070f24] p-2" value={currentAsset.actionPrompt} onChange={(e) => updateShotAsset(selectedShot.id, { actionPrompt: e.target.value })} placeholder="动作描述" />
                       </div>
-                      <label className="flex cursor-pointer items-center gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-sm text-[#b8cce8]">
-                        <input type="checkbox" checked={includeSoundDetails} onChange={(e) => setIncludeSoundDetails(e.target.checked)} />
-                        <span>显示音效、背景音乐和台词</span>
-                      </label>
                       <div className="grid grid-cols-3 gap-2">
                         <div>
                           <label className="mb-1 block text-[#9fb4df]">景别</label>
@@ -2470,6 +2466,10 @@ export default function EpisodePage() {
                           </select>
                         </div>
                       </div>
+                      <label className="flex cursor-pointer items-center gap-2 rounded border border-[#2b416e] bg-[#070f24] p-2 text-sm text-[#b8cce8]">
+                        <input type="checkbox" checked={includeSoundDetails} onChange={(e) => setIncludeSoundDetails(e.target.checked)} />
+                        <span>显示音效、背景音乐和台词</span>
+                      </label>
                       {includeSoundDetails && (
                         <>
                           <div>
@@ -2488,7 +2488,6 @@ export default function EpisodePage() {
                       )}
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button type="button" className="rounded-lg bg-white px-3 py-2 text-xs font-medium text-[#0b1d3d]" onClick={() => generateShotVideo(selectedShot)} disabled={generatingVideo}>{generatingVideo ? "生成中..." : "生成视频"}</button>
-                        <button type="button" className="rounded-lg bg-[#7c3aed] px-3 py-2 text-xs" onClick={async () => { for (const s of shots) await generateShotVideo(s); }}>批量生成</button>
                         <button type="button" className="rounded-lg bg-[#2c6cff] px-3 py-2 text-xs" onClick={compose} disabled={composing}>{composing ? "合成中..." : "合成"}</button>
                         <button type="button" className="rounded-lg border border-[#39588f] px-3 py-2 text-xs" onClick={() => setStep("works")}>下一步</button>
                       </div>
