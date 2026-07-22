@@ -131,7 +131,7 @@ export default function AdminPage() {
 
   return (
     <div className="bg-stage min-h-screen px-4 py-4 lg:px-6">
-      <div className="mx-auto max-w-7xl space-y-5">
+      <div className="mx-auto w-full max-w-none space-y-5">
         <header className="glass-card">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>

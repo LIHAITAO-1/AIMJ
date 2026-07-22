@@ -54,7 +54,7 @@ export default function DramaPage() {
   return (
     <div className="min-h-screen">
       <header className="border-b border-stage-border bg-stage-panel/80 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
+        <div className="mx-auto flex w-full items-center justify-between px-4 py-3">
           <div className="flex items-center gap-4">
             <Link href="/" className="text-stage-accent hover:underline">
               ← 返回
@@ -69,7 +69,7 @@ export default function DramaPage() {
           </div>
         </div>
       </header>
-      <div className="mx-auto max-w-5xl px-4 py-4">
+      <div className="mx-auto w-full px-4 py-4">
         {chapters.length > 0 && (
           <div className="mb-4 flex items-center gap-2">
             <span className="text-stage-muted">章节：</span>

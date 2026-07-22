@@ -1555,7 +1555,7 @@ export default function EpisodePage() {
 
   return (
     <div className="bg-stage min-h-screen px-4 py-4 text-white lg:px-6">
-      <div className="mx-auto max-w-[1500px] space-y-5">
+      <div className="mx-auto w-full max-w-none space-y-5">
         <header className="glass-card hero-sheen overflow-hidden px-4 py-4">
           <div className="min-w-0">
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -2521,7 +2521,7 @@ export default function EpisodePage() {
 
             <div className="grid gap-6 px-6 py-6 lg:grid-cols-[1fr_340px]">
               <section className="glass-panel">
-                <div className="relative aspect-[3/4] overflow-hidden rounded-[24px] border border-white/10 bg-black/20">
+                <div className="relative aspect-square overflow-hidden rounded-[24px] border border-white/10 bg-black/20">
                   {characterDraft.imageUrl ? (
                     <img
                       src={characterDraft.imageUrl}

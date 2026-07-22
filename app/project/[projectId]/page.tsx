@@ -128,7 +128,7 @@ export default function ProjectPage() {
 
   return (
     <div className="bg-stage min-h-screen px-4 py-4 lg:px-6">
-      <div className="mx-auto max-w-[1440px] space-y-5">
+      <div className="mx-auto w-full max-w-none space-y-5">
         <header className="glass-card hero-sheen overflow-hidden">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0 flex-1">
