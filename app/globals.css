@@ -124,6 +124,27 @@ select {
     background: linear-gradient(180deg, rgba(24, 54, 110, 0.42), rgba(11, 20, 44, 0.68));
   }
 
+  /* 分镜与镜头制作区域提高字号，便于长提示词阅读和编辑。 */
+  .storyboard-panel .text-xs {
+    font-size: 0.875rem;
+    line-height: 1.75rem;
+  }
+
+  .storyboard-panel .text-sm {
+    font-size: 1rem;
+  }
+
+  .production-workspace .text-xs {
+    font-size: 0.875rem;
+    line-height: 1.5rem;
+  }
+
+  .production-workspace [class*="text-[10px]"],
+  .production-workspace [class*="text-[11px]"] {
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+  }
+
   .glass-pill {
     @apply inline-flex items-center rounded-full border px-3 py-1.5;
     background: rgba(255, 255, 255, 0.05);

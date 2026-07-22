@@ -403,7 +403,7 @@ export default function EpisodePage() {
     const override = shotAssets[shot.id]?.selectedCharacterIds;
     if (override?.length) return override;
     const mentioned = getMentionedCharacterIds(shot.scriptLine || "");
-    return mentioned.length ? mentioned : shot.characterIds;
+    return Array.from(new Set([...shot.characterIds, ...mentioned]));
   };
   const selectedScene = useMemo(
     () => (selectedShot ? scenes.find((x) => x.id === selectedShot.sceneId) || null : null),
@@ -1233,17 +1233,17 @@ export default function EpisodePage() {
       }> = data.shots || [];
       const resolveCharacterIds = (g: { scriptLine: string; characterNames: string[] }) => {
         // 优先使用“镜头文本里明确提到的人物”，避免把上下文相关但未出场角色也关联进来。
-        const mentionedIds = characters
-          .filter((c) => {
-            const name = (c.name || "").trim();
-            if (!name) return false;
-            return g.scriptLine.includes(name);
-          })
-          .map((c) => c.id);
-        if (mentionedIds.length) return mentionedIds;
-        return (g.characterNames || [])
-          .map((n) => characters.find((c) => c.name === n)?.id || "")
-          .filter(Boolean);
+        const ids = new Set<string>();
+        for (const character of characters) {
+          const name = (character.name || "").trim();
+          if (name && g.scriptLine.includes(name)) ids.add(character.id);
+        }
+        for (const name of g.characterNames || []) {
+          const normalized = String(name || "").trim();
+          const character = characters.find((item) => item.name.trim() === normalized);
+          if (character) ids.add(character.id);
+        }
+        return Array.from(ids);
       };
       const pickDialogue = (g: { dialogue?: string; scriptLine: string }) => {
         const fromModel = (g.dialogue || "").trim();
@@ -1778,7 +1778,7 @@ export default function EpisodePage() {
         )}
 
         {step === "storyboard" && (
-          <div className="glass-card">
+          <div className="glass-card storyboard-panel">
             <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
               <div>
                 <p className="section-kicker">Storyboard</p>
@@ -1821,7 +1821,7 @@ export default function EpisodePage() {
         )}
 
         {step === "production" && (
-          <div className="glass-card space-y-4">
+          <div className="glass-card space-y-4 production-workspace">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
               <div>
                 <p className="section-kicker">Shot production</p>
