@@ -55,7 +55,10 @@ function modelIdFor(modelKey: SeedanceVideoModelKey): string {
     }
     return configured;
   }
-  return getOptionalEnv("SEEDANCE_MODEL_MINI") || "doubao-seedance-2-0-mini-260615";
+  const configured = getOptionalEnv("SEEDANCE_MODEL_MINI") || "doubao-seedance-2-0-mini-260615";
+  // 兼容服务器旧环境变量写法，统一使用 Ark generations/tasks 的模型 ID。
+  if (configured === "Doubao-Seedance-2.0-mini-260615") return "doubao-seedance-2-0-mini-260615";
+  return configured;
 }
 
 export function coerceSeedanceUiResolution(

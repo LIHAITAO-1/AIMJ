@@ -59,6 +59,30 @@ const LENS_OPTIONS = ["特写", "中景", "远景", "超远景", "主观视角",
 const MOVEMENT_OPTIONS = ["静止", "平移", "俯仰", "缩放", "跟踪", "环绕", "摇臂", "手持"];
 const ANGLE_OPTIONS = ["俯视", "仰视", "平视", "侧面", "背面", "鸟瞰", "虫视"];
 
+const STORYBOARD_LABEL_MAP: Record<string, string> = {
+  "standard": "标准",
+  "key frame": "关键帧",
+  "close-up": "特写",
+  "medium shot": "中景",
+  "wide shot": "远景",
+  "long shot": "远景",
+  "eye-level": "平视",
+  "low-angle": "仰视",
+  "high-angle": "俯视",
+  "static": "静止",
+  "pan": "横摇",
+  "tilt": "俯仰",
+  "push in": "推近",
+  "pull out": "拉远",
+  "tracking": "跟拍",
+  "zoom": "缩放",
+};
+
+function normalizeStoryboardLabel(value: string | undefined, fallback: string): string {
+  const normalized = (value || "").trim();
+  return STORYBOARD_LABEL_MAP[normalized.toLowerCase()] || normalized || fallback;
+}
+
 type CharacterDraft = {
   id?: string;
   name: string;
@@ -1263,7 +1287,12 @@ export default function EpisodePage() {
         return "无";
       };
       await db.shots.bulkAdd(
-        generated.map((g) => ({
+        generated.map((g) => {
+          const shotType = normalizeStoryboardLabel(g.shotType, "关键帧");
+          const lens = normalizeStoryboardLabel(g.lens, "中景");
+          const angle = normalizeStoryboardLabel(g.angle, "平视");
+          const movement = normalizeStoryboardLabel(g.movement, "静止");
+          return {
           chapterId: episodeId,
           order: 0,
           sceneId: scenes.find((s) => s.name === g.sceneName)?.id || "",
@@ -1273,7 +1302,7 @@ export default function EpisodePage() {
           }),
           scriptLine: g.scriptLine?.slice(0, 500) || "",
           narration: [
-            `镜头类型：${g.shotType || "关键帧"} / 景别：${g.lens || "中景"} / 角度：${g.angle || "平视"} / 运动：${g.movement || "静止"}`,
+            `镜头类型：${shotType} / 景别：${lens} / 角度：${angle} / 运动：${movement}`,
             `剧情描述：${g.storyDescription || g.scriptLine || ""}`,
             `画面描述：${g.visualDescription || ""}`,
             `动作描述：${g.actionDescription || ""}`,
@@ -1281,13 +1310,14 @@ export default function EpisodePage() {
             `音效：${g.sfx || "环境氛围音"} | 背景音乐：${g.bgm || "低强度情绪音乐"}`,
           ].join("\n"),
           durationMs: Math.max(5, Number(g.durationSec || 5)) * 1000,
-          cameraNote: `${g.lens || "中景"} ${g.movement || "静止"} ${g.angle || "平视"}`,
+          cameraNote: `${lens} ${movement} ${angle}`,
           audioUrl: "",
           videoFragmentUrl: "",
           id: createId(),
           createdAt: now,
           updatedAt: now,
-        }))
+          };
+        })
       );
       // 修正顺序
       const list = await db.shots.where("chapterId").equals(episodeId).sortBy("createdAt");

@@ -20,5 +20,5 @@ export const STORYBOARD_PROMPT_RULES = `
 3) durationSec: 4-6秒整数（默认5秒）
 4) sceneName: 使用已提供场景名称之一
 5) characterNames: 使用已提供角色名称列表（可空）
+6) shotType、angle、movement、lens 必须使用中文，不要返回英文镜头术语
 `.trim();
-
