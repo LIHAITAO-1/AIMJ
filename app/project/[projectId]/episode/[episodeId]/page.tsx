@@ -975,37 +975,81 @@ export default function EpisodePage() {
     return next;
   }
 
-  function buildSeedanceMentionRefs(shot: Shot, asset: ShotAssetState) {
-    const characterRefs = getEffectiveShotCharacterIds(shot)
-      .map((id) => characters.find((x) => x.id === id))
-      .filter(Boolean)
-      .map((c, index) => {
-        const character = c as Character;
-        return {
-          at: `@角色${index + 1}`,
-          name: character.name || "",
-          url: getCharacterPrimaryImageUrl(character),
-          source: "character" as const,
-          label: `角色：${character.name}`,
-        };
-      })
-      .filter((x) => isUsableReferenceImageUrl(x.url));
+  /**
+   * Seedance 参考图编号：与后端 content 中 image_url 顺序一致。
+   * 返回 name -> 图片N 的映射，便于提示词里写「图片1=林野形象」。
+   */
+  function buildSeedanceImageBindings(
+    shot: Shot,
+    asset: ShotAssetState,
+    options?: { startImageUrl?: string; endImageUrl?: string; singleImageUrl?: string; mode?: JimengMode }
+  ) {
+    type Binding = {
+      token: string;
+      url: string;
+      role: "first_frame" | "last_frame" | "reference_image";
+      label: string;
+      name: string;
+      source: "frame" | "character" | "scene" | "single";
+    };
+    const images: Binding[] = [];
+    const seen = new Set<string>();
+    const push = (
+      url: string | undefined,
+      role: Binding["role"],
+      label: string,
+      name: string,
+      source: Binding["source"]
+    ) => {
+      const u = (url || "").trim();
+      if (!isUsableReferenceImageUrl(u)) return;
+      if (seen.has(u)) return;
+      seen.add(u);
+      images.push({
+        token: `图片${images.length + 1}`,
+        url: u,
+        role,
+        label,
+        name: (name || "").trim(),
+        source,
+      });
+    };
 
+    const startUrl = (options?.startImageUrl || "").trim();
+    const endUrl = (options?.endImageUrl || "").trim();
+    const singleUrl = (options?.singleImageUrl || "").trim();
+    const mode = options?.mode || "text2video";
+
+    if (mode === "image2video-first-last") {
+      push(startUrl, "first_frame", "首帧", "首帧", "frame");
+      push(endUrl, "last_frame", "尾帧", "尾帧", "frame");
+    } else if (mode === "image2video-first" || mode === "image2video-camera") {
+      push(singleUrl || startUrl, "first_frame", "首帧/主参考", "主参考", "single");
+      if (endUrl) push(endUrl, "last_frame", "尾帧", "尾帧", "frame");
+    } else {
+      if (startUrl) push(startUrl, "first_frame", "首帧", "首帧", "frame");
+      if (endUrl) push(endUrl, "last_frame", "尾帧", "尾帧", "frame");
+      if (singleUrl) push(singleUrl, "reference_image", "单图参考", "单图参考", "single");
+    }
+
+    // 角色图
+    for (const c of getEffectiveShotCharacterIds(shot)
+      .map((id) => characters.find((x) => x.id === id))
+      .filter(Boolean) as Character[]) {
+      push(getCharacterPrimaryImageUrl(c), "reference_image", `角色：${c.name}`, c.name, "character");
+    }
+    // 场景图
     const scene = scenes.find((x) => x.id === shot.sceneId);
     const sceneUrl = (asset.backgroundOverrideUrl || scene?.imageUrl || "").trim();
-    const sceneRefs = isUsableReferenceImageUrl(sceneUrl)
-      ? [
-          {
-            at: "@场景1",
-            name: scene?.name || "场景",
-            url: sceneUrl,
-            source: "scene" as const,
-            label: scene?.name ? `场景：${scene.name}` : "场景参考",
-          },
-        ]
-      : [];
+    push(sceneUrl, "reference_image", scene?.name ? `场景：${scene.name}` : "场景参考", scene?.name || "场景", "scene");
 
-    return { characterRefs, sceneRefs, all: [...characterRefs, ...sceneRefs] };
+    const nameBindings = images
+      .filter((x) => x.source === "character" || x.source === "scene")
+      .map((x) => ({ name: x.name, token: x.token }))
+      .filter((x) => x.name);
+
+    const legend = images.map((x) => `${x.token}=${x.label}`).join("；");
+    return { images, nameBindings, legend };
   }
 
   function resolveAdjacentSeedanceFrames(shot: Shot, asset: ShotAssetState) {
@@ -1660,20 +1704,50 @@ export default function EpisodePage() {
           .filter((line) => !line.includes("\u97f3\u6548") && !line.includes("\u80cc\u666f\u97f3\u4e50") && !line.includes("\u53f0\u8bcd"))
           .join("\n");
 
-    const seedanceMentions = isSeedance ? buildSeedanceMentionRefs(shot, asset) : null;
-    if (seedanceMentions) {
-      promptToSend = applyAtMentionsToPrompt(
-        promptToSend,
-        seedanceMentions.all.map((x) => ({ at: x.at, name: x.name, source: x.source }))
-      );
-      const binding = seedanceMentions.all.map((x) => `${x.at}=${x.label}`).join("；");
-      if (binding) {
-        promptToSend = `${promptToSend}\n参考素材绑定：${binding}。提示词中出现的角色/场景名已替换为对应 @ 标签，请严格按参考图保持身份与场景一致。`;
+    const startImageUrl =
+      seedanceStartUrl ||
+      (mode === "image2video-first-last" ? asset.startRefUrl || "" : "") ||
+      "";
+    const endImageUrl =
+      seedanceEndUrl ||
+      (mode === "image2video-first-last" ? asset.endRefUrl || "" : "") ||
+      "";
+    const singleImageUrl =
+      (mode === "image2video-first" || mode === "image2video-camera"
+        ? asset.singleRefUrl || seedanceStartUrl || ""
+        : asset.singleRefUrl || "") || "";
+
+    // Seedance：先确定最终 mode 与图片列表顺序，再把「图片N」写进 text 提示词
+    let seedanceMode: JimengMode = mode;
+    if (isSeedance) {
+      if (startImageUrl && endImageUrl) seedanceMode = "image2video-first-last";
+      else if (startImageUrl && !asset.singleRefUrl && mode === "text2video") seedanceMode = "image2video-first";
+    }
+
+    const seedanceBindings = isSeedance
+      ? buildSeedanceImageBindings(shot, asset, {
+          startImageUrl,
+          endImageUrl,
+          singleImageUrl: singleImageUrl || startImageUrl,
+          mode: seedanceMode,
+        })
+      : null;
+
+    if (seedanceBindings) {
+      // 角色名/场景名 -> 图片N（名字）。图片N/视频N/音频N 编号与 content 顺序一致，总表由后端统一注入。
+      const sortedNames = [...seedanceBindings.nameBindings].sort((a, b) => b.name.length - a.name.length);
+      for (const item of sortedNames) {
+        const tagged = `${item.token}（${item.name}）`;
+        if (promptToSend.includes(tagged)) continue;
+        if (!promptToSend.includes(item.name)) continue;
+        promptToSend = promptToSend.split(item.name).join(tagged);
       }
     }
 
+
+
     const reqBody: Record<string, unknown> = {
-      mode,
+      mode: isSeedance ? seedanceMode : mode,
       prompt: promptToSend,
       duration: asset.durationSec,
       /** 传给即梦 API（req_key / resolution 等），此前仅写在 prompt 里未生效 */
@@ -1682,20 +1756,13 @@ export default function EpisodePage() {
       cameraScript: `景别:${asset.lens}; 运镜:${asset.movement}; 角度:${asset.angle}; 画幅:${asset.videoAspectRatio}; 清晰度:${asset.resolution}; ${shot.cameraNote || ""}`,
     };
 
-    const startImageUrl =
-      seedanceStartUrl ||
-      (mode === "image2video-first-last" ? asset.startRefUrl : "") ||
-      "";
-    const endImageUrl =
-      seedanceEndUrl ||
-      (mode === "image2video-first-last" ? asset.endRefUrl : "") ||
-      "";
-    const singleImageUrl =
-      (!startImageUrl && mode !== "image2video-first-last" ? asset.singleRefUrl : "") || "";
-
-    if (mode === "image2video-first") reqBody.imageUrl = singleImageUrl || startImageUrl || asset.singleRefUrl;
-    if (mode === "image2video-camera") reqBody.imageUrl = singleImageUrl || asset.singleRefUrl;
-    if (mode === "image2video-first-last") {
+    if ((isSeedance ? seedanceMode : mode) === "image2video-first") {
+      reqBody.imageUrl = singleImageUrl || startImageUrl || asset.singleRefUrl;
+    }
+    if ((isSeedance ? seedanceMode : mode) === "image2video-camera") {
+      reqBody.imageUrl = singleImageUrl || asset.singleRefUrl;
+    }
+    if ((isSeedance ? seedanceMode : mode) === "image2video-first-last") {
       reqBody.startImageUrl = startImageUrl || asset.startRefUrl;
       reqBody.endImageUrl = endImageUrl || asset.endRefUrl;
     } else if (isSeedance) {
@@ -1714,21 +1781,23 @@ export default function EpisodePage() {
       reqBody.referenceVideoUrl = asset.referenceVideoUrl;
       reqBody.referenceAudioUrl = asset.referenceAudioUrl;
       reqBody.generateAudio = asset.generateAudio === true;
-      reqBody.referenceImages = (seedanceMentions?.all || []).map((x) => ({
-        url: x.url,
-        role: "reference_image",
-        label: `${x.at} ${x.label}`,
-      }));
-      // 仅勾选一端时，也把邻接帧放进 first/last
-      if (startImageUrl && !reqBody.startImageUrl) reqBody.startImageUrl = startImageUrl;
-      if (endImageUrl && !reqBody.endImageUrl) reqBody.endImageUrl = endImageUrl;
-      if (startImageUrl && endImageUrl) {
+      // 角色/场景参考图：后端会按统一顺序编号为 图片N
+      reqBody.referenceImages = (seedanceBindings?.images || [])
+        .filter((x) => x.source === "character" || x.source === "scene")
+        .map((x) => ({
+          url: x.url,
+          role: "reference_image" as const,
+          label: x.label,
+        }));
+      if (startImageUrl) reqBody.startImageUrl = startImageUrl;
+      if (endImageUrl) reqBody.endImageUrl = endImageUrl;
+      if (seedanceMode === "image2video-first-last") {
         reqBody.mode = "image2video-first-last";
-        reqBody.startImageUrl = startImageUrl;
-        reqBody.endImageUrl = endImageUrl;
-      } else if (startImageUrl && !asset.singleRefUrl && mode === "text2video") {
+        reqBody.startImageUrl = startImageUrl || asset.startRefUrl;
+        reqBody.endImageUrl = endImageUrl || asset.endRefUrl;
+      } else if (seedanceMode === "image2video-first") {
         reqBody.mode = "image2video-first";
-        reqBody.imageUrl = startImageUrl;
+        reqBody.imageUrl = singleImageUrl || startImageUrl || asset.singleRefUrl;
       }
     }
 
@@ -2603,6 +2672,53 @@ export default function EpisodePage() {
                             </div>
                           </div>
                         )}
+                        {isSeedanceVideoModel(currentAsset.videoModel) && selectedShot && currentAsset && (() => {
+                          const bindings = buildSeedanceImageBindings(selectedShot, currentAsset, {
+                            startImageUrl:
+                              currentAsset.usePrevEndAsStart
+                                ? resolveAdjacentSeedanceFrames(selectedShot, currentAsset).prevEndUrl
+                                : currentAsset.refMode === "first-last"
+                                  ? currentAsset.startRefUrl || ""
+                                  : "",
+                            endImageUrl:
+                              currentAsset.useNextStartAsEnd
+                                ? resolveAdjacentSeedanceFrames(selectedShot, currentAsset).nextStartUrl
+                                : currentAsset.refMode === "first-last"
+                                  ? currentAsset.endRefUrl || ""
+                                  : "",
+                            singleImageUrl: currentAsset.singleRefUrl || "",
+                            mode:
+                              currentAsset.refMode === "first-last" && currentAsset.startRefUrl && currentAsset.endRefUrl
+                                ? "image2video-first-last"
+                                : currentAsset.singleRefUrl
+                                  ? currentAsset.singleImageVideoMode || "image2video-camera"
+                                  : "text2video",
+                          });
+                          return (
+                            <div className="mt-2 rounded border border-[#2b416e] bg-[#0a1228] p-2 text-[11px] leading-5 text-[#b8cce8]">
+                              <div className="mb-1 font-medium text-[#c7d8fb]">Seedance 素材编号（写入提示词）</div>
+                              {bindings.images.length ? (
+                                <div className="space-y-1">
+                                  {bindings.images.map((item) => (
+                                    <div key={`${item.token}-${item.url}`} className="flex items-center gap-2">
+                                      <img src={item.url} alt="" className="h-8 w-8 rounded object-cover" />
+                                      <span>
+                                        {item.token} = {item.label}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="text-[#6f86b6]">当前还没有可编号的图片素材</div>
+                              )}
+                              {(currentAsset.referenceVideoUrl || "").trim() && <div className="mt-1">视频1 = 参考视频</div>}
+                              {(currentAsset.referenceAudioUrl || "").trim() && <div>音频1 = 参考音频</div>}
+                              <div className="mt-1 text-[10px] text-[#7f95c0]">
+                                生成时会把提示词中的角色/场景名替换为对应「图片N」，并在 text 中声明首尾帧对应关系。
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {isSeedanceVideoModel(currentAsset.videoModel) && selectedShot && (() => {
                           const shotIndex = shots.findIndex((s) => s.id === selectedShot.id);
                           if (shotIndex <= 0) return null;

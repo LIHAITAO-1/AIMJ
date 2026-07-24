@@ -85,79 +85,175 @@ function clampDuration(duration: number | undefined): number {
   return Math.max(4, Math.min(15, value));
 }
 
-function normalizeImageItems(input: SeedanceVideoRequest): Array<{ url: string; role: SeedanceImageRole; label?: string }> {
-  const items: Array<{ url: string; role: SeedanceImageRole; label?: string }> = [];
-  const push = (url: string | undefined, role: SeedanceImageRole, label?: string) => {
+export type SeedanceMediaKind = "image" | "video" | "audio";
+
+export interface SeedanceMediaItem {
+  kind: SeedanceMediaKind;
+  /** 提示词中的编号名：图片1 / 视频1 / 音频1 */
+  token: string;
+  url: string;
+  role?: SeedanceImageRole | "reference_video" | "reference_audio";
+  label: string;
+}
+
+/**
+ * 与 content 数组中同类型资源的出现顺序严格一致：
+ * - 图片1/2/... 按 image_url 顺序
+ * - 视频1/... 按 video_url 顺序
+ * - 音频1/... 按 audio_url 顺序
+ */
+export function buildSeedanceMediaPlan(input: {
+  mode: SeedanceVideoMode;
+  imageUrl?: string;
+  startImageUrl?: string;
+  endImageUrl?: string;
+  referenceImages?: SeedanceReferenceImage[];
+  referenceVideoUrl?: string;
+  referenceAudioUrl?: string;
+}): SeedanceMediaItem[] {
+  const items: SeedanceMediaItem[] = [];
+  const seenImageKeys = new Set<string>();
+
+  const pushImage = (url: string | undefined, role: SeedanceImageRole, label: string) => {
     const u = (url || "").trim();
     if (!u) return;
-    if (items.some((x) => x.url === u && x.role === role)) return;
-    items.push({ url: u, role, label });
+    const key = `${role}::${u}`;
+    if (seenImageKeys.has(key) || seenImageKeys.has(`any::${u}`)) return;
+    seenImageKeys.add(key);
+    seenImageKeys.add(`any::${u}`);
+    const imageCount = items.filter((x) => x.kind === "image").length + 1;
+    items.push({
+      kind: "image",
+      token: `图片${imageCount}`,
+      url: u,
+      role,
+      label: (label || "").trim() || (role === "first_frame" ? "首帧" : role === "last_frame" ? "尾帧" : "参考图"),
+    });
   };
 
-  // 严格首尾帧优先使用 first_frame / last_frame
+  const start = (input.startImageUrl || "").trim();
+  const end = (input.endImageUrl || "").trim();
+  const main = (input.imageUrl || "").trim();
+
+  // 1) 首尾帧 / 主参考图优先编号，方便在提示词里写「首帧为图片1，尾帧为图片2」
   if (input.mode === "image2video-first-last") {
-    push(input.startImageUrl, "first_frame", "首帧");
-    push(input.endImageUrl, "last_frame", "尾帧");
+    pushImage(start, "first_frame", "首帧");
+    pushImage(end, "last_frame", "尾帧");
   } else if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
-    push(input.imageUrl || input.startImageUrl, "first_frame", "首帧/主参考");
+    pushImage(main || start, "first_frame", "首帧/主参考");
+    // 若同时带了尾帧（例如邻接镜头勾选），继续编号
+    if (end && end !== (main || start)) pushImage(end, "last_frame", "尾帧");
   } else {
-    // text2video 也可附带可选首尾帧（例如相邻镜头衔接）
-    push(input.startImageUrl, "first_frame", "首帧");
-    push(input.endImageUrl, "last_frame", "尾帧");
-    push(input.imageUrl, "reference_image", "主参考图");
+    // text2video：可选首尾帧 / 主图 + 多参考图
+    if (start) pushImage(start, "first_frame", "首帧");
+    if (end) pushImage(end, "last_frame", "尾帧");
+    if (main) pushImage(main, "reference_image", "主参考图");
   }
 
+  // 2) 角色/场景等额外参考图
   for (const item of input.referenceImages || []) {
     const role = item.role || "reference_image";
-    // 若 URL 已作为 first/last 出现，避免重复
-    if (items.some((x) => x.url === (item.url || "").trim() && (x.role === "first_frame" || x.role === "last_frame"))) {
-      continue;
-    }
-    push(item.url, role, item.label);
+    pushImage(item.url, role, item.label || "参考图");
+  }
+
+  // 3) 视频 / 音频
+  const videoUrl = (input.referenceVideoUrl || "").trim();
+  if (videoUrl) {
+    const videoCount = items.filter((x) => x.kind === "video").length + 1;
+    items.push({
+      kind: "video",
+      token: `视频${videoCount}`,
+      url: videoUrl,
+      role: "reference_video",
+      label: "参考视频",
+    });
+  }
+  const audioUrl = (input.referenceAudioUrl || "").trim();
+  if (audioUrl) {
+    const audioCount = items.filter((x) => x.kind === "audio").length + 1;
+    items.push({
+      kind: "audio",
+      token: `音频${audioCount}`,
+      url: audioUrl,
+      role: "reference_audio",
+      label: "参考音频",
+    });
   }
 
   return items;
 }
 
+function buildMediaLegend(media: SeedanceMediaItem[]): string {
+  if (!media.length) return "";
+  const lines = media.map((item) => `${item.token}=${item.label}`);
+  return `素材编号（请在提示词中使用这些编号指代对应资源）：${lines.join("；")}。`;
+}
+
+function buildAutoMediaHints(media: SeedanceMediaItem[]): string {
+  const images = media.filter((x) => x.kind === "image");
+  const first = images.find((x) => x.role === "first_frame");
+  const last = images.find((x) => x.role === "last_frame");
+  const videos = media.filter((x) => x.kind === "video");
+  const audios = media.filter((x) => x.kind === "audio");
+  const hints: string[] = [];
+  if (first && last) {
+    hints.push(`首帧为${first.token}，尾帧定格为${last.token}。`);
+  } else if (first) {
+    hints.push(`以${first.token}为首帧/主参考构图。`);
+  } else if (last) {
+    hints.push(`尾帧定格为${last.token}。`);
+  }
+  if (videos[0]) {
+    hints.push(`可参考${videos[0].token}的构图、运镜或节奏。`);
+  }
+  if (audios[0]) {
+    hints.push(`全程使用${audios[0].token}作为背景音乐/节奏参考。`);
+  }
+  return hints.join("");
+}
+
+/** 把用户提示词里的中文标签（如 角色：林野）尽量替换成 图片N */
+export function rewritePromptWithMediaTokens(
+  prompt: string,
+  media: SeedanceMediaItem[],
+  nameBindings?: Array<{ name: string; token: string }>
+): string {
+  let next = prompt || "";
+  const bindings = [...(nameBindings || [])]
+    .filter((x) => (x.name || "").trim() && (x.token || "").trim())
+    .sort((a, b) => b.name.trim().length - a.name.trim().length);
+
+  for (const item of bindings) {
+    const name = item.name.trim();
+    const token = item.token.trim();
+    const tagged = `${token}（${name}）`;
+    if (next.includes(tagged)) continue;
+    if (!next.includes(name)) continue;
+    next = next.split(name).join(tagged);
+  }
+
+  // 已有「图片1」字样时不重复注入自动说明
+  return next;
+}
+
 function buildPrompt(input: SeedanceVideoRequest): string {
-  const imageItems = normalizeImageItems(input);
+  const media = buildSeedanceMediaPlan(input);
   const promptParts: string[] = [];
-
-  if (imageItems.length) {
-    const lines = imageItems.map((item, index) => {
-      const n = index + 1;
-      const roleHint =
-        item.role === "first_frame" ? "首帧" : item.role === "last_frame" ? "尾帧" : "参考图";
-      const label = (item.label || "").trim();
-      return label ? `图片${n}=${label}（${roleHint}）` : `图片${n}=${roleHint}`;
-    });
-    promptParts.push(`参考素材说明：${lines.join("；")}。提示词中的 @角色/@场景 与上述图片一一对应，请严格保持人物身份与场景一致。`);
-  }
-
-  if ((input.referenceVideoUrl || "").trim()) {
-    promptParts.push("参考素材说明：视频1为构图、运镜或节奏参考。");
-  }
-  if ((input.referenceAudioUrl || "").trim()) {
-    promptParts.push("参考素材说明：音频1为背景音乐或节奏参考。");
-  }
+  const legend = buildMediaLegend(media);
+  if (legend) promptParts.push(legend);
+  const autoHints = buildAutoMediaHints(media);
+  if (autoHints) promptParts.push(autoHints);
   const prompt = (input.prompt || "").trim();
   if (prompt) promptParts.push(prompt);
   const camera = (input.cameraScript || "").trim();
-  if (camera) promptParts.push(`Camera notes: ${camera}`);
+  if (camera) promptParts.push(`运镜备注：${camera}`);
   return promptParts.filter(Boolean).join("\n");
 }
 
 function buildContent(input: SeedanceVideoRequest): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
+  const media = buildSeedanceMediaPlan(input);
   const prompt = buildPrompt(input);
-  const imageItems = normalizeImageItems(input);
-
-  if (prompt) {
-    content.push({
-      type: "text",
-      text: prompt,
-    });
-  }
 
   if (input.mode === "image2video-first-last") {
     const first = (input.startImageUrl || "").trim();
@@ -167,35 +263,39 @@ function buildContent(input: SeedanceVideoRequest): Array<Record<string, unknown
     }
   } else if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
     const first = (input.imageUrl || input.startImageUrl || "").trim();
-    if (!first && !imageItems.some((x) => x.role === "first_frame")) {
+    if (!first && !media.some((x) => x.kind === "image" && x.role === "first_frame")) {
       throw new Error("Image-to-video mode requires imageUrl");
     }
   }
 
-  for (const item of imageItems) {
+  if (prompt) {
     content.push({
-      type: "image_url",
-      role: item.role,
-      image_url: { url: item.url },
+      type: "text",
+      text: prompt,
     });
   }
 
-  const referenceVideoUrl = (input.referenceVideoUrl || "").trim();
-  if (referenceVideoUrl) {
-    content.push({
-      type: "video_url",
-      role: "reference_video",
-      video_url: { url: referenceVideoUrl },
-    });
-  }
-
-  const referenceAudioUrl = (input.referenceAudioUrl || "").trim();
-  if (referenceAudioUrl) {
-    content.push({
-      type: "audio_url",
-      role: "reference_audio",
-      audio_url: { url: referenceAudioUrl },
-    });
+  // content 中图片顺序必须与「图片N」编号一致；角色统一 reference_image（与官方示例一致）
+  for (const item of media) {
+    if (item.kind === "image") {
+      content.push({
+        type: "image_url",
+        role: "reference_image",
+        image_url: { url: item.url },
+      });
+    } else if (item.kind === "video") {
+      content.push({
+        type: "video_url",
+        role: "reference_video",
+        video_url: { url: item.url },
+      });
+    } else if (item.kind === "audio") {
+      content.push({
+        type: "audio_url",
+        role: "reference_audio",
+        audio_url: { url: item.url },
+      });
+    }
   }
 
   return content;
