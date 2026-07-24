@@ -2050,7 +2050,7 @@ export default function EpisodePage() {
               </button>
               {characters.map((c) => (
                 <div key={c.id} className="glass-panel p-3">
-                  <div className="h-36 overflow-hidden rounded-2xl bg-white/5">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover object-center" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}</div>
+                  <div className="h-36 overflow-hidden rounded-2xl bg-white/5">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover object-top" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}</div>
                   <div className="mt-2 text-sm font-semibold">{c.name}</div>
                   <div className="mt-1 line-clamp-2 text-xs text-stage-soft">{c.description || c.backstory || "暂无描述"}</div>
                   <div className="mt-3 flex flex-wrap gap-2">
