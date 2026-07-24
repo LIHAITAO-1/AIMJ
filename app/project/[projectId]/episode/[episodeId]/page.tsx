@@ -2032,7 +2032,7 @@ export default function EpisodePage() {
                 </button>
               </div>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
               <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setCharacterDraft({ name: "", ageGroup: "青年", gender: "其他", description: "", backstory: "" })}>
                 <div className="text-lg font-semibold text-white">新增角色</div>
                 <div className="mt-2 text-sm leading-7 text-stage-soft">补充角色名称、外观设定与背景故事，并生成统一形象。</div>
@@ -2083,7 +2083,7 @@ export default function EpisodePage() {
                 </button>
               </div>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
               <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setSceneDraft({ name: "", description: "" })}>
                 <div className="text-lg font-semibold text-white">新增场景</div>
                 <div className="mt-2 text-sm leading-7 text-stage-soft">补充场景名称、空间描述和参考图，让镜头拥有稳定背景。</div>
@@ -3133,7 +3133,7 @@ export default function EpisodePage() {
                       className={`glass-panel text-left ${checked ? "border-sky-400/45 bg-sky-500/10" : ""}`}
                     >
                       <div className="h-40 overflow-hidden rounded-2xl bg-white/5">
-                        {c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}
+                        {c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover object-top" /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}
                       </div>
                       <div className="mt-3 flex items-start justify-between gap-3">
                         <div>
