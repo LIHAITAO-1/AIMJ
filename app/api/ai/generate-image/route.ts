@@ -111,9 +111,9 @@ export async function POST(req: NextRequest) {
       (normalizedRefItems.length > 0 || normalizedRefUrls.length > 0);
     const i2iGuide =
       canUseImageToImage && normalizedRefItems.length
-        ? ` reference binding: ${normalizedRefItems
-            .map((item, index) => item.label || `@参考${index + 1}`)
-            .join("; ")}. strictly match generation content with these @ references.`
+        ? ` multi-reference image order is fixed: ${normalizedRefItems
+            .map((item, index) => `image${index + 1}=${item.label || `@参考${index + 1}`}`)
+            .join("; ")}. use ALL reference images: scene/background references define environment; character references define exact identity/appearance. do not drop any character.`
         : "";
 
     await reserveModelPoints({

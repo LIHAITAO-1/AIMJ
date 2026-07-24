@@ -400,40 +400,48 @@ export async function submitJimengImage2Image(params: {
   seed?: number;
 }): Promise<JimengImageSubmitResult> {
   const refs = (params.referenceImageUrls || []).map((x) => (x || "").trim()).filter(Boolean);
-  const refUrls = refs.filter((x) => /^https?:\/\//.test(x));
-  const refDataUrls = refs.filter((x) => x.startsWith("data:image/"));
   const sanitizeBase64 = (s: string) => s.replace(/\s+/g, "").replace(/[^A-Za-z0-9+/=]/g, "");
-  const refBase64List = refDataUrls
-    .map((x) => x.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([\s\S]+)$/)?.[1] || "")
-    .map((x) => sanitizeBase64(x))
-    .filter((x) => x.length > 100 && x.length % 4 === 0);
-  if (!refUrls.length && !refBase64List.length) {
+  const ordered: Array<{ kind: "url" | "base64"; value: string }> = [];
+  for (const ref of refs) {
+    if (/^https?:\/\//.test(ref)) {
+      ordered.push({ kind: "url", value: ref });
+      continue;
+    }
+    if (ref.startsWith("data:image/")) {
+      const raw = ref.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([\s\S]+)$/)?.[1] || "";
+      const b64 = sanitizeBase64(raw);
+      if (b64.length > 100 && b64.length % 4 === 0) ordered.push({ kind: "base64", value: b64 });
+    }
+  }
+  if (!ordered.length) {
     throw new Error("图生图缺少参考图（支持 http/https URL 或 data:image/base64）");
   }
 
+  // 保持调用方传入顺序；禁止「有 base64 就丢弃 URL」导致背景/角色参考丢失。
+  const refUrls = ordered.filter((x) => x.kind === "url").map((x) => x.value);
+  const refBase64List = ordered.filter((x) => x.kind === "base64").map((x) => x.value);
+  const referenceImages = ordered.map((item) =>
+    item.kind === "url" ? { url: item.value } : { binary_data_base64: item.value }
+  );
+
   const submit = getSubmitActionVersion();
   const reqKey = getImage2ImageReqKey();
-  const hasBase64 = refBase64List.length > 0;
-  const baseBody = {
+  const body: Record<string, unknown> = {
     req_key: reqKey,
     prompt: params.prompt,
     width: params.width,
     height: params.height,
     seed: params.seed ?? Date.now(),
+    reference_images: referenceImages,
   };
-  const body = hasBase64
-    ? {
-        ...baseBody,
-        binary_data_base64: refBase64List,
-        reference_images: refBase64List.map((binary_data_base64) => ({ binary_data_base64 })),
-      }
-    : {
-        ...baseBody,
-        image_urls: refUrls,
-        image_url: refUrls[0],
-        reference_image_urls: refUrls,
-        reference_images: refUrls.map((url) => ({ url })),
-      };
+  if (refUrls.length) {
+    body.image_urls = refUrls;
+    body.image_url = refUrls[0];
+    body.reference_image_urls = refUrls;
+  }
+  if (refBase64List.length) {
+    body.binary_data_base64 = refBase64List;
+  }
 
   const submitResp = await visualSignedPost(submit.action, submit.version, body);
   const biz = extractVolcBizError(submitResp);

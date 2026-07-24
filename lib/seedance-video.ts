@@ -2,6 +2,15 @@ export type SeedanceVideoMode = "text2video" | "image2video-first" | "image2vide
 export type SeedanceVideoModelKey = "seedance-mini" | "seedance-pro";
 export type SeedanceUiResolution = "720p" | "1080p";
 
+export type SeedanceImageRole = "reference_image" | "first_frame" | "last_frame";
+
+export interface SeedanceReferenceImage {
+  url: string;
+  role?: SeedanceImageRole;
+  /** 仅用于拼装提示词说明，不会原样透传给 API */
+  label?: string;
+}
+
 export interface SeedanceVideoRequest {
   modelKey: SeedanceVideoModelKey;
   mode: SeedanceVideoMode;
@@ -12,6 +21,8 @@ export interface SeedanceVideoRequest {
   imageUrl?: string;
   startImageUrl?: string;
   endImageUrl?: string;
+  /** 额外角色/场景等参考图；与 first/last 可并存 */
+  referenceImages?: SeedanceReferenceImage[];
   referenceVideoUrl?: string;
   referenceAudioUrl?: string;
   generateAudio?: boolean;
@@ -74,13 +85,55 @@ function clampDuration(duration: number | undefined): number {
   return Math.max(4, Math.min(15, value));
 }
 
-function buildPrompt(input: SeedanceVideoRequest): string {
-  const promptParts: string[] = [];
+function normalizeImageItems(input: SeedanceVideoRequest): Array<{ url: string; role: SeedanceImageRole; label?: string }> {
+  const items: Array<{ url: string; role: SeedanceImageRole; label?: string }> = [];
+  const push = (url: string | undefined, role: SeedanceImageRole, label?: string) => {
+    const u = (url || "").trim();
+    if (!u) return;
+    if (items.some((x) => x.url === u && x.role === role)) return;
+    items.push({ url: u, role, label });
+  };
+
+  // 严格首尾帧优先使用 first_frame / last_frame
   if (input.mode === "image2video-first-last") {
-    promptParts.push("参考素材说明：图片1为首帧参考，图片2为尾帧参考。");
+    push(input.startImageUrl, "first_frame", "首帧");
+    push(input.endImageUrl, "last_frame", "尾帧");
   } else if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
-    promptParts.push("参考素材说明：图片1为主要参考图。");
+    push(input.imageUrl || input.startImageUrl, "first_frame", "首帧/主参考");
+  } else {
+    // text2video 也可附带可选首尾帧（例如相邻镜头衔接）
+    push(input.startImageUrl, "first_frame", "首帧");
+    push(input.endImageUrl, "last_frame", "尾帧");
+    push(input.imageUrl, "reference_image", "主参考图");
   }
+
+  for (const item of input.referenceImages || []) {
+    const role = item.role || "reference_image";
+    // 若 URL 已作为 first/last 出现，避免重复
+    if (items.some((x) => x.url === (item.url || "").trim() && (x.role === "first_frame" || x.role === "last_frame"))) {
+      continue;
+    }
+    push(item.url, role, item.label);
+  }
+
+  return items;
+}
+
+function buildPrompt(input: SeedanceVideoRequest): string {
+  const imageItems = normalizeImageItems(input);
+  const promptParts: string[] = [];
+
+  if (imageItems.length) {
+    const lines = imageItems.map((item, index) => {
+      const n = index + 1;
+      const roleHint =
+        item.role === "first_frame" ? "首帧" : item.role === "last_frame" ? "尾帧" : "参考图";
+      const label = (item.label || "").trim();
+      return label ? `图片${n}=${label}（${roleHint}）` : `图片${n}=${roleHint}`;
+    });
+    promptParts.push(`参考素材说明：${lines.join("；")}。提示词中的 @角色/@场景 与上述图片一一对应，请严格保持人物身份与场景一致。`);
+  }
+
   if ((input.referenceVideoUrl || "").trim()) {
     promptParts.push("参考素材说明：视频1为构图、运镜或节奏参考。");
   }
@@ -97,6 +150,7 @@ function buildPrompt(input: SeedanceVideoRequest): string {
 function buildContent(input: SeedanceVideoRequest): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
   const prompt = buildPrompt(input);
+  const imageItems = normalizeImageItems(input);
 
   if (prompt) {
     content.push({
@@ -111,23 +165,18 @@ function buildContent(input: SeedanceVideoRequest): Array<Record<string, unknown
     if (!first || !last) {
       throw new Error("First-last mode requires both startImageUrl and endImageUrl");
     }
-    content.push({
-      type: "image_url",
-      role: "reference_image",
-      image_url: { url: first },
-    });
-    content.push({
-      type: "image_url",
-      role: "reference_image",
-      image_url: { url: last },
-    });
   } else if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
     const first = (input.imageUrl || input.startImageUrl || "").trim();
-    if (!first) throw new Error("Image-to-video mode requires imageUrl");
+    if (!first && !imageItems.some((x) => x.role === "first_frame")) {
+      throw new Error("Image-to-video mode requires imageUrl");
+    }
+  }
+
+  for (const item of imageItems) {
     content.push({
       type: "image_url",
-      role: "reference_image",
-      image_url: { url: first },
+      role: item.role,
+      image_url: { url: item.url },
     });
   }
 

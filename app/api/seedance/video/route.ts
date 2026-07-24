@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   coerceSeedanceUiResolution,
   submitSeedanceVideo,
+  type SeedanceReferenceImage,
   type SeedanceUiResolution,
   type SeedanceVideoMode,
   type SeedanceVideoModelKey,
@@ -21,6 +22,7 @@ interface ReqBody {
   imageUrl?: string;
   startImageUrl?: string;
   endImageUrl?: string;
+  referenceImages?: SeedanceReferenceImage[];
   referenceVideoUrl?: string;
   referenceAudioUrl?: string;
   generateAudio?: boolean;
@@ -60,6 +62,16 @@ export async function POST(req: NextRequest) {
     });
     charged = true;
 
+    const referenceImages = Array.isArray(body.referenceImages)
+      ? body.referenceImages
+          .map((item) => ({
+            url: (item?.url || "").trim(),
+            role: item?.role,
+            label: (item?.label || "").trim() || undefined,
+          }))
+          .filter((item) => !!item.url)
+      : undefined;
+
     const result = await submitSeedanceVideo({
       modelKey,
       mode: body.mode,
@@ -70,6 +82,7 @@ export async function POST(req: NextRequest) {
       imageUrl: body.imageUrl?.trim(),
       startImageUrl: body.startImageUrl?.trim(),
       endImageUrl: body.endImageUrl?.trim(),
+      referenceImages,
       referenceVideoUrl: body.referenceVideoUrl?.trim(),
       referenceAudioUrl: body.referenceAudioUrl?.trim(),
       generateAudio: body.generateAudio === true,

@@ -158,6 +158,10 @@ type ShotAssetState = {
   referenceVideoUrl?: string;
   referenceAudioUrl?: string;
   generateAudio?: boolean;
+  /** Seedance：使用上一镜头尾帧作为本镜头首帧参考 */
+  usePrevEndAsStart?: boolean;
+  /** Seedance：使用下一镜头首帧作为本镜头尾帧参考 */
+  useNextStartAsEnd?: boolean;
   /** 开启后视频接口只送短 prompt，减少「Text Risk」类风控误杀（图生视频仍以参考图为主） */
   compactVideoRiskPrompt?: boolean;
 };
@@ -166,7 +170,24 @@ type FrameReferenceItem = {
   label: string;
   url: string;
   source: "scene" | "character";
+  characterId?: string;
+  characterName?: string;
+  sceneName?: string;
 };
+
+function getCharacterPrimaryImageUrl(character: Character | null | undefined): string {
+  if (!character?.images?.length) return "";
+  const avatar = character.images.find((img) => img.type === "avatar" && img.url?.trim());
+  if (avatar?.url?.trim()) return avatar.url.trim();
+  const any = character.images.find((img) => img.url?.trim());
+  return any?.url?.trim() || "";
+}
+
+function isUsableReferenceImageUrl(url: string | undefined | null): boolean {
+  const value = (url || "").trim();
+  if (!value) return false;
+  return /^https?:\/\//.test(value) || value.startsWith("data:image/");
+}
 
 /** 即梦 3.0 常见仅 5s / 10s；更短按 5s 提交以省计费 */
 function snapJimengUiDurationSec(sec: number): number {
@@ -224,6 +245,8 @@ function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetState>): R
       singleImageVideoMode: a.singleImageVideoMode || "image2video-camera",
       resolution: coerceResolutionForVideoModel(vm, a.resolution as string),
       durationSec,
+      usePrevEndAsStart: a.usePrevEndAsStart === true,
+      useNextStartAsEnd: a.useNextStartAsEnd === true,
     };
   }
   return out;
@@ -418,18 +441,29 @@ export default function EpisodePage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!sceneDraft, sceneDraft?.id, projectStylePrompt]);
-  const getMentionedCharacterIds = (scriptLine: string) =>
+  const getMentionedCharacterIds = (text: string) =>
     characters
       .filter((c) => {
         const name = (c.name || "").trim();
-        return name ? scriptLine.includes(name) : false;
+        return name ? (text || "").includes(name) : false;
       })
       .map((c) => c.id);
   const getEffectiveShotCharacterIds = (shot: Shot) => {
     const override = shotAssets[shot.id]?.selectedCharacterIds;
     if (override?.length) return override;
-    const mentioned = getMentionedCharacterIds(shot.scriptLine || "");
-    return Array.from(new Set([...shot.characterIds, ...mentioned]));
+    const asset = shotAssets[shot.id];
+    const blob = [
+      shot.scriptLine || "",
+      shot.narration || "",
+      asset?.keyframePrompt || "",
+      asset?.startFramePrompt || "",
+      asset?.endFramePrompt || "",
+      asset?.videoPrompt || "",
+      asset?.actionPrompt || "",
+      asset?.dialogue || "",
+    ].join("\n");
+    const mentioned = getMentionedCharacterIds(blob);
+    return Array.from(new Set([...(shot.characterIds || []), ...mentioned]));
   };
   const selectedScene = useMemo(
     () => (selectedShot ? scenes.find((x) => x.id === selectedShot.sceneId) || null : null),
@@ -856,6 +890,8 @@ export default function EpisodePage() {
       referenceVideoUrl: "",
       referenceAudioUrl: shot.audioUrl || "",
       generateAudio: true,
+      usePrevEndAsStart: false,
+      useNextStartAsEnd: false,
       compactVideoRiskPrompt: false,
     };
   }
@@ -867,37 +903,128 @@ export default function EpisodePage() {
 
   function getFrameReferenceItems(shot: Shot, asset: ShotAssetState): FrameReferenceItem[] {
     const list: FrameReferenceItem[] = [];
-    // 先放角色参考，再放场景参考，增强角色约束权重。
-    for (const c of getEffectiveShotCharacterIds(shot)
-      .map((id) => characters.find((x) => x.id === id))
-      .filter(Boolean) as Character[]) {
-      const avatar = c.images[0]?.url;
-      if (!avatar) continue;
-      list.push({
-        label: `角色：${c.name}`,
-        url: avatar,
-        source: "character",
-      });
-    }
+    // 背景优先，保证图生图构图以场景为底；再放全部可用角色形象。
     const scene = scenes.find((x) => x.id === shot.sceneId);
-    const sceneUrl = asset.backgroundOverrideUrl || scene?.imageUrl;
-    if (sceneUrl) {
+    const sceneUrl = (asset.backgroundOverrideUrl || scene?.imageUrl || "").trim();
+    if (isUsableReferenceImageUrl(sceneUrl)) {
       list.push({
         label: scene?.name ? `场景：${scene.name}` : "场景参考",
         url: sceneUrl,
         source: "scene",
+        sceneName: scene?.name || "",
+      });
+    }
+    for (const c of getEffectiveShotCharacterIds(shot)
+      .map((id) => characters.find((x) => x.id === id))
+      .filter(Boolean) as Character[]) {
+      const avatar = getCharacterPrimaryImageUrl(c);
+      if (!isUsableReferenceImageUrl(avatar)) continue;
+      list.push({
+        label: `角色：${c.name}`,
+        url: avatar,
+        source: "character",
+        characterId: c.id,
+        characterName: c.name,
       });
     }
     return list;
   }
 
+  function getMissingFrameReferenceNames(shot: Shot, asset: ShotAssetState): string[] {
+    const missing: string[] = [];
+    const scene = scenes.find((x) => x.id === shot.sceneId);
+    const sceneUrl = (asset.backgroundOverrideUrl || scene?.imageUrl || "").trim();
+    if (!isUsableReferenceImageUrl(sceneUrl)) {
+      missing.push(scene?.name ? `场景「${scene.name}」` : "背景图");
+    }
+    for (const c of getEffectiveShotCharacterIds(shot)
+      .map((id) => characters.find((x) => x.id === id))
+      .filter(Boolean) as Character[]) {
+      if (!isUsableReferenceImageUrl(getCharacterPrimaryImageUrl(c))) {
+        missing.push(`角色「${c.name}」`);
+      }
+    }
+    return missing;
+  }
+
   function getUsableFrameReferenceItems(shot: Shot, asset: ShotAssetState): Array<FrameReferenceItem & { at: string }> {
-    let backgroundIndex = 0;
+    let sceneIndex = 0;
     let characterIndex = 0;
     return getFrameReferenceItems(shot, asset).map((item) => ({
       ...item,
-      at: item.source === "scene" ? `@背景${++backgroundIndex}` : `@角色${++characterIndex}`,
+      at: item.source === "scene" ? `@场景${++sceneIndex}` : `@角色${++characterIndex}`,
     }));
+  }
+
+  function applyAtMentionsToPrompt(
+    prompt: string,
+    refs: Array<{ at: string; name: string; source: "scene" | "character" }>
+  ): string {
+    let next = prompt || "";
+    const sorted = [...refs]
+      .filter((x) => (x.name || "").trim())
+      .sort((a, b) => b.name.trim().length - a.name.trim().length);
+    for (const item of sorted) {
+      const name = item.name.trim();
+      if (!name) continue;
+      const tagged = `${item.at}（${name}）`;
+      if (next.includes(tagged)) continue;
+      if (!next.includes(name)) continue;
+      next = next.split(name).join(tagged);
+    }
+    return next;
+  }
+
+  function buildSeedanceMentionRefs(shot: Shot, asset: ShotAssetState) {
+    const characterRefs = getEffectiveShotCharacterIds(shot)
+      .map((id) => characters.find((x) => x.id === id))
+      .filter(Boolean)
+      .map((c, index) => {
+        const character = c as Character;
+        return {
+          at: `@角色${index + 1}`,
+          name: character.name || "",
+          url: getCharacterPrimaryImageUrl(character),
+          source: "character" as const,
+          label: `角色：${character.name}`,
+        };
+      })
+      .filter((x) => isUsableReferenceImageUrl(x.url));
+
+    const scene = scenes.find((x) => x.id === shot.sceneId);
+    const sceneUrl = (asset.backgroundOverrideUrl || scene?.imageUrl || "").trim();
+    const sceneRefs = isUsableReferenceImageUrl(sceneUrl)
+      ? [
+          {
+            at: "@场景1",
+            name: scene?.name || "场景",
+            url: sceneUrl,
+            source: "scene" as const,
+            label: scene?.name ? `场景：${scene.name}` : "场景参考",
+          },
+        ]
+      : [];
+
+    return { characterRefs, sceneRefs, all: [...characterRefs, ...sceneRefs] };
+  }
+
+  function resolveAdjacentSeedanceFrames(shot: Shot, asset: ShotAssetState) {
+    const idx = shots.findIndex((s) => s.id === shot.id);
+    const prev = idx > 0 ? shots[idx - 1] : null;
+    const next = idx >= 0 && idx < shots.length - 1 ? shots[idx + 1] : null;
+    const prevAsset = prev ? getShotAsset(prev) : null;
+    const nextAsset = next ? getShotAsset(next) : null;
+    const prevEndUrl = (prevAsset?.endFrameUrl || prevAsset?.endRefUrl || "").trim();
+    const nextStartUrl = (nextAsset?.startFrameUrl || nextAsset?.startRefUrl || "").trim();
+    return {
+      idx,
+      prev,
+      next,
+      prevEndUrl,
+      nextStartUrl,
+      usePrevEndAsStart: asset.usePrevEndAsStart === true && idx > 0,
+      useNextStartAsEnd: asset.useNextStartAsEnd === true && !!next,
+    };
   }
 
   function updateShotAsset(shotId: string, patch: Partial<ShotAssetState>) {
@@ -1378,9 +1505,20 @@ export default function EpisodePage() {
         endFrame: asset.endFramePrompt,
       };
       const referenceItems = getUsableFrameReferenceItems(selectedShot, asset);
+      const missingRefs = getMissingFrameReferenceNames(selectedShot, asset);
       if (!referenceItems.length) {
-        alert("请先为当前镜头关联场景图或角色图，再生成关键帧/首尾帧。");
+        alert(
+          missingRefs.length
+            ? `请先补齐可用参考图后再生成：${missingRefs.join("、")}`
+            : "请先为当前镜头关联场景图或角色图，再生成关键帧/首尾帧。"
+        );
         return;
+      }
+      if (missingRefs.length) {
+        const cont = confirm(
+          `以下素材缺少可用图片，将不会作为图生图参考：\n${missingRefs.join("、")}\n\n是否仍继续生成？`
+        );
+        if (!cont) return;
       }
       const uploadedReferenceItems = await Promise.all(
         referenceItems.map(async (item, idx) => {
@@ -1394,10 +1532,25 @@ export default function EpisodePage() {
           return item;
         })
       );
+      const mentionRefs = uploadedReferenceItems.map((x) => ({
+        at: x.at,
+        name: x.source === "scene" ? x.sceneName || selectedScene?.name || "场景" : x.characterName || x.label.replace(/^角色：/, ""),
+        source: x.source,
+      }));
+      const promptWithMentions = applyAtMentionsToPrompt(promptByType[frameType], mentionRefs);
       const atMapping = uploadedReferenceItems.map((x) => `${x.at}=${x.label}`).join("；");
+      const hardConstraints = [
+        "硬性约束：必须使用下方全部参考图进行融合。",
+        ...uploadedReferenceItems.map((x) =>
+          x.source === "scene"
+            ? `${x.at} 是场景/背景参考，构图、环境与空间结构以其为准。`
+            : `${x.at} 是角色形象参考，对应人物外观必须与其一致，不可替换或遗漏。`
+        ),
+        "画面必须包含全部出场角色（空镜头除外），禁止无关人物，禁止水印和文字。",
+      ].join("\n");
       const aiUrl = await generateAIImage("shot", {
         name: `镜头${selectedShot.order + 1}`,
-        description: `${promptByType[frameType]}\n参考图绑定：${atMapping}`,
+        description: `${promptWithMentions}\n参考图绑定：${atMapping}\n${hardConstraints}`,
         cameraNote: selectedShot.cameraNote || "",
         shotType: shotTypeMap[frameType],
         sceneName: selectedScene?.name || "",
@@ -1429,12 +1582,40 @@ export default function EpisodePage() {
       .map((id) => characters.find((c) => c.id === id)?.name)
       .filter(Boolean)
       .join("、");
-    const hasFirstLastRefs = asset.refMode === "first-last" && asset.startRefUrl && asset.endRefUrl;
-    const hasSingleRef = asset.refMode === "single" && asset.singleRefUrl;
+    const adjacent = resolveAdjacentSeedanceFrames(shot, asset);
+    const provider: VideoGenProvider = getVideoProviderByModel(asset.videoModel);
+    const isSeedance = provider === "seedance";
+
+    if (isSeedance && asset.usePrevEndAsStart && adjacent.idx > 0 && !adjacent.prevEndUrl) {
+      alert(`上一镜头（镜头${adjacent.idx}）还没有尾帧，无法作为本镜头首帧参考。请先生成上一镜头尾帧。`);
+      return;
+    }
+    if (isSeedance && asset.useNextStartAsEnd) {
+      if (!adjacent.next) {
+        alert("当前已是最后一个镜头，没有下一镜头首帧可用。");
+        return;
+      }
+      if (!adjacent.nextStartUrl) {
+        alert(`下一镜头（镜头${adjacent.idx + 2}）还没有首帧，无法作为本镜头尾帧参考。请先生成下一镜头首帧。`);
+        return;
+      }
+    }
+
+    const seedanceStartUrl = isSeedance && adjacent.usePrevEndAsStart ? adjacent.prevEndUrl : "";
+    const seedanceEndUrl = isSeedance && adjacent.useNextStartAsEnd ? adjacent.nextStartUrl : "";
+
+    const hasFirstLastRefs =
+      (asset.refMode === "first-last" && asset.startRefUrl && asset.endRefUrl) ||
+      (!!seedanceStartUrl && !!seedanceEndUrl);
+    const hasSingleRef =
+      (asset.refMode === "single" && asset.singleRefUrl) ||
+      (!!seedanceStartUrl && !seedanceEndUrl);
     const mode: JimengMode = hasFirstLastRefs
       ? "image2video-first-last"
       : hasSingleRef
-        ? asset.singleImageVideoMode || "image2video-camera"
+        ? seedanceStartUrl
+          ? "image2video-first"
+          : asset.singleImageVideoMode || "image2video-camera"
         : "text2video";
     const compact = asset.compactVideoRiskPrompt === true;
     const useCompactPrompt = compact || mode !== "text2video";
@@ -1472,12 +1653,25 @@ export default function EpisodePage() {
           .filter(Boolean)
           .join("\n");
     // 默认关闭时移除音效、背景音乐和台词，避免这些内容注入视频提示词。
-    const promptToSend = includeSoundDetails
+    let promptToSend = includeSoundDetails
       ? prompt
       : prompt
           .split("\n")
           .filter((line) => !line.includes("\u97f3\u6548") && !line.includes("\u80cc\u666f\u97f3\u4e50") && !line.includes("\u53f0\u8bcd"))
           .join("\n");
+
+    const seedanceMentions = isSeedance ? buildSeedanceMentionRefs(shot, asset) : null;
+    if (seedanceMentions) {
+      promptToSend = applyAtMentionsToPrompt(
+        promptToSend,
+        seedanceMentions.all.map((x) => ({ at: x.at, name: x.name, source: x.source }))
+      );
+      const binding = seedanceMentions.all.map((x) => `${x.at}=${x.label}`).join("；");
+      if (binding) {
+        promptToSend = `${promptToSend}\n参考素材绑定：${binding}。提示词中出现的角色/场景名已替换为对应 @ 标签，请严格按参考图保持身份与场景一致。`;
+      }
+    }
+
     const reqBody: Record<string, unknown> = {
       mode,
       prompt: promptToSend,
@@ -1487,13 +1681,28 @@ export default function EpisodePage() {
       videoAspectRatio: asset.videoAspectRatio,
       cameraScript: `景别:${asset.lens}; 运镜:${asset.movement}; 角度:${asset.angle}; 画幅:${asset.videoAspectRatio}; 清晰度:${asset.resolution}; ${shot.cameraNote || ""}`,
     };
-    if (mode === "image2video-first") reqBody.imageUrl = asset.singleRefUrl;
-    if (mode === "image2video-camera") reqBody.imageUrl = asset.singleRefUrl;
+
+    const startImageUrl =
+      seedanceStartUrl ||
+      (mode === "image2video-first-last" ? asset.startRefUrl : "") ||
+      "";
+    const endImageUrl =
+      seedanceEndUrl ||
+      (mode === "image2video-first-last" ? asset.endRefUrl : "") ||
+      "";
+    const singleImageUrl =
+      (!startImageUrl && mode !== "image2video-first-last" ? asset.singleRefUrl : "") || "";
+
+    if (mode === "image2video-first") reqBody.imageUrl = singleImageUrl || startImageUrl || asset.singleRefUrl;
+    if (mode === "image2video-camera") reqBody.imageUrl = singleImageUrl || asset.singleRefUrl;
     if (mode === "image2video-first-last") {
-      reqBody.startImageUrl = asset.startRefUrl;
-      reqBody.endImageUrl = asset.endRefUrl;
+      reqBody.startImageUrl = startImageUrl || asset.startRefUrl;
+      reqBody.endImageUrl = endImageUrl || asset.endRefUrl;
+    } else if (isSeedance) {
+      if (startImageUrl) reqBody.startImageUrl = startImageUrl;
+      if (endImageUrl) reqBody.endImageUrl = endImageUrl;
     }
-    const provider: VideoGenProvider = getVideoProviderByModel(asset.videoModel);
+
     const videoApi =
       provider === "minimax"
         ? "/api/minimax/video"
@@ -1505,6 +1714,22 @@ export default function EpisodePage() {
       reqBody.referenceVideoUrl = asset.referenceVideoUrl;
       reqBody.referenceAudioUrl = asset.referenceAudioUrl;
       reqBody.generateAudio = asset.generateAudio === true;
+      reqBody.referenceImages = (seedanceMentions?.all || []).map((x) => ({
+        url: x.url,
+        role: "reference_image",
+        label: `${x.at} ${x.label}`,
+      }));
+      // 仅勾选一端时，也把邻接帧放进 first/last
+      if (startImageUrl && !reqBody.startImageUrl) reqBody.startImageUrl = startImageUrl;
+      if (endImageUrl && !reqBody.endImageUrl) reqBody.endImageUrl = endImageUrl;
+      if (startImageUrl && endImageUrl) {
+        reqBody.mode = "image2video-first-last";
+        reqBody.startImageUrl = startImageUrl;
+        reqBody.endImageUrl = endImageUrl;
+      } else if (startImageUrl && !asset.singleRefUrl && mode === "text2video") {
+        reqBody.mode = "image2video-first";
+        reqBody.imageUrl = startImageUrl;
+      }
     }
 
     setGeneratingVideo(true);
@@ -2108,12 +2333,34 @@ export default function EpisodePage() {
                       <div className="flex gap-2 overflow-auto">
                         {selectedCharacters.map((c) => (
                           <div key={c.id} className="flex min-w-[58px] flex-col items-center gap-1">
-                            <img src={c.images[0]?.url || seededImageUrl(c.name, 64, 64)} alt="" className="h-10 w-10 rounded-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 64, 64); }} />
+                            <img src={getCharacterPrimaryImageUrl(c) || seededImageUrl(c.name, 64, 64)} alt="" className="h-10 w-10 rounded-full object-cover" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 64, 64); }} />
                             <span className="line-clamp-1 text-[10px] text-[#c7d8fb]">{c.name}</span>
                           </div>
                         ))}
                         {!selectedCharacters.length && <div className="text-[#6f86b6]">无</div>}
                       </div>
+                      {selectedShot && currentAsset && (
+                        <div className="rounded border border-[#1a2744] bg-[#070f24] px-2 py-2 text-[11px] leading-5 text-[#9fb4df]">
+                          <div className="mb-1 text-[#c7d8fb]">图生图将使用的参考（顺序即 @ 编号）</div>
+                          {getUsableFrameReferenceItems(selectedShot, currentAsset).length ? (
+                            <div className="space-y-1">
+                              {getUsableFrameReferenceItems(selectedShot, currentAsset).map((item) => (
+                                <div key={`${item.at}-${item.url}`} className="flex items-center gap-2">
+                                  <img src={item.url} alt="" className="h-8 w-8 rounded object-cover" />
+                                  <span>{item.at} · {item.label}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="text-amber-200">尚未关联可用背景/角色图</div>
+                          )}
+                          {getMissingFrameReferenceNames(selectedShot, currentAsset).length > 0 && (
+                            <div className="mt-1 text-amber-200">
+                              缺少：{getMissingFrameReferenceNames(selectedShot, currentAsset).join("、")}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div>
                         <label className="mb-1 block text-[#c7d8fb]">图片模型</label>
                         <select className="w-full rounded border border-[#1a2744] bg-[#070f24] px-2 py-2" value={currentAsset.imageModel} onChange={(e) => updateShotAsset(selectedShot.id, { imageModel: e.target.value })}>
@@ -2356,6 +2603,58 @@ export default function EpisodePage() {
                             </div>
                           </div>
                         )}
+                        {isSeedanceVideoModel(currentAsset.videoModel) && selectedShot && (() => {
+                          const shotIndex = shots.findIndex((s) => s.id === selectedShot.id);
+                          if (shotIndex <= 0) return null;
+                          const adj = resolveAdjacentSeedanceFrames(selectedShot, currentAsset);
+                          return (
+                            <div className="mt-2 space-y-2 rounded border border-[#2b416e] bg-[#0a1228] p-2">
+                              <div className="text-[11px] font-medium text-[#c7d8fb]">相邻镜头首尾帧衔接（Seedance）</div>
+                              <label className="flex cursor-pointer items-start gap-2 text-[11px] leading-snug text-[#b8cce8]">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5"
+                                  checked={currentAsset.usePrevEndAsStart === true}
+                                  onChange={(e) => updateShotAsset(selectedShot.id, { usePrevEndAsStart: e.target.checked })}
+                                />
+                                <span>使用上一镜头尾帧作为首帧</span>
+                              </label>
+                              {currentAsset.usePrevEndAsStart && (
+                                <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
+                                  {adj.prevEndUrl ? (
+                                    <img src={adj.prevEndUrl} alt="" className="h-20 w-full rounded object-cover" />
+                                  ) : (
+                                    <div className="text-[11px] text-amber-200">
+                                      上一镜头还没有尾帧，请先生成镜头{shotIndex}的尾帧。
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              <label className="flex cursor-pointer items-start gap-2 text-[11px] leading-snug text-[#b8cce8]">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5"
+                                  checked={currentAsset.useNextStartAsEnd === true}
+                                  onChange={(e) => updateShotAsset(selectedShot.id, { useNextStartAsEnd: e.target.checked })}
+                                />
+                                <span>使用下一镜头首帧作为尾帧</span>
+                              </label>
+                              {currentAsset.useNextStartAsEnd && (
+                                <div className="rounded border border-[#1a2744] bg-[#070f24] p-2">
+                                  {!adj.next ? (
+                                    <div className="text-[11px] text-amber-200">当前已是最后一个镜头，没有下一镜头首帧。</div>
+                                  ) : adj.nextStartUrl ? (
+                                    <img src={adj.nextStartUrl} alt="" className="h-20 w-full rounded object-cover" />
+                                  ) : (
+                                    <div className="text-[11px] text-amber-200">
+                                      下一镜头还没有首帧，请先生成镜头{shotIndex + 2}的首帧。
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                       {isSeedanceVideoModel(currentAsset.videoModel) && (
                         <>
