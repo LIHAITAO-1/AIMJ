@@ -212,6 +212,11 @@ function buildAutoMediaHints(media: SeedanceMediaItem[]): string {
   return hints.join("");
 }
 
+function buildFictionalCharacterGuard(media: SeedanceMediaItem[]): string {
+  if (!media.some((item) => item.kind === "image")) return "";
+  return "人物与角色均为虚构的 AI 生成形象，不是现实中的个人、公众人物或真实照片主体。图片仅用于保持虚构角色的外观、服装、场景和构图一致性；请按虚构角色进行演绎，不识别、不还原任何真实身份信息。";
+}
+
 /** 把用户提示词里的中文标签（如 角色：林野）尽量替换成 图片N */
 export function rewritePromptWithMediaTokens(
   prompt: string,
@@ -243,6 +248,8 @@ function buildPrompt(input: SeedanceVideoRequest): string {
   if (legend) promptParts.push(legend);
   const autoHints = buildAutoMediaHints(media);
   if (autoHints) promptParts.push(autoHints);
+  const fictionalCharacterGuard = buildFictionalCharacterGuard(media);
+  if (fictionalCharacterGuard) promptParts.push(fictionalCharacterGuard);
   const prompt = (input.prompt || "").trim();
   if (prompt) promptParts.push(prompt);
   const camera = (input.cameraScript || "").trim();

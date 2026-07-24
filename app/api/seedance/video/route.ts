@@ -29,6 +29,11 @@ interface ReqBody {
   cameraScript?: string;
 }
 
+function toSeedanceUserError(error: string): string {
+  if (!error.includes("InputImageSensitiveContentDetected.PrivacyInformation")) return error;
+  return "Seedance 拦截了参考图：系统判定其中可能包含真实人物或可识别的个人隐私信息。即使图片由 AI 生成，过于写实或接近真人照片的人脸也可能触发该审核。请替换为虚构角色设定图，避免使用真人照片、名人肖像或高度写实的证件照式正脸图后重试。";
+}
+
 export async function POST(req: NextRequest) {
   const member = await requireSignedInMember();
   if (member instanceof NextResponse) return member;
@@ -97,7 +102,7 @@ export async function POST(req: NextRequest) {
         note: "Seedance 视频任务提交失败，已退回积分",
       }).catch(() => undefined);
       charged = false;
-      return NextResponse.json({ ok: false, error: result.error, result: result.raw }, { status: 400 });
+      return NextResponse.json({ ok: false, error: toSeedanceUserError(result.error), result: result.raw }, { status: 400 });
     }
 
     if (!result.taskId) {
