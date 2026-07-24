@@ -2034,6 +2034,7 @@ export default function EpisodePage() {
             </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
               <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setCharacterDraft({ name: "", ageGroup: "青年", gender: "其他", description: "", backstory: "" })}>
+                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
                 <div className="text-lg font-semibold text-white">新增角色</div>
                 <div className="mt-2 text-sm leading-7 text-stage-soft">补充角色名称、外观设定与背景故事，并生成统一形象。</div>
               </button>
@@ -2045,6 +2046,7 @@ export default function EpisodePage() {
                   setCharacterLibraryOpen(true);
                 }}
               >
+                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
                 <div className="text-lg font-semibold text-white">从角色库添加</div>
                 <div className="mt-2 text-sm leading-7 text-stage-soft">复用已有角色资产，加快整部短剧的人物统一。</div>
               </button>
@@ -2085,6 +2087,7 @@ export default function EpisodePage() {
             </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
               <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setSceneDraft({ name: "", description: "" })}>
+                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
                 <div className="text-lg font-semibold text-white">新增场景</div>
                 <div className="mt-2 text-sm leading-7 text-stage-soft">补充场景名称、空间描述和参考图，让镜头拥有稳定背景。</div>
               </button>
@@ -2096,6 +2099,7 @@ export default function EpisodePage() {
                   setSceneLibraryOpen(true);
                 }}
               >
+                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
                 <div className="text-lg font-semibold text-white">从场景库添加</div>
                 <div className="mt-2 text-sm leading-7 text-stage-soft">复用已有场景资产，统一同一部短剧的空间风格。</div>
               </button>
