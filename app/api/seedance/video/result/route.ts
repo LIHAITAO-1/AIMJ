@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { querySeedanceVideoResult } from "@/lib/seedance-video";
+import { querySeedanceVideoResult, toSeedanceUserError } from "@/lib/seedance-video";
 
 interface ReqBody {
   taskId: string;
@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ok: true,
         status: "failed",
-        error: result.failMessage || "Seedance 视频生成失败",
+        error: toSeedanceUserError(result.failMessage || "Seedance 视频生成失败"),
         result: result.raw,
       });
     }
