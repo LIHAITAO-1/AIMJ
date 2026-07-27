@@ -13,7 +13,7 @@ import { getStylePromptByPresetId } from "@/lib/stylePrompt";
 import { cacheShotVideoLocally, deleteShotVideoCache } from "@/lib/shot-video-cache";
 import { CachedShotVideoPreview } from "@/components/CachedShotVideo";
 import { APP_NAME } from "@/lib/brand";
-import type { Chapter, Character, Drama, Scene, Shot, Work } from "@/lib/types";
+import type { Chapter, Character, Drama, Scene, Shot, ShotVideoTask, Work } from "@/lib/types";
 import { createId } from "@/lib/id";
 
 const STEPS = ["剧本", "角色", "场景", "分镜", "制作", "作品"] as const;
@@ -103,10 +103,10 @@ type SceneDraft = {
 type FrameType = "keyframe" | "startFrame" | "endFrame";
 type RefMode = "single" | "first-last";
 /** 即梦：720p / 1080p；MiniMax：768p / 1080p */
-type Resolution = "720p" | "768p" | "1080p";
+type Resolution = ShotVideoTask["resolution"];
 type VideoAspectRatio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
-type JimengMode = "text2video" | "image2video-first" | "image2video-first-last" | "image2video-camera";
-type VideoGenProvider = "jimeng" | "minimax" | "seedance";
+type JimengMode = ShotVideoTask["mode"];
+type VideoGenProvider = ShotVideoTask["provider"];
 type SingleImageVideoMode = "image2video-first" | "image2video-camera";
 
 const JIMENG_VIDEO_MODEL = "即梦视频";
@@ -363,9 +363,7 @@ export default function EpisodePage() {
   const [draftCharacterGenerating, setDraftCharacterGenerating] = useState(false);
   const [draftSceneGenerating, setDraftSceneGenerating] = useState(false);
   const [videoGeneratingShotIds, setVideoGeneratingShotIds] = useState<string[]>([]);
-  const [pendingVideoTasks, setPendingVideoTasks] = useState<
-    Record<string, { taskId: string; mode: JimengMode; resolution: Resolution; provider: VideoGenProvider }>
-  >({});
+  const [pendingVideoTasks, setPendingVideoTasks] = useState<Record<string, ShotVideoTask>>({});
   const [videoGeneratingStartedAt, setVideoGeneratingStartedAt] = useState<Record<string, number>>({});
   const [videoGeneratingNow, setVideoGeneratingNow] = useState<number>(Date.now());
   /** 与 state 同步，供轮询 interval 读取最新任务，避免闭包陈旧 */
@@ -565,6 +563,28 @@ export default function EpisodePage() {
   }, [projectId, episodeId]);
 
   useEffect(() => {
+    const restoredTasks = shots
+      .filter((shot) => shot.videoTask && !shot.videoFragmentUrl)
+      .map((shot) => ({ shotId: shot.id, task: shot.videoTask! }));
+    if (!restoredTasks.length) return;
+
+    setPendingVideoTasks((prev) => {
+      const next = { ...prev };
+      for (const { shotId, task } of restoredTasks) next[shotId] = task;
+      return next;
+    });
+    setVideoGeneratingShotIds((prev) => Array.from(new Set([...prev, ...restoredTasks.map((item) => item.shotId)])));
+    setVideoGeneratingStartedAt((prev) => {
+      const next = { ...prev };
+      for (const { shotId, task } of restoredTasks) {
+        const startedAt = Date.parse(task.startedAt);
+        next[shotId] = Number.isFinite(startedAt) ? startedAt : Date.now();
+      }
+      return next;
+    });
+  }, [shots]);
+
+  useEffect(() => {
     if (typeof window === "undefined") return;
     try {
       const raw = window.localStorage.getItem(shotAssetsStorageKey);
@@ -672,7 +692,7 @@ export default function EpisodePage() {
     const MAX_QUERY_FAILS = 12;
     const queryFailByShot: Record<string, number> = {};
 
-    function clearVideoWait(shotId: string) {
+    function clearVideoWait(shotId: string, clearPersistedTask = true) {
       setPendingVideoTasks((prev) => {
         const next = { ...prev };
         delete next[shotId];
@@ -684,6 +704,10 @@ export default function EpisodePage() {
         delete next[shotId];
         return next;
       });
+      if (!clearPersistedTask) return;
+      const now = new Date().toISOString();
+      void db.shots.update(shotId, { videoTask: undefined, updatedAt: now });
+      setShots((prev) => prev.map((shot) => (shot.id === shotId ? { ...shot, videoTask: undefined, updatedAt: now } : shot)));
     }
 
     const timer = setInterval(async () => {
@@ -767,13 +791,13 @@ export default function EpisodePage() {
           }
           if (data.status === "ready" && data.videoUrl) {
             const now = new Date().toISOString();
-            const patch: Partial<Shot> = { videoFragmentUrl: data.videoUrl, updatedAt: now };
+            const patch: Partial<Shot> = { videoFragmentUrl: data.videoUrl, videoTask: undefined, updatedAt: now };
             if (typeof data.audioUrl === "string" && data.audioUrl.trim()) {
               patch.audioUrl = data.audioUrl.trim();
             }
             await db.shots.update(shotId, patch);
             setShots((prev) => prev.map((s) => (s.id === shotId ? { ...s, ...patch } : s)));
-            clearVideoWait(shotId);
+            clearVideoWait(shotId, false);
             void cacheShotVideoLocally(shotId, data.videoUrl).then((ok) => {
               if (ok) setVideoCacheRev((x) => x + 1);
             });
@@ -1801,9 +1825,10 @@ export default function EpisodePage() {
       }
     }
 
+    const videoStartedAt = new Date().toISOString();
     setGeneratingVideo(true);
     setVideoGeneratingShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
-    setVideoGeneratingStartedAt((prev) => (prev[shot.id] ? prev : { ...prev, [shot.id]: Date.now() }));
+    setVideoGeneratingStartedAt((prev) => (prev[shot.id] ? prev : { ...prev, [shot.id]: Date.parse(videoStartedAt) }));
     let keepGenerating = false;
     try {
       const res = await fetch(videoApi, {
@@ -1824,6 +1849,7 @@ export default function EpisodePage() {
       if (data.status === "ready" && data.videoUrl) {
         const patch: Partial<Shot> = {
           videoFragmentUrl: data.videoUrl,
+          videoTask: undefined,
           updatedAt: new Date().toISOString(),
         };
         if (typeof data.audioUrl === "string" && data.audioUrl.trim()) {
@@ -1836,9 +1862,18 @@ export default function EpisodePage() {
         });
       } else if (data.status === "processing" && data.taskId) {
         keepGenerating = true;
+        const videoTask: ShotVideoTask = {
+          taskId: String(data.taskId),
+          mode: isSeedance ? seedanceMode : mode,
+          resolution: asset.resolution,
+          provider,
+          startedAt: videoStartedAt,
+        };
+        await db.shots.update(shot.id, { videoTask, updatedAt: videoStartedAt });
+        setShots((prev) => prev.map((item) => (item.id === shot.id ? { ...item, videoTask, updatedAt: videoStartedAt } : item)));
         setPendingVideoTasks((prev) => ({
           ...prev,
-          [shot.id]: { taskId: data.taskId, mode, resolution: asset.resolution, provider },
+          [shot.id]: videoTask,
         }));
       } else {
         throw new Error("已提交任务，但未返回可用 taskId");

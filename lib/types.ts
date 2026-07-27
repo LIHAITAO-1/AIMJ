@@ -83,8 +83,17 @@ export interface Shot {
   cameraNote?: string;
   audioUrl?: string;
   videoFragmentUrl?: string;
+  videoTask?: ShotVideoTask;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ShotVideoTask {
+  taskId: string;
+  provider: "jimeng" | "minimax" | "seedance";
+  mode: "text2video" | "image2video-first" | "image2video-first-last" | "image2video-camera";
+  resolution: "720p" | "768p" | "1080p";
+  startedAt: string;
 }
 
 export interface ShotVideoCache {

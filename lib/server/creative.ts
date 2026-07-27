@@ -87,6 +87,7 @@ type ShotRow = {
   camera_note: string | null;
   audio_url: string | null;
   video_fragment_url: string | null;
+  video_task_json: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 };
@@ -202,10 +203,13 @@ export async function ensureCreativeSchema(pool: Pool): Promise<void> {
           camera_note text,
           audio_url text,
           video_fragment_url text,
+          video_task_json text,
           created_at timestamptz not null default now(),
           updated_at timestamptz not null default now()
         );
         create index if not exists shots_chapter_idx on shots(chapter_id, order_index asc, created_at asc);
+
+        alter table shots add column if not exists video_task_json text;
 
         create table if not exists works (
           id text primary key,
@@ -479,9 +483,9 @@ export async function applyCreativeSnapshot(
       await client.query(
         `
           insert into shots (
-            id, chapter_id, order_index, scene_id, character_ids_json, script_line, narration, duration_ms, camera_note, audio_url, video_fragment_url, created_at, updated_at
+            id, chapter_id, order_index, scene_id, character_ids_json, script_line, narration, duration_ms, camera_note, audio_url, video_fragment_url, video_task_json, created_at, updated_at
           )
-          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
           on conflict (id) do update set
             chapter_id = excluded.chapter_id,
             order_index = excluded.order_index,
@@ -493,6 +497,7 @@ export async function applyCreativeSnapshot(
             camera_note = excluded.camera_note,
             audio_url = excluded.audio_url,
             video_fragment_url = excluded.video_fragment_url,
+            video_task_json = excluded.video_task_json,
             created_at = excluded.created_at,
             updated_at = excluded.updated_at
         `,
@@ -508,6 +513,7 @@ export async function applyCreativeSnapshot(
           shot.cameraNote || null,
           shot.audioUrl || null,
           shot.videoFragmentUrl || null,
+          shot.videoTask ? JSON.stringify(shot.videoTask) : null,
           shot.createdAt,
           shot.updatedAt,
         ],
@@ -698,6 +704,7 @@ function toShot(row: ShotRow): Shot {
     cameraNote: row.camera_note || undefined,
     audioUrl: row.audio_url || undefined,
     videoFragmentUrl: row.video_fragment_url || undefined,
+    videoTask: row.video_task_json ? (JSON.parse(row.video_task_json) as Shot["videoTask"]) : undefined,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
