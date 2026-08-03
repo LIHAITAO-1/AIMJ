@@ -3,7 +3,7 @@ export const IMAGE_GENERATION_POINTS = 20;
 export const DEFAULT_VIDEO_POINTS_PER_SECOND = 60;
 export const SEEDANCE_PRO_VIDEO_POINTS_PER_SECOND = 100;
 
-export type VideoPricingProvider = "jimeng" | "minimax" | "seedance";
+export type VideoPricingProvider = "jimeng" | "minimax" | "minimax-h3" | "seedance";
 export type SeedancePricingModelKey = "seedance-mini" | "seedance-pro";
 
 type VideoPricingInput = {
@@ -35,6 +35,11 @@ export function getMiniMaxBilledDurationSeconds(duration?: number): number {
   return rounded <= 6 ? 6 : 10;
 }
 
+export function getMiniMaxH3BilledDurationSeconds(duration?: number): number {
+  const rounded = Math.round(Number(duration) || 2);
+  return Math.max(2, Math.min(10, rounded));
+}
+
 export function getSeedanceBilledDurationSeconds(duration?: number): number {
   const rounded = Math.round(Number(duration) || 5);
   return Math.max(4, Math.min(15, rounded));
@@ -46,6 +51,9 @@ export function getVideoBilledDurationSeconds(input: VideoPricingInput): number 
   }
   if (input.provider === "minimax") {
     return getMiniMaxBilledDurationSeconds(input.duration);
+  }
+  if (input.provider === "minimax-h3") {
+    return getMiniMaxH3BilledDurationSeconds(input.duration);
   }
   return getSeedanceBilledDurationSeconds(input.duration);
 }

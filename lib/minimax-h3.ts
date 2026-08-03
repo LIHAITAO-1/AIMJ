@@ -1,0 +1,244 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
+export type MiniMaxH3VideoMode =
+  | "text2video"
+  | "image2video-first"
+  | "image2video-first-last"
+  | "image2video-camera";
+
+export interface MiniMaxH3Request {
+  mode: MiniMaxH3VideoMode;
+  prompt: string;
+  duration?: number;
+  resolution?: string;
+  videoAspectRatio?: string;
+  imageUrl?: string;
+  startImageUrl?: string;
+  endImageUrl?: string;
+  cameraScript?: string;
+}
+
+export interface MiniMaxH3SubmitResult {
+  raw: unknown;
+  taskId: string | null;
+  error?: string;
+}
+
+export interface MiniMaxH3PollResult {
+  raw: unknown;
+  filename: string | null;
+  subfolder: string;
+  type: string;
+  failed?: boolean;
+  failMessage?: string;
+}
+
+type ComfyWorkflow = Record<string, Record<string, unknown>>;
+
+function getEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`Missing environment variable: ${name}`);
+  return value;
+}
+
+function getBaseUrl(): string {
+  return getEnv("MINIMAX_H3_COMFYUI_URL").replace(/\/$/, "");
+}
+
+function workflowSettingNames(mode: MiniMaxH3VideoMode): string[] {
+  if (mode === "text2video") {
+    return ["MINIMAX_H3_WORKFLOW_TEXT2VIDEO", "MINIMAX_H3_WORKFLOW_JSON"];
+  }
+  if (mode === "image2video-first-last") {
+    return ["MINIMAX_H3_WORKFLOW_REFERENCE2VIDEO", "MINIMAX_H3_WORKFLOW_IMAGE2VIDEO", "MINIMAX_H3_WORKFLOW_JSON"];
+  }
+  return ["MINIMAX_H3_WORKFLOW_IMAGE2VIDEO", "MINIMAX_H3_WORKFLOW_TEXT2VIDEO", "MINIMAX_H3_WORKFLOW_JSON"];
+}
+
+async function readWorkflow(mode: MiniMaxH3VideoMode): Promise<ComfyWorkflow> {
+  for (const name of workflowSettingNames(mode)) {
+    const configured = process.env[name]?.trim();
+    if (!configured) continue;
+    if (configured.startsWith("{")) {
+      return JSON.parse(configured) as ComfyWorkflow;
+    }
+    const filePath = path.isAbsolute(configured) ? configured : path.join(process.cwd(), configured);
+    return JSON.parse(await fs.readFile(filePath, "utf8")) as ComfyWorkflow;
+  }
+  throw new Error(
+    `未配置 H3 工作流，请设置 ${workflowSettingNames(mode).join(" 或 ")}（ComfyUI API Format JSON）`,
+  );
+}
+
+function imageDataFromUrl(value: string): { body: Uint8Array; contentType: string; filename: string } | null {
+  const match = value.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+  if (!match) return null;
+  const bytes = Buffer.from(match[2], "base64");
+  return { body: bytes, contentType: match[1], filename: `h3-input-${Date.now()}.png` };
+}
+
+async function uploadImage(baseUrl: string, imageUrl: string): Promise<string> {
+  const dataImage = imageDataFromUrl(imageUrl);
+  let body: Uint8Array | ArrayBuffer;
+  let contentType = "application/octet-stream";
+  let filename = "h3-input.png";
+  if (dataImage) {
+    body = dataImage.body;
+    contentType = dataImage.contentType;
+    filename = dataImage.filename;
+  } else {
+    const parsed = new URL(imageUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (!/^https?:$/.test(parsed.protocol) || host === "localhost" || host.endsWith(".localhost") || /^127\.|^10\.|^192\.168\.|^169\.254\./.test(host)) {
+      throw new Error("H3 参考图必须是公开的 http(s) URL 或 data:image URL");
+    }
+    const response = await fetch(parsed, { cache: "no-store" });
+    if (!response.ok) throw new Error(`下载 H3 参考图失败：HTTP ${response.status}`);
+    body = await response.arrayBuffer();
+    contentType = response.headers.get("content-type") || contentType;
+    filename = path.basename(parsed.pathname) || filename;
+  }
+
+  const form = new FormData();
+  form.append("image", new Blob([body as BlobPart], { type: contentType }), filename);
+  form.append("overwrite", "true");
+  const response = await fetch(`${baseUrl}/upload/image`, { method: "POST", body: form, cache: "no-store" });
+  if (!response.ok) throw new Error(`上传 H3 参考图失败：HTTP ${response.status}`);
+  const json = (await response.json()) as { name?: string };
+  if (!json.name) throw new Error("H3 上传参考图未返回文件名");
+  return json.name;
+}
+
+function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageNames: string[] = []): void {
+  let promptSet = false;
+  let imageIndex = 0;
+  const seed = Math.floor(Math.random() * 2 ** 32);
+  const duration = Math.max(2, Math.min(10, Math.round(input.duration || 2)));
+  const aspect = String(input.videoAspectRatio || process.env.MINIMAX_H3_ASPECT_RATIO || "16:9");
+  const [width, height] = aspect === "9:16"
+    ? [480, 864]
+    : aspect === "4:3"
+      ? [640, 480]
+      : aspect === "3:4"
+        ? [480, 640]
+        : aspect === "1:1"
+          ? [576, 576]
+          : [864, 480];
+
+  for (const node of Object.values(workflow)) {
+    if (!node || typeof node !== "object") continue;
+    const inputs = (node.inputs ||= {}) as Record<string, unknown>;
+    const classType = String(node.class_type || "");
+    if (/MiniMaxH3/i.test(classType)) {
+      for (const key of ["prompt", "text"]) {
+        if (key in inputs) {
+          inputs[key] = input.prompt;
+          promptSet = true;
+        }
+      }
+    }
+    if (imageIndex < imageNames.length && classType === "LoadImage" && "image" in inputs) {
+      inputs.image = imageNames[imageIndex];
+      imageIndex += 1;
+    }
+    if ("seed" in inputs) inputs.seed = seed;
+    if ("width" in inputs) inputs.width = width;
+    if ("height" in inputs) inputs.height = height;
+    if ("fps" in inputs) inputs.fps = 24;
+    if ("num_frames" in inputs) inputs.num_frames = Math.max(17, duration * 24 + 1);
+    if ("frames" in inputs && typeof inputs.frames === "number") inputs.frames = Math.max(17, duration * 24 + 1);
+  }
+
+  if (!promptSet) throw new Error("H3 API Format 工作流中没有找到 MiniMaxH3 prompt/text 输入");
+  if (imageIndex < imageNames.length) throw new Error("已提供参考图，但 H3 工作流中的 LoadImage 节点数量不足");
+}
+
+export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<MiniMaxH3SubmitResult> {
+  const base = getBaseUrl();
+  const workflow = await readWorkflow(input.mode);
+  const imageUrls = input.mode === "image2video-first-last"
+    ? [input.startImageUrl, input.endImageUrl]
+    : [input.imageUrl || input.startImageUrl];
+  const imageNames: string[] = [];
+  for (const imageUrl of imageUrls) {
+    if (imageUrl?.trim()) imageNames.push(await uploadImage(base, imageUrl.trim()));
+  }
+  if (input.mode === "image2video-first-last" && imageNames.length !== 2) {
+    return { raw: null, taskId: null, error: "H3 首尾帧模式需要首帧和尾帧图片" };
+  }
+  const prompt = [input.prompt.trim(), input.cameraScript?.trim()].filter(Boolean).join("\n");
+  updateWorkflow(workflow, { ...input, prompt }, imageNames);
+  const clientId = crypto.randomUUID();
+  const response = await fetch(`${base}/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: workflow, client_id: clientId }),
+    cache: "no-store",
+  });
+  const text = await response.text();
+  let json: unknown = text;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* 保留非 JSON 响应文本，便于返回上游错误 */
+  }
+  if (!response.ok || !json || typeof json !== "object") {
+    return { raw: json, taskId: null, error: `ComfyUI 提交失败：${typeof json === "string" ? json : `HTTP ${response.status}`}` };
+  }
+  const data = json as { prompt_id?: string; error?: unknown; node_errors?: unknown };
+  if (!data.prompt_id) {
+    return { raw: json, taskId: null, error: data.error ? JSON.stringify(data.error) : "ComfyUI 未返回 prompt_id" };
+  }
+  return { raw: json, taskId: data.prompt_id };
+}
+
+function chooseOutput(outputs: unknown): { filename: string; subfolder: string; type: string } | null {
+  if (!outputs || typeof outputs !== "object") return null;
+  for (const nodeOutput of Object.values(outputs as Record<string, unknown>)) {
+    if (!nodeOutput || typeof nodeOutput !== "object") continue;
+    for (const key of ["videos", "gifs", "files", "images"]) {
+      const items = (nodeOutput as Record<string, unknown>)[key];
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        if (!item || typeof item !== "object" || typeof (item as { filename?: unknown }).filename !== "string") continue;
+        const filename = (item as { filename: string }).filename;
+        if (!/\.(mp4|webm|mov|mkv|gif)$/i.test(filename)) continue;
+        return {
+          filename,
+          subfolder: String((item as { subfolder?: unknown }).subfolder || ""),
+          type: String((item as { type?: unknown }).type || "output"),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export async function queryMiniMaxH3VideoResult(taskId: string): Promise<MiniMaxH3PollResult> {
+  const base = getBaseUrl();
+  const response = await fetch(`${base}/history/${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const json = (await response.json()) as Record<string, { outputs?: unknown; status?: { status_str?: string } }>;
+  if (!response.ok) return { raw: json, filename: null, subfolder: "", type: "output", failed: true, failMessage: `ComfyUI 查询失败：HTTP ${response.status}` };
+  const history = json[taskId];
+  if (!history) return { raw: json, filename: null, subfolder: "", type: "output" };
+  const status = String(history.status?.status_str || "").toLowerCase();
+  if (["error", "failed", "failure"].includes(status)) {
+    return { raw: json, filename: null, subfolder: "", type: "output", failed: true, failMessage: "H3 工作流执行失败，请检查 ComfyUI 日志" };
+  }
+  const output = chooseOutput(history.outputs);
+  if (!output) return { raw: json, filename: null, subfolder: "", type: "output" };
+  return { raw: json, ...output };
+}
+
+export async function fetchMiniMaxH3Output(taskId: string, filename: string, subfolder: string, type: string): Promise<Response> {
+  const result = await queryMiniMaxH3VideoResult(taskId);
+  if (!result.filename || result.filename !== filename || result.subfolder !== subfolder || result.type !== type) {
+    return new Response("H3 输出文件不存在", { status: 404 });
+  }
+  const url = new URL(`${getBaseUrl()}/view`);
+  url.searchParams.set("filename", result.filename);
+  url.searchParams.set("subfolder", result.subfolder);
+  url.searchParams.set("type", result.type);
+  return fetch(url, { cache: "no-store" });
+}

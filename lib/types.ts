@@ -90,7 +90,7 @@ export interface Shot {
 
 export interface ShotVideoTask {
   taskId: string;
-  provider: "jimeng" | "minimax" | "seedance";
+  provider: "jimeng" | "minimax" | "minimax-h3" | "seedance";
   mode: "text2video" | "image2video-first" | "image2video-first-last" | "image2video-camera";
   resolution: "720p" | "768p" | "1080p";
   startedAt: string;

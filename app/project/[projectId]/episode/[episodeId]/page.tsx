@@ -111,6 +111,7 @@ type SingleImageVideoMode = "image2video-first" | "image2video-camera";
 
 const JIMENG_VIDEO_MODEL = "即梦视频";
 const MINIMAX_VIDEO_MODEL = "MiniMax视频";
+const MINIMAX_H3_VIDEO_MODEL = "MiniMax H3 (本地 RTX 4090)";
 const SEEDANCE_MINI_VIDEO_MODEL = "Seedance 2 mini";
 const SEEDANCE_PRO_VIDEO_MODEL = "Seedance 2.0";
 
@@ -124,6 +125,7 @@ function getSeedanceModelKey(videoModel: string): "seedance-mini" | "seedance-pr
 
 function getVideoProviderByModel(videoModel: string): VideoGenProvider {
   if (videoModel === MINIMAX_VIDEO_MODEL) return "minimax";
+  if (videoModel === MINIMAX_H3_VIDEO_MODEL) return "minimax-h3";
   if (isSeedanceVideoModel(videoModel)) return "seedance";
   return "jimeng";
 }
@@ -206,8 +208,14 @@ function snapSeedanceUiDurationSec(sec: number): number {
   return Math.max(4, Math.min(15, n));
 }
 
+function snapH3UiDurationSec(sec: number): number {
+  const n = Math.round(Number(sec) || 2);
+  return Math.max(2, Math.min(10, n));
+}
+
 function coerceResolutionForVideoModel(videoModel: string, resolution: string | undefined): Resolution {
   const isMini = videoModel === MINIMAX_VIDEO_MODEL;
+  const isH3 = videoModel === MINIMAX_H3_VIDEO_MODEL;
   const isSeedanceMini = videoModel === SEEDANCE_MINI_VIDEO_MODEL;
   const isSeedancePro = videoModel === SEEDANCE_PRO_VIDEO_MODEL;
   let r = String(resolution || "");
@@ -217,6 +225,7 @@ function coerceResolutionForVideoModel(videoModel: string, resolution: string | 
     if (r === "768p") return "768p";
     return "768p";
   }
+  if (isH3) return "768p";
   if (isSeedanceMini) return "720p";
   if (isSeedancePro) return r === "1080p" ? "1080p" : "720p";
   if (r === "1080p") return "1080p";
@@ -232,11 +241,15 @@ function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetState>): R
     const durationSec = Number.isFinite(dur)
       ? vm === MINIMAX_VIDEO_MODEL
         ? snapMiniMaxUiDurationSec(dur)
+        : vm === MINIMAX_H3_VIDEO_MODEL
+          ? snapH3UiDurationSec(dur)
         : isSeedanceVideoModel(vm)
           ? snapSeedanceUiDurationSec(dur)
         : snapJimengUiDurationSec(dur)
       : vm === MINIMAX_VIDEO_MODEL
         ? 6
+        : vm === MINIMAX_H3_VIDEO_MODEL
+          ? 2
         : isSeedanceVideoModel(vm)
           ? 5
         : 5;
@@ -728,11 +741,13 @@ export default function EpisodePage() {
           const resultUrl =
             task.provider === "minimax"
               ? "/api/minimax/video/result"
+              : task.provider === "minimax-h3"
+                ? "/api/minimax-h3/video/result"
               : task.provider === "seedance"
                 ? "/api/seedance/video/result"
                 : "/api/jimeng/video/result";
           const resultBody =
-            task.provider === "minimax" || task.provider === "seedance"
+            task.provider === "minimax" || task.provider === "minimax-h3" || task.provider === "seedance"
               ? JSON.stringify({ taskId: task.taskId })
               : JSON.stringify({
                   taskId: task.taskId,
@@ -1797,6 +1812,8 @@ export default function EpisodePage() {
     const videoApi =
       provider === "minimax"
         ? "/api/minimax/video"
+        : provider === "minimax-h3"
+          ? "/api/minimax-h3/video"
         : provider === "seedance"
           ? "/api/seedance/video"
           : "/api/jimeng/video";
@@ -2519,6 +2536,8 @@ export default function EpisodePage() {
                             const durationSec =
                               v === MINIMAX_VIDEO_MODEL
                                 ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
+                                : v === MINIMAX_H3_VIDEO_MODEL
+                                  ? snapH3UiDurationSec(currentAsset.durationSec)
                                 : isSeedanceVideoModel(v)
                                   ? snapSeedanceUiDurationSec(currentAsset.durationSec)
                                   : snapJimengUiDurationSec(currentAsset.durationSec);
@@ -2528,12 +2547,18 @@ export default function EpisodePage() {
                           <option value={SEEDANCE_MINI_VIDEO_MODEL}>Seedance 2 mini（默认）</option>
                           <option value={JIMENG_VIDEO_MODEL}>即梦视频（火山引擎 3.0）</option>
                           <option value={MINIMAX_VIDEO_MODEL}>MiniMax 视频（海螺 API）</option>
+                          <option value={MINIMAX_H3_VIDEO_MODEL}>MiniMax H3（本地 RTX 4090）</option>
                           <option value={SEEDANCE_PRO_VIDEO_MODEL}>Seedance 2.0（预留）</option>
                         </select>
                         {currentAsset.videoModel === MINIMAX_VIDEO_MODEL && (
                           <p className="mt-1 text-[10px] leading-relaxed text-[#6f86b6]">
                             需在服务端配置 <code className="text-[#9fb4df]">MINIMAX_API_KEY</code>
                             ；可选 <code className="text-[#9fb4df]">MINIMAX_MODEL_*</code> 覆盖默认模型（见 .env.example）。
+                          </p>
+                        )}
+                        {currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL && (
+                          <p className="mt-1 text-[10px] leading-relaxed text-[#6f86b6]">
+                            使用你在 AutoDL 4090 上运行的 ComfyUI H3。服务端需配置 <code className="text-[#9fb4df]">MINIMAX_H3_COMFYUI_URL</code> 和对应的 API Format 工作流。
                           </p>
                         )}
                         {isSeedanceVideoModel(currentAsset.videoModel) && (
@@ -2581,6 +2606,8 @@ export default function EpisodePage() {
                       <div className="flex flex-wrap gap-1">
                         {(currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                           ? (["768p", "1080p"] as const)
+                          : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL
+                            ? (["768p"] as const)
                           : (["720p", "1080p"] as const)
                         ).map((r) => (
                           <button
@@ -2606,12 +2633,14 @@ export default function EpisodePage() {
                           <span className="text-[#9fb4df]">时长</span>
                           <input
                             type="range"
-                            min={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 6 : isSeedanceVideoModel(currentAsset.videoModel) ? 4 : 5}
+                            min={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 6 : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL ? 2 : isSeedanceVideoModel(currentAsset.videoModel) ? 4 : 5}
                             max={isSeedanceVideoModel(currentAsset.videoModel) ? 15 : 10}
                             step={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 4 : 1}
                             value={
                               currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                                 ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
+                                : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL
+                                  ? snapH3UiDurationSec(currentAsset.durationSec)
                                 : isSeedanceVideoModel(currentAsset.videoModel)
                                   ? snapSeedanceUiDurationSec(currentAsset.durationSec)
                                   : snapJimengUiDurationSec(currentAsset.durationSec)
@@ -2622,6 +2651,8 @@ export default function EpisodePage() {
                           <span>
                             {currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                               ? snapMiniMaxUiDurationSec(currentAsset.durationSec)
+                              : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL
+                                ? snapH3UiDurationSec(currentAsset.durationSec)
                               : isSeedanceVideoModel(currentAsset.videoModel)
                                 ? snapSeedanceUiDurationSec(currentAsset.durationSec)
                                 : snapJimengUiDurationSec(currentAsset.durationSec)}
@@ -2631,6 +2662,8 @@ export default function EpisodePage() {
                         <p className="text-[10px] leading-relaxed text-[#6f86b6]">
                           {currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                             ? "MiniMax（海螺）多为 6s / 10s，更短按 6s。"
+                            : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL
+                              ? "H3 具体帧数和分辨率由你配置的 ComfyUI 工作流决定，网站会透传当前时长和比例。"
                             : currentAsset.videoModel === SEEDANCE_MINI_VIDEO_MODEL
                               ? "Seedance 2 mini 支持 4-15s，当前按官方限制锁到 720P。"
                               : currentAsset.videoModel === SEEDANCE_PRO_VIDEO_MODEL
