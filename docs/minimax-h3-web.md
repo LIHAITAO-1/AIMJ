@@ -4,6 +4,13 @@
 
 1. 在 AutoDL ComfyUI 中分别打开 H3 工作流，使用菜单保存 **API 格式** JSON。至少导出文生视频工作流；要使用图生视频和首尾帧，再导出对应工作流。
 2. 把 JSON 文件放到运行网站的服务器，例如 `deploy/workflows/`。
+   如果文件在本地电脑，可先复制到网站服务器：
+
+```bash
+scp MiniMax-H3-text-to-video-api.json user@叮咛短剧服务器:/var/www/AIMJ/deploy/workflows/
+```
+
+   目标目录不存在时先执行 `mkdir -p /var/www/AIMJ/deploy/workflows`。注意：AutoDL 上保存的普通 ComfyUI 工作流不是 API Format，必须重新使用“导出 API 格式”保存。
 3. 在网站服务端 `.env` 配置：
 
 ```env

@@ -64,7 +64,17 @@ async function readWorkflow(mode: MiniMaxH3VideoMode): Promise<ComfyWorkflow> {
       return JSON.parse(configured) as ComfyWorkflow;
     }
     const filePath = path.isAbsolute(configured) ? configured : path.join(process.cwd(), configured);
-    return JSON.parse(await fs.readFile(filePath, "utf8")) as ComfyWorkflow;
+    try {
+      return JSON.parse(await fs.readFile(filePath, "utf8")) as ComfyWorkflow;
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+      if (code === "ENOENT") {
+        throw new Error(
+          `找不到 H3 工作流文件：${filePath}。请先在 ComfyUI 导出 API Format JSON，并复制到叮咛短剧服务器。`,
+        );
+      }
+      throw new Error(`读取 H3 工作流文件失败：${filePath}`);
+    }
   }
   throw new Error(
     `未配置 H3 工作流，请设置 ${workflowSettingNames(mode).join(" 或 ")}（ComfyUI API Format JSON）`,
