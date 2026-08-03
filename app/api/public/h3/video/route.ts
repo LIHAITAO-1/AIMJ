@@ -1,0 +1,61 @@
+import { NextRequest, NextResponse } from "next/server";
+import { submitMiniMaxH3Video, type MiniMaxH3VideoMode } from "@/lib/minimax-h3";
+
+type RequestBody = {
+  mode?: MiniMaxH3VideoMode;
+  prompt?: string;
+  duration?: number;
+  resolution?: string;
+  videoAspectRatio?: string;
+  imageUrl?: string;
+  startImageUrl?: string;
+  endImageUrl?: string;
+  cameraScript?: string;
+};
+
+const MODES = new Set<MiniMaxH3VideoMode>([
+  "text2video",
+  "image2video-first",
+  "image2video-first-last",
+  "image2video-camera",
+]);
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = (await req.json()) as RequestBody;
+    const mode = body.mode;
+    const prompt = body.prompt?.trim() || "";
+    if (!mode || !MODES.has(mode)) {
+      return NextResponse.json({ ok: false, error: "请选择有效的视频生成模式" }, { status: 400 });
+    }
+    if (!prompt) return NextResponse.json({ ok: false, error: "请输入视频描述" }, { status: 400 });
+    if (prompt.length > 12000) return NextResponse.json({ ok: false, error: "视频描述不能超过 12000 个字符" }, { status: 400 });
+    if (mode === "image2video-first-last" && (!body.startImageUrl?.trim() || !body.endImageUrl?.trim())) {
+      return NextResponse.json({ ok: false, error: "首尾帧模式需要首帧和尾帧图片" }, { status: 400 });
+    }
+    if ((mode === "image2video-first" || mode === "image2video-camera") && !body.imageUrl?.trim()) {
+      return NextResponse.json({ ok: false, error: "图生视频模式需要参考图片" }, { status: 400 });
+    }
+
+    const result = await submitMiniMaxH3Video({
+      mode,
+      prompt,
+      duration: body.duration,
+      resolution: body.resolution,
+      videoAspectRatio: body.videoAspectRatio?.trim(),
+      imageUrl: body.imageUrl?.trim(),
+      startImageUrl: body.startImageUrl?.trim(),
+      endImageUrl: body.endImageUrl?.trim(),
+      cameraScript: body.cameraScript?.trim(),
+    });
+    if (result.error || !result.taskId) {
+      return NextResponse.json({ ok: false, error: result.error || "H3 未返回任务 ID", result: result.raw }, { status: 502 });
+    }
+    return NextResponse.json({ ok: true, status: "processing", taskId: result.taskId, result: result.raw });
+  } catch (error) {
+    return NextResponse.json(
+      { ok: false, error: error instanceof Error ? error.message : "H3 视频生成失败" },
+      { status: 502 },
+    );
+  }
+}
