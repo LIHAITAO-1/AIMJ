@@ -6,11 +6,13 @@ type Mode = "text2video" | "image2video-first" | "image2video-first-last";
 type Ratio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
 type ImageSlot = "single" | "start" | "end";
 
-const MODES: Array<{ id: Mode; label: string; eyebrow: string; description: string }> = [
-  { id: "text2video", label: "Text", eyebrow: "文字生视频", description: "只用一段描述，生成完整动态镜头。" },
-  { id: "image2video-first", label: "Image", eyebrow: "单图生视频", description: "让一张画面自然动起来，保持主体和构图。" },
-  { id: "image2video-first-last", label: "Reference", eyebrow: "首尾帧生视频", description: "指定起点和终点，生成连续的镜头变化。" },
+const MODES: Array<{ id: Mode; label: string; hint: string }> = [
+  { id: "text2video", label: "文生视频", hint: "由提示词生成镜头" },
+  { id: "image2video-first", label: "单图", hint: "以一张图片作为首帧" },
+  { id: "image2video-first-last", label: "首尾帧", hint: "以两张图片定义镜头变化" },
 ];
+
+const RATIOS: Ratio[] = ["16:9", "9:16", "4:3", "3:4", "1:1"];
 
 function readDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -39,6 +41,11 @@ export default function PublicH3Studio() {
   useEffect(() => () => {
     if (pollRef.current) clearInterval(pollRef.current);
   }, []);
+
+  function setImageUrl(slot: ImageSlot, value: string) {
+    setImages((prev) => ({ ...prev, [slot]: value }));
+    setPreviews((prev) => ({ ...prev, [slot]: value }));
+  }
 
   async function uploadImage(slot: ImageSlot, file: File) {
     if (!file.type.startsWith("image/")) {
@@ -88,19 +95,18 @@ export default function PublicH3Studio() {
       setStatus("视频已生成");
       setBusy(false);
       return true;
-    } else {
-      setStatus("H3 正在生成中，请保持页面打开…");
-      return false;
     }
+    setStatus("H3 正在生成中，请保持页面打开…");
+    return false;
   }
 
   async function generate() {
     if (!prompt.trim()) {
-      setError("请先填写视频描述");
+      setError("请先填写镜头描述");
       return;
     }
     if (mode === "image2video-first" && !images.single) {
-      setError("请上传或填写一张参考图");
+      setError("单图模式需要一张参考图");
       return;
     }
     if (mode === "image2video-first-last" && (!images.start || !images.end)) {
@@ -112,12 +118,7 @@ export default function PublicH3Studio() {
     setVideoUrl("");
     setStatus("正在提交到 AutoDL…");
     try {
-      const body: Record<string, unknown> = {
-        mode,
-        prompt: prompt.trim(),
-        duration,
-        videoAspectRatio: ratio,
-      };
+      const body: Record<string, unknown> = { mode, prompt: prompt.trim(), duration, videoAspectRatio: ratio };
       if (mode === "image2video-first") body.imageUrl = images.single;
       if (mode === "image2video-first-last") {
         body.startImageUrl = images.start;
@@ -163,96 +164,155 @@ export default function PublicH3Studio() {
     setBusy(false);
   }
 
-  const slot = (name: ImageSlot, label: string) => (
-    <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <span className="text-sm font-medium text-white">{label}</span>
-        {previews[name] && <button type="button" className="text-xs text-slate-400 hover:text-white" onClick={() => clearSlot(name)}>移除</button>}
+  const referenceSlot = (slot: ImageSlot, label: string) => (
+    <section className="border border-[#1a2744] bg-[#070f24] p-2">
+      <div className="mb-2 flex items-center justify-between gap-2 text-[12px] text-[#c7d8fb]">
+        <span>{label}</span>
+        {previews[slot] && <button type="button" className="text-[#6f86b6] hover:text-white" onClick={() => clearSlot(slot)}>清除</button>}
       </div>
-      <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-xl border border-dashed border-white/15 bg-black/20">
-        {previews[name] ? <img src={previews[name]} alt="" className="h-full w-full object-contain" /> : <span className="text-xs text-slate-500">尚未选择图片</span>}
-        <label className="absolute bottom-2 right-2 cursor-pointer rounded-lg bg-black/70 px-3 py-1.5 text-xs text-white hover:bg-black/90">
-          上传图片
-          <input type="file" accept="image/*" className="hidden" onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void uploadImage(name, file);
-            event.currentTarget.value = "";
-          }} />
+      <div className="relative flex aspect-video items-center justify-center overflow-hidden border border-dashed border-[#2b416e] bg-[#091127]">
+        {previews[slot] ? <img src={previews[slot]} alt="" className="h-full w-full object-contain" /> : <span className="text-[11px] text-[#60759f]">未选择图片</span>}
+        <label className="absolute bottom-2 right-2 cursor-pointer bg-[#12264f] px-2 py-1 text-[11px] text-[#dbe9ff] hover:bg-[#1b4ea4]">
+          上传
+          <input
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void uploadImage(slot, file);
+              event.currentTarget.value = "";
+            }}
+          />
         </label>
       </div>
-      <input className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white outline-none placeholder:text-slate-600" value={images[name].startsWith("data:") ? "" : images[name]} onChange={(event) => {
-        setImages((prev) => ({ ...prev, [name]: event.target.value }));
-        setPreviews((prev) => ({ ...prev, [name]: event.target.value }));
-      }} placeholder="或粘贴图片 URL" />
-    </div>
+      <input
+        className="mt-2 w-full border border-[#1a2744] bg-[#091127] px-2 py-2 text-[11px] text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]"
+        value={images[slot].startsWith("data:") ? "" : images[slot]}
+        onChange={(event) => setImageUrl(slot, event.target.value)}
+        placeholder="粘贴图片 URL"
+      />
+    </section>
   );
 
+  const selectedMode = MODES.find((item) => item.id === mode)!;
+
   return (
-    <main className="min-h-screen bg-stage px-4 py-6 text-white sm:px-6 lg:px-10">
-      <div className="mx-auto max-w-7xl">
-        <header className="mb-8 flex flex-col gap-5 border-b border-white/10 pb-6 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="section-kicker">PUBLIC H3 STUDIO</p>
-            <h1 className="mt-3 text-3xl font-semibold tracking-tight sm:text-5xl">MiniMax H3 视频生成</h1>
-            <p className="mt-3 max-w-2xl text-sm leading-7 text-stage-soft">直接使用 RTX 4090 上的 H3，把文字、单张图片或首尾帧变成动态镜头。</p>
+    <main className="min-h-screen bg-[#030814] text-white">
+      <header className="border-b border-[#1a2744] bg-[#070f24]">
+        <div className="mx-auto flex min-h-16 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="grid h-9 w-9 place-items-center border border-[#467cff] bg-[#12306d] text-sm font-semibold text-[#e5f0ff]">H3</div>
+            <div>
+              <div className="text-sm font-semibold text-[#f2f7ff]">叮咛短剧 · H3 工作台</div>
+              <div className="mt-0.5 text-[11px] text-[#6f86b6]">MiniMax H3 · AutoDL RTX 4090</div>
+            </div>
           </div>
-          <div className="rounded-2xl border border-emerald-400/20 bg-emerald-400/10 px-4 py-3 text-xs leading-6 text-emerald-100">无需登录 · 结果仅在当前页面展示</div>
-        </header>
-
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(340px,0.8fr)]">
-          <section className="glass-card">
-            <div className="mb-5 grid gap-2 sm:grid-cols-3">
-              {MODES.map((item) => (
-                <button key={item.id} type="button" data-selected={mode === item.id} className="glass-option text-left" onClick={() => { setMode(item.id); setError(""); setVideoUrl(""); }}>
-                  <span className="text-xs uppercase tracking-[0.15em] text-stage-cyan">{item.label}</span>
-                  <span className="mt-2 block font-medium text-white">{item.eyebrow}</span>
-                  <span className="mt-1 block text-xs leading-5 text-stage-soft">{item.description}</span>
-                </button>
-              ))}
-            </div>
-
-            <label className="field-label" htmlFor="h3-prompt">视频描述</label>
-            <textarea id="h3-prompt" className="input min-h-44 resize-y" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="例如：黄昏时分，少女沿着海边慢慢奔跑，镜头从侧面平滑跟拍，发丝被海风吹起，电影感自然光。" />
-
-            <div className="mt-5 grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="field-label">画面比例</label>
-                <div className="flex flex-wrap gap-2">
-                  {(["16:9", "9:16", "4:3", "3:4", "1:1"] as Ratio[]).map((item) => <button key={item} type="button" data-selected={ratio === item} className="glass-pill text-sm" onClick={() => setRatio(item)}>{item}</button>)}
-                </div>
-              </div>
-              <div>
-                <label className="field-label">时长：{duration} 秒</label>
-                <input type="range" min={2} max={10} value={duration} onChange={(event) => setDuration(Number(event.target.value))} className="mt-2 w-full accent-sky-400" />
-                <p className="mt-2 text-xs text-stage-soft">最终帧数由 H3 工作流节点决定。</p>
-              </div>
-            </div>
-
-            {mode === "image2video-first" && <div className="mt-5">{slot("single", "参考图片")}</div>}
-            {mode === "image2video-first-last" && <div className="mt-5 grid gap-4 sm:grid-cols-2">{slot("start", "首帧图片")}{slot("end", "尾帧图片")}</div>}
-
-            <label className="field-label mt-5" htmlFor="h3-camera">运镜补充（可选）</label>
-            <input id="h3-camera" className="input" value={camera} onChange={(event) => setCamera(event.target.value)} placeholder="例如：镜头缓慢推近，最后停在人物眼睛的特写" />
-
-            <div className="mt-6 flex flex-wrap gap-3">
-              <button type="button" className="btn-primary min-w-40" disabled={busy} onClick={() => void generate()}>{busy ? "生成中…" : "生成视频"}</button>
-              <button type="button" className="btn-secondary" disabled={busy} onClick={reset}>清空</button>
-            </div>
-            {status && <div className="mt-4 rounded-xl border border-sky-400/20 bg-sky-400/10 px-4 py-3 text-sm text-sky-100">{status}{taskId && <span className="ml-2 text-xs text-sky-200/60">任务 {taskId.slice(0, 10)}…</span>}</div>}
-            {error && <div className="mt-4 rounded-xl border border-rose-400/25 bg-rose-400/10 px-4 py-3 text-sm leading-6 text-rose-100">{error}</div>}
-          </section>
-
-          <section className="glass-card flex min-h-[420px] flex-col">
-            <div className="flex items-start justify-between gap-4">
-              <div><p className="section-kicker">OUTPUT</p><h2 className="mt-2 text-xl font-semibold">视频结果</h2></div>
-              {videoUrl && <a href={videoUrl} download className="btn-secondary px-3 py-2 text-xs">下载视频</a>}
-            </div>
-            <div className="mt-5 flex min-h-[340px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-black/30">
-              {videoUrl ? <video src={videoUrl} controls playsInline className="max-h-[65vh] w-full object-contain" /> : <div className="px-8 text-center text-sm leading-7 text-stage-soft">生成完成后，视频会显示在这里。<br />你可以继续调整提示词并重新生成。</div>}
-            </div>
-          </section>
+          <div className="hidden items-center gap-2 text-[11px] text-[#8ecca8] sm:flex">
+            <span className="h-2 w-2 bg-[#50c878]" />
+            H3 服务已接入
+          </div>
         </div>
-        <footer className="mt-6 text-xs leading-6 text-stage-soft">当前页面直接连接叮咛短剧服务器配置的 MiniMax H3。请勿关闭服务端 SSH 隧道或 ComfyUI。</footer>
+      </header>
+
+      <div className="mx-auto max-w-[1600px] px-3 py-3 sm:px-4 sm:py-4">
+        <div className="grid overflow-hidden border border-[#1a2744] bg-[#050c1d] xl:grid-cols-[268px_minmax(0,1fr)_330px]">
+          <aside className="border-b border-[#1a2744] bg-[#071027] p-3 xl:border-b-0 xl:border-r">
+            <div className="mb-4">
+              <label className="mb-1 block text-[11px] text-[#9fb4df]">模型</label>
+              <div className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm text-[#e7f0ff]">MiniMax H3（本地 RTX 4090）</div>
+            </div>
+
+            <div className="mb-4">
+              <label className="mb-1 block text-[11px] text-[#9fb4df]">生成模式</label>
+              <div className="grid grid-cols-3 gap-1">
+                {MODES.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`px-2 py-2 text-[12px] ${mode === item.id ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`}
+                    onClick={() => {
+                      setMode(item.id);
+                      setError("");
+                      setVideoUrl("");
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[11px] leading-5 text-[#6f86b6]">{selectedMode.hint}</p>
+            </div>
+
+            <div className="mb-4">
+              <label className="mb-1 block text-[11px] text-[#9fb4df]">画幅比例</label>
+              <div className="flex flex-wrap gap-1">
+                {RATIOS.map((item) => (
+                  <button key={item} type="button" className={`px-2 py-1 text-[12px] ${ratio === item ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`} onClick={() => setRatio(item)}>{item}</button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mb-4">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-[#9fb4df]"><span>时长</span><span>{duration}s</span></div>
+              <input type="range" min={2} max={10} value={duration} onChange={(event) => setDuration(Number(event.target.value))} className="w-full accent-[#6fa5ff]" />
+              <p className="mt-1 text-[10px] leading-5 text-[#60759f]">帧数和最终尺寸以 H3 工作流为准。</p>
+            </div>
+
+            <div className="border-t border-[#1a2744] pt-3">
+              <label className="mb-1 block text-[11px] text-[#9fb4df]">运镜补充</label>
+              <textarea className="h-20 w-full resize-none border border-[#1a2744] bg-[#070f24] p-2 text-[12px] leading-5 text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]" value={camera} onChange={(event) => setCamera(event.target.value)} placeholder="例如：缓慢推近、侧面跟拍、环绕人物" />
+            </div>
+          </aside>
+
+          <section className="flex min-h-[620px] flex-col bg-[#050b1a]">
+            <div className="flex items-center justify-between border-b border-[#1a2744] bg-[#071027] px-3 py-2">
+              <div className="flex items-center gap-2 text-[12px]"><span className="bg-[#2c6cff] px-2 py-1 text-white">视频生成</span><span className="text-[#8fa5cf]">{selectedMode.label}</span></div>
+              {taskId && <span className="max-w-36 truncate text-[10px] text-[#60759f]">任务 {taskId}</span>}
+            </div>
+            <div className="flex flex-1 items-center justify-center p-3 sm:p-5">
+              <div className="relative flex aspect-video w-full max-w-5xl items-center justify-center overflow-hidden border border-[#1a2744] bg-[#030713] shadow-[0_18px_56px_rgba(0,0,0,0.42)]">
+                {videoUrl ? (
+                  <video src={videoUrl} controls playsInline className="h-full w-full object-contain" />
+                ) : busy ? (
+                  <div className="flex flex-col items-center gap-4 text-center">
+                    <span className="h-8 w-8 animate-spin border-2 border-[#74a7ff] border-t-transparent" />
+                    <div><p className="text-sm text-[#e7f0ff]">H3 正在渲染镜头</p><p className="mt-1 text-[11px] text-[#6f86b6]">4090 正在执行 ComfyUI 工作流</p></div>
+                  </div>
+                ) : (
+                  <div className="max-w-sm px-6 text-center">
+                    <div className="mx-auto grid h-12 w-12 place-items-center border border-[#2b416e] bg-[#091127] text-[#80b2ff]">▶</div>
+                    <p className="mt-4 text-sm text-[#dbe9ff]">镜头预览区</p>
+                    <p className="mt-2 text-[12px] leading-6 text-[#6f86b6]">填写描述、设置画幅和参考图后，生成结果会在此处播放。</p>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="border-t border-[#1a2744] bg-[#071027] p-3">
+              <label className="mb-2 block text-[12px] text-[#9fb4df]">镜头描述</label>
+              <textarea className="h-28 w-full resize-y border border-[#1a2744] bg-[#070f24] p-3 text-sm leading-6 text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="描述主体、动作、环境、光线与镜头节奏。例如：黄昏的海边，少女沿着沙滩奔跑，侧面跟拍，发丝被海风吹起，自然电影光。" />
+              {status && <div className="mt-2 border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">{status}</div>}
+              {error && <div className="mt-2 border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-[11px] leading-5 text-rose-100">{error}</div>}
+            </div>
+          </section>
+
+          <aside className="border-t border-[#1a2744] bg-[#071027] p-3 xl:border-l xl:border-t-0">
+            <div className="mb-3 flex items-center justify-between"><span className="text-[12px] text-[#c7d8fb]">参考图</span><span className="text-[10px] text-[#60759f]">{mode === "text2video" ? "当前无需图片" : "支持上传或 URL"}</span></div>
+            {mode === "text2video" && <div className="flex aspect-video items-center justify-center border border-dashed border-[#2b416e] bg-[#070f24] text-[11px] text-[#60759f]">文生视频模式不需要参考图</div>}
+            {mode === "image2video-first" && referenceSlot("single", "单图首帧")}
+            {mode === "image2video-first-last" && <div className="space-y-3">{referenceSlot("start", "首帧")}{referenceSlot("end", "尾帧")}</div>}
+
+            <div className="mt-4 border-t border-[#1a2744] pt-3">
+              <div className="mb-2 text-[12px] text-[#c7d8fb]">生成操作</div>
+              <button type="button" className="w-full bg-[#2c6cff] px-3 py-2.5 text-sm font-medium text-white hover:bg-[#3d78ff] disabled:cursor-not-allowed disabled:bg-[#1a315d] disabled:text-[#7890b8]" disabled={busy} onClick={() => void generate()}>{busy ? "正在生成…" : "生成视频"}</button>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button type="button" className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-[12px] text-[#dbe9ff] hover:bg-[#18366d] disabled:opacity-50" disabled={busy} onClick={reset}>清空参数</button>
+                {videoUrl ? <a href={videoUrl} download className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-center text-[12px] text-[#dbe9ff] hover:bg-[#18366d]">下载视频</a> : <span className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-center text-[12px] text-[#52678f]">等待结果</span>}
+              </div>
+            </div>
+            <div className="mt-4 border border-[#1a2744] bg-[#070f24] px-3 py-2 text-[11px] leading-5 text-[#6f86b6]">无需登录。生成请求将通过叮咛短剧服务器转发至 AutoDL 的 H3 工作流。</div>
+          </aside>
+        </div>
       </div>
     </main>
   );
