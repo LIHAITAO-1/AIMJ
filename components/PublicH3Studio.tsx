@@ -14,6 +14,12 @@ const MODES: Array<{ id: Mode; label: string; hint: string }> = [
 
 const RATIOS: Ratio[] = ["16:9", "9:16", "4:3", "3:4", "1:1"];
 
+function formatElapsed(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(remainingSeconds).padStart(2, "0")}`;
+}
+
 function readDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -36,11 +42,23 @@ export default function PublicH3Studio() {
   const [error, setError] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
   const [taskId, setTaskId] = useState("");
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startedAtRef = useRef<number | null>(null);
 
   useEffect(() => () => {
     if (pollRef.current) clearInterval(pollRef.current);
+    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
   }, []);
+
+  function stopElapsedTimer(): number {
+    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    elapsedTimerRef.current = null;
+    const elapsed = startedAtRef.current ? Math.floor((Date.now() - startedAtRef.current) / 1000) : 0;
+    setElapsedSeconds(elapsed);
+    return elapsed;
+  }
 
   function setImageUrl(slot: ImageSlot, value: string) {
     setImages((prev) => ({ ...prev, [slot]: value }));
@@ -91,8 +109,9 @@ export default function PublicH3Studio() {
     if (data.status === "ready" && data.videoUrl) {
       if (pollRef.current) clearInterval(pollRef.current);
       pollRef.current = null;
+      const elapsed = stopElapsedTimer();
       setVideoUrl(data.videoUrl);
-      setStatus("视频已生成");
+      setStatus(`视频已生成，运行时间 ${formatElapsed(elapsed)}`);
       setBusy(false);
       return true;
     }
@@ -117,6 +136,12 @@ export default function PublicH3Studio() {
     setError("");
     setVideoUrl("");
     setStatus("正在提交到 AutoDL…");
+    startedAtRef.current = Date.now();
+    setElapsedSeconds(0);
+    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    elapsedTimerRef.current = setInterval(() => {
+      if (startedAtRef.current) setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current) / 1000));
+    }, 1000);
     try {
       const body: Record<string, unknown> = { mode, prompt: prompt.trim(), duration, videoAspectRatio: ratio };
       if (mode === "image2video-first") body.imageUrl = images.single;
@@ -139,12 +164,14 @@ export default function PublicH3Studio() {
           void pollResult(data.taskId).catch((pollError) => {
             if (pollRef.current) clearInterval(pollRef.current);
             pollRef.current = null;
+            stopElapsedTimer();
             setBusy(false);
             setError(pollError instanceof Error ? pollError.message : "视频生成失败");
           });
         }, 4000);
       }
     } catch (generationError) {
+      stopElapsedTimer();
       setBusy(false);
       setError(generationError instanceof Error ? generationError.message : "视频生成失败");
     }
@@ -153,6 +180,8 @@ export default function PublicH3Studio() {
   function reset() {
     if (pollRef.current) clearInterval(pollRef.current);
     pollRef.current = null;
+    stopElapsedTimer();
+    startedAtRef.current = null;
     setPrompt("");
     setCamera("");
     setImages({ single: "", start: "", end: "" });
@@ -166,13 +195,13 @@ export default function PublicH3Studio() {
 
   const referenceSlot = (slot: ImageSlot, label: string) => (
     <section className="border border-[#1a2744] bg-[#070f24] p-2">
-      <div className="mb-2 flex items-center justify-between gap-2 text-[12px] text-[#c7d8fb]">
+      <div className="mb-2 flex items-center justify-between gap-2 text-sm text-[#c7d8fb]">
         <span>{label}</span>
         {previews[slot] && <button type="button" className="text-[#6f86b6] hover:text-white" onClick={() => clearSlot(slot)}>清除</button>}
       </div>
       <div className="relative flex aspect-video items-center justify-center overflow-hidden border border-dashed border-[#2b416e] bg-[#091127]">
-        {previews[slot] ? <img src={previews[slot]} alt="" className="h-full w-full object-contain" /> : <span className="text-[11px] text-[#60759f]">未选择图片</span>}
-        <label className="absolute bottom-2 right-2 cursor-pointer bg-[#12264f] px-2 py-1 text-[11px] text-[#dbe9ff] hover:bg-[#1b4ea4]">
+        {previews[slot] ? <img src={previews[slot]} alt="" className="h-full w-full object-contain" /> : <span className="text-xs text-[#60759f]">未选择图片</span>}
+        <label className="absolute bottom-2 right-2 cursor-pointer bg-[#12264f] px-2 py-1 text-xs text-[#dbe9ff] hover:bg-[#1b4ea4]">
           上传
           <input
             type="file"
@@ -187,7 +216,7 @@ export default function PublicH3Studio() {
         </label>
       </div>
       <input
-        className="mt-2 w-full border border-[#1a2744] bg-[#091127] px-2 py-2 text-[11px] text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]"
+        className="mt-2 w-full border border-[#1a2744] bg-[#091127] px-2 py-2 text-xs text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]"
         value={images[slot].startsWith("data:") ? "" : images[slot]}
         onChange={(event) => setImageUrl(slot, event.target.value)}
         placeholder="粘贴图片 URL"
@@ -200,37 +229,37 @@ export default function PublicH3Studio() {
   return (
     <main className="min-h-screen bg-[#030814] text-white">
       <header className="border-b border-[#1a2744] bg-[#070f24]">
-        <div className="mx-auto flex min-h-16 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="flex min-h-16 items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="grid h-9 w-9 place-items-center border border-[#467cff] bg-[#12306d] text-sm font-semibold text-[#e5f0ff]">H3</div>
+            <div className="grid h-9 w-9 place-items-center border border-[#467cff] bg-[#12306d] text-base font-semibold text-[#e5f0ff]">H3</div>
             <div>
-              <div className="text-sm font-semibold text-[#f2f7ff]">叮咛短剧 · H3 工作台</div>
-              <div className="mt-0.5 text-[11px] text-[#6f86b6]">MiniMax H3 · AutoDL RTX 4090</div>
+              <div className="text-base font-semibold text-[#f2f7ff]">叮咛短剧 · H3 工作台</div>
+              <div className="mt-0.5 text-xs text-[#6f86b6]">MiniMax H3 · AutoDL RTX 4090</div>
             </div>
           </div>
-          <div className="hidden items-center gap-2 text-[11px] text-[#8ecca8] sm:flex">
+          <div className="hidden items-center gap-2 text-xs text-[#8ecca8] sm:flex">
             <span className="h-2 w-2 bg-[#50c878]" />
             H3 服务已接入
           </div>
         </div>
       </header>
 
-      <div className="mx-auto max-w-[1600px] px-3 py-3 sm:px-4 sm:py-4">
+      <div className="w-full px-3 py-3 sm:px-4 sm:py-4">
         <div className="grid overflow-hidden border border-[#1a2744] bg-[#050c1d] xl:grid-cols-[268px_minmax(0,1fr)_330px]">
           <aside className="border-b border-[#1a2744] bg-[#071027] p-3 xl:border-b-0 xl:border-r">
             <div className="mb-4">
-              <label className="mb-1 block text-[11px] text-[#9fb4df]">模型</label>
-              <div className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm text-[#e7f0ff]">MiniMax H3（本地 RTX 4090）</div>
+              <label className="mb-1 block text-xs text-[#9fb4df]">模型</label>
+              <div className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-base text-[#e7f0ff]">MiniMax H3（本地 RTX 4090）</div>
             </div>
 
             <div className="mb-4">
-              <label className="mb-1 block text-[11px] text-[#9fb4df]">生成模式</label>
+              <label className="mb-1 block text-xs text-[#9fb4df]">生成模式</label>
               <div className="grid grid-cols-3 gap-1">
                 {MODES.map((item) => (
                   <button
                     key={item.id}
                     type="button"
-                    className={`px-2 py-2 text-[12px] ${mode === item.id ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`}
+                    className={`px-2 py-2 text-sm ${mode === item.id ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`}
                     onClick={() => {
                       setMode(item.id);
                       setError("");
@@ -241,34 +270,34 @@ export default function PublicH3Studio() {
                   </button>
                 ))}
               </div>
-              <p className="mt-2 text-[11px] leading-5 text-[#6f86b6]">{selectedMode.hint}</p>
+              <p className="mt-2 text-xs leading-5 text-[#6f86b6]">{selectedMode.hint}</p>
             </div>
 
             <div className="mb-4">
-              <label className="mb-1 block text-[11px] text-[#9fb4df]">画幅比例</label>
+              <label className="mb-1 block text-xs text-[#9fb4df]">画幅比例</label>
               <div className="flex flex-wrap gap-1">
                 {RATIOS.map((item) => (
-                  <button key={item} type="button" className={`px-2 py-1 text-[12px] ${ratio === item ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`} onClick={() => setRatio(item)}>{item}</button>
+                  <button key={item} type="button" className={`px-2 py-1 text-sm ${ratio === item ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`} onClick={() => setRatio(item)}>{item}</button>
                 ))}
               </div>
             </div>
 
             <div className="mb-4">
-              <div className="mb-1 flex items-center justify-between text-[11px] text-[#9fb4df]"><span>时长</span><span>{duration}s</span></div>
+              <div className="mb-1 flex items-center justify-between text-xs text-[#9fb4df]"><span>时长</span><span>{duration}s</span></div>
               <input type="range" min={4} max={15} value={duration} onChange={(event) => setDuration(Number(event.target.value))} className="w-full accent-[#6fa5ff]" />
-              <p className="mt-1 text-[10px] leading-5 text-[#60759f]">H3 支持 4-15 秒；帧数和最终尺寸以工作流为准。</p>
+              <p className="mt-1 text-xs leading-5 text-[#60759f]">H3 支持 4-15 秒；帧数和最终尺寸以工作流为准。</p>
             </div>
 
             <div className="border-t border-[#1a2744] pt-3">
-              <label className="mb-1 block text-[11px] text-[#9fb4df]">运镜补充</label>
-              <textarea className="h-20 w-full resize-none border border-[#1a2744] bg-[#070f24] p-2 text-[12px] leading-5 text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]" value={camera} onChange={(event) => setCamera(event.target.value)} placeholder="例如：缓慢推近、侧面跟拍、环绕人物" />
+              <label className="mb-1 block text-xs text-[#9fb4df]">运镜补充</label>
+              <textarea className="h-20 w-full resize-none border border-[#1a2744] bg-[#070f24] p-2 text-sm leading-5 text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]" value={camera} onChange={(event) => setCamera(event.target.value)} placeholder="例如：缓慢推近、侧面跟拍、环绕人物" />
             </div>
           </aside>
 
           <section className="flex min-h-[620px] flex-col bg-[#050b1a]">
             <div className="flex items-center justify-between border-b border-[#1a2744] bg-[#071027] px-3 py-2">
-              <div className="flex items-center gap-2 text-[12px]"><span className="bg-[#2c6cff] px-2 py-1 text-white">视频生成</span><span className="text-[#8fa5cf]">{selectedMode.label}</span></div>
-              {taskId && <span className="max-w-36 truncate text-[10px] text-[#60759f]">任务 {taskId}</span>}
+              <div className="flex items-center gap-2 text-sm"><span className="bg-[#2c6cff] px-2 py-1 text-white">视频生成</span><span className="text-[#8fa5cf]">{selectedMode.label}</span></div>
+              {taskId && <span className="max-w-36 truncate text-xs text-[#60759f]">任务 {taskId}</span>}
             </div>
             <div className="flex flex-1 items-center justify-center p-3 sm:p-5">
               <div className="relative flex aspect-video w-full max-w-5xl items-center justify-center overflow-hidden border border-[#1a2744] bg-[#030713] shadow-[0_18px_56px_rgba(0,0,0,0.42)]">
@@ -277,40 +306,40 @@ export default function PublicH3Studio() {
                 ) : busy ? (
                   <div className="flex flex-col items-center gap-4 text-center">
                     <span className="h-8 w-8 animate-spin border-2 border-[#74a7ff] border-t-transparent" />
-                    <div><p className="text-sm text-[#e7f0ff]">H3 正在渲染镜头</p><p className="mt-1 text-[11px] text-[#6f86b6]">4090 正在执行 ComfyUI 工作流</p></div>
+                    <div><p className="text-base text-[#e7f0ff]">H3 正在渲染镜头</p><p className="mt-1 text-sm text-[#6f86b6]">已运行 {formatElapsed(elapsedSeconds)} · 4090 正在执行 ComfyUI 工作流</p></div>
                   </div>
                 ) : (
                   <div className="max-w-sm px-6 text-center">
                     <div className="mx-auto grid h-12 w-12 place-items-center border border-[#2b416e] bg-[#091127] text-[#80b2ff]">▶</div>
-                    <p className="mt-4 text-sm text-[#dbe9ff]">镜头预览区</p>
-                    <p className="mt-2 text-[12px] leading-6 text-[#6f86b6]">填写描述、设置画幅和参考图后，生成结果会在此处播放。</p>
+                    <p className="mt-4 text-base text-[#dbe9ff]">镜头预览区</p>
+                    <p className="mt-2 text-sm leading-6 text-[#6f86b6]">填写描述、设置画幅和参考图后，生成结果会在此处播放。</p>
                   </div>
                 )}
               </div>
             </div>
             <div className="border-t border-[#1a2744] bg-[#071027] p-3">
-              <label className="mb-2 block text-[12px] text-[#9fb4df]">镜头描述</label>
-              <textarea className="h-28 w-full resize-y border border-[#1a2744] bg-[#070f24] p-3 text-sm leading-6 text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="描述主体、动作、环境、光线与镜头节奏。例如：黄昏的海边，少女沿着沙滩奔跑，侧面跟拍，发丝被海风吹起，自然电影光。" />
-              {status && <div className="mt-2 border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">{status}</div>}
-              {error && <div className="mt-2 border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-[11px] leading-5 text-rose-100">{error}</div>}
+              <label className="mb-2 block text-sm text-[#9fb4df]">镜头描述</label>
+              <textarea className="h-28 w-full resize-y border border-[#1a2744] bg-[#070f24] p-3 text-base leading-6 text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="描述主体、动作、环境、光线与镜头节奏。例如：黄昏的海边，少女沿着沙滩奔跑，侧面跟拍，发丝被海风吹起，自然电影光。" />
+              {status && <div className="mt-2 border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">{status}</div>}
+              {error && <div className="mt-2 border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-xs leading-5 text-rose-100">{error}</div>}
             </div>
           </section>
 
           <aside className="border-t border-[#1a2744] bg-[#071027] p-3 xl:border-l xl:border-t-0">
-            <div className="mb-3 flex items-center justify-between"><span className="text-[12px] text-[#c7d8fb]">参考图</span><span className="text-[10px] text-[#60759f]">{mode === "text2video" ? "当前无需图片" : "支持上传或 URL"}</span></div>
-            {mode === "text2video" && <div className="flex aspect-video items-center justify-center border border-dashed border-[#2b416e] bg-[#070f24] text-[11px] text-[#60759f]">文生视频模式不需要参考图</div>}
+            <div className="mb-3 flex items-center justify-between"><span className="text-sm text-[#c7d8fb]">参考图</span><span className="text-xs text-[#60759f]">{mode === "text2video" ? "当前无需图片" : "支持上传或 URL"}</span></div>
+            {mode === "text2video" && <div className="flex aspect-video items-center justify-center border border-dashed border-[#2b416e] bg-[#070f24] text-xs text-[#60759f]">文生视频模式不需要参考图</div>}
             {mode === "image2video-first" && referenceSlot("single", "单图首帧")}
             {mode === "image2video-first-last" && <div className="space-y-3">{referenceSlot("start", "首帧")}{referenceSlot("end", "尾帧")}</div>}
 
             <div className="mt-4 border-t border-[#1a2744] pt-3">
-              <div className="mb-2 text-[12px] text-[#c7d8fb]">生成操作</div>
-              <button type="button" className="w-full bg-[#2c6cff] px-3 py-2.5 text-sm font-medium text-white hover:bg-[#3d78ff] disabled:cursor-not-allowed disabled:bg-[#1a315d] disabled:text-[#7890b8]" disabled={busy} onClick={() => void generate()}>{busy ? "正在生成…" : "生成视频"}</button>
+              <div className="mb-2 text-sm text-[#c7d8fb]">生成操作</div>
+              <button type="button" className="w-full bg-[#2c6cff] px-3 py-2.5 text-base font-medium text-white hover:bg-[#3d78ff] disabled:cursor-not-allowed disabled:bg-[#1a315d] disabled:text-[#7890b8]" disabled={busy} onClick={() => void generate()}>{busy ? `正在生成 ${formatElapsed(elapsedSeconds)}` : "生成视频"}</button>
               <div className="mt-2 grid grid-cols-2 gap-2">
-                <button type="button" className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-[12px] text-[#dbe9ff] hover:bg-[#18366d] disabled:opacity-50" disabled={busy} onClick={reset}>清空参数</button>
-                {videoUrl ? <a href={videoUrl} download className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-center text-[12px] text-[#dbe9ff] hover:bg-[#18366d]">下载视频</a> : <span className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-center text-[12px] text-[#52678f]">等待结果</span>}
+                <button type="button" className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:opacity-50" disabled={busy} onClick={reset}>清空参数</button>
+                {videoUrl ? <a href={videoUrl} download className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-center text-sm text-[#dbe9ff] hover:bg-[#18366d]">下载视频</a> : <span className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-center text-sm text-[#52678f]">等待结果</span>}
               </div>
             </div>
-            <div className="mt-4 border border-[#1a2744] bg-[#070f24] px-3 py-2 text-[11px] leading-5 text-[#6f86b6]">无需登录。生成请求将通过叮咛短剧服务器转发至 AutoDL 的 H3 工作流。</div>
+            <div className="mt-4 border border-[#1a2744] bg-[#070f24] px-3 py-2 text-xs leading-5 text-[#6f86b6]">无需登录。生成请求将通过叮咛短剧服务器转发至 AutoDL 的 H3 工作流。</div>
           </aside>
         </div>
       </div>
