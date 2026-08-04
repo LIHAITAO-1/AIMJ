@@ -229,7 +229,7 @@ export default function PublicH3Studio() {
   return (
     <main className="min-h-screen bg-[#030814] text-white">
       <header className="border-b border-[#1a2744] bg-[#070f24]">
-        <div className="flex min-h-16 items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="mx-auto flex min-h-16 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="grid h-9 w-9 place-items-center border border-[#467cff] bg-[#12306d] text-base font-semibold text-[#e5f0ff]">H3</div>
             <div>
@@ -244,7 +244,7 @@ export default function PublicH3Studio() {
         </div>
       </header>
 
-      <div className="w-full px-3 py-3 sm:px-4 sm:py-4">
+      <div className="mx-auto max-w-[1600px] px-3 py-3 sm:px-4 sm:py-4">
         <div className="grid overflow-hidden border border-[#1a2744] bg-[#050c1d] xl:grid-cols-[268px_minmax(0,1fr)_330px]">
           <aside className="border-b border-[#1a2744] bg-[#071027] p-3 xl:border-b-0 xl:border-r">
             <div className="mb-4">

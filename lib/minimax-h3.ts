@@ -137,7 +137,31 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
           ? [576, 576]
           : [864, 480];
 
+  // Official H3 workflows derive `length` from a PrimitiveFloat through a
+  // math node. Follow that link instead of relying on a node title or ID.
+  const durationNodeIds = new Set<string>();
+  const visitedDurationNodes = new Set<string>();
+  const findDurationNodes = (value: unknown): void => {
+    if (!Array.isArray(value) || typeof value[0] !== "string") return;
+    const nodeId = value[0];
+    if (visitedDurationNodes.has(nodeId)) return;
+    visitedDurationNodes.add(nodeId);
+    const node = workflow[nodeId];
+    if (!node || typeof node !== "object") return;
+    const inputs = (node.inputs ||= {}) as Record<string, unknown>;
+    if (String(node.class_type || "") === "PrimitiveFloat" && "value" in inputs) {
+      durationNodeIds.add(nodeId);
+      return;
+    }
+    for (const input of Object.values(inputs)) findDurationNodes(input);
+  };
+
   for (const node of Object.values(workflow)) {
+    if (!node || typeof node !== "object" || !/MiniMaxH3/i.test(String(node.class_type || ""))) continue;
+    findDurationNodes((node.inputs as Record<string, unknown> | undefined)?.length);
+  }
+
+  for (const [nodeId, node] of Object.entries(workflow)) {
     if (!node || typeof node !== "object") continue;
     const inputs = (node.inputs ||= {}) as Record<string, unknown>;
     const classType = String(node.class_type || "");
@@ -159,6 +183,7 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
     if ("fps" in inputs) inputs.fps = 24;
     if ("num_frames" in inputs) inputs.num_frames = Math.max(17, duration * 24 + 1);
     if ("frames" in inputs && typeof inputs.frames === "number") inputs.frames = Math.max(17, duration * 24 + 1);
+    if (durationNodeIds.has(nodeId) && classType === "PrimitiveFloat") inputs.value = duration;
   }
 
   if (!promptSet) throw new Error("H3 API Format 工作流中没有找到 MiniMaxH3 prompt/text 输入");
