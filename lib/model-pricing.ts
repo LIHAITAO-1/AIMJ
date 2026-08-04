@@ -36,8 +36,8 @@ export function getMiniMaxBilledDurationSeconds(duration?: number): number {
 }
 
 export function getMiniMaxH3BilledDurationSeconds(duration?: number): number {
-  const rounded = Math.round(Number(duration) || 2);
-  return Math.max(2, Math.min(10, rounded));
+  const rounded = Math.round(Number(duration) || 4);
+  return Math.max(4, Math.min(15, rounded));
 }
 
 export function getSeedanceBilledDurationSeconds(duration?: number): number {

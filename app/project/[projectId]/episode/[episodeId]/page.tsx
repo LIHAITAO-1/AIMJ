@@ -209,8 +209,8 @@ function snapSeedanceUiDurationSec(sec: number): number {
 }
 
 function snapH3UiDurationSec(sec: number): number {
-  const n = Math.round(Number(sec) || 2);
-  return Math.max(2, Math.min(10, n));
+  const n = Math.round(Number(sec) || 4);
+  return Math.max(4, Math.min(15, n));
 }
 
 function coerceResolutionForVideoModel(videoModel: string, resolution: string | undefined): Resolution {
@@ -249,7 +249,7 @@ function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetState>): R
       : vm === MINIMAX_VIDEO_MODEL
         ? 6
         : vm === MINIMAX_H3_VIDEO_MODEL
-          ? 2
+          ? 4
         : isSeedanceVideoModel(vm)
           ? 5
         : 5;
@@ -2633,8 +2633,8 @@ export default function EpisodePage() {
                           <span className="text-[#9fb4df]">时长</span>
                           <input
                             type="range"
-                            min={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 6 : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL ? 2 : isSeedanceVideoModel(currentAsset.videoModel) ? 4 : 5}
-                            max={isSeedanceVideoModel(currentAsset.videoModel) ? 15 : 10}
+                            min={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 6 : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL ? 4 : isSeedanceVideoModel(currentAsset.videoModel) ? 4 : 5}
+                            max={currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL || isSeedanceVideoModel(currentAsset.videoModel) ? 15 : 10}
                             step={currentAsset.videoModel === MINIMAX_VIDEO_MODEL ? 4 : 1}
                             value={
                               currentAsset.videoModel === MINIMAX_VIDEO_MODEL
@@ -2663,7 +2663,7 @@ export default function EpisodePage() {
                           {currentAsset.videoModel === MINIMAX_VIDEO_MODEL
                             ? "MiniMax（海螺）多为 6s / 10s，更短按 6s。"
                             : currentAsset.videoModel === MINIMAX_H3_VIDEO_MODEL
-                              ? "H3 具体帧数和分辨率由你配置的 ComfyUI 工作流决定，网站会透传当前时长和比例。"
+                              ? "H3 支持 4-15 秒；具体帧数和分辨率由你配置的 ComfyUI 工作流决定，网站会透传当前时长和比例。"
                             : currentAsset.videoModel === SEEDANCE_MINI_VIDEO_MODEL
                               ? "Seedance 2 mini 支持 4-15s，当前按官方限制锁到 720P。"
                               : currentAsset.videoModel === SEEDANCE_PRO_VIDEO_MODEL

@@ -24,4 +24,4 @@ MINIMAX_H3_WORKFLOW_REFERENCE2VIDEO=deploy/workflows/MiniMax-H3-reference-to-vid
 
 配置完成后重启 Next.js，在项目的“制作 / 视频”面板选择 `MiniMax H3 (本地 RTX 4090)`。任务会进入 ComfyUI 队列，网站自动轮询并通过自己的媒体代理播放结果。
 
-工作流 API JSON 中需要保留 H3 prompt 节点（`prompt` 或 `text` 输入）以及图生视频需要的 `LoadImage` 节点。若工作流包含 `width`、`height`、`num_frames`、`fps` 或 `seed` 输入，网站会自动写入镜头参数；具体输出尺寸仍以工作流节点限制为准。
+工作流 API JSON 中需要保留 H3 prompt 节点（`prompt` 或 `text` 输入）以及图生视频需要的 `LoadImage` 节点。若工作流包含 `width`、`height`、`num_frames`、`fps` 或 `seed` 输入，网站会自动写入镜头参数；H3 时长统一限制为官方支持的 4-15 秒，具体输出尺寸仍以工作流节点限制为准。

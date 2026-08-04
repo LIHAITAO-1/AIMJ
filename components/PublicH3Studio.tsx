@@ -27,7 +27,7 @@ export default function PublicH3Studio() {
   const [mode, setMode] = useState<Mode>("text2video");
   const [prompt, setPrompt] = useState("");
   const [camera, setCamera] = useState("");
-  const [duration, setDuration] = useState(2);
+  const [duration, setDuration] = useState(4);
   const [ratio, setRatio] = useState<Ratio>("16:9");
   const [images, setImages] = useState<Record<ImageSlot, string>>({ single: "", start: "", end: "" });
   const [previews, setPreviews] = useState<Record<ImageSlot, string>>({ single: "", start: "", end: "" });
@@ -255,8 +255,8 @@ export default function PublicH3Studio() {
 
             <div className="mb-4">
               <div className="mb-1 flex items-center justify-between text-[11px] text-[#9fb4df]"><span>时长</span><span>{duration}s</span></div>
-              <input type="range" min={2} max={10} value={duration} onChange={(event) => setDuration(Number(event.target.value))} className="w-full accent-[#6fa5ff]" />
-              <p className="mt-1 text-[10px] leading-5 text-[#60759f]">帧数和最终尺寸以 H3 工作流为准。</p>
+              <input type="range" min={4} max={15} value={duration} onChange={(event) => setDuration(Number(event.target.value))} className="w-full accent-[#6fa5ff]" />
+              <p className="mt-1 text-[10px] leading-5 text-[#60759f]">H3 支持 4-15 秒；帧数和最终尺寸以工作流为准。</p>
             </div>
 
             <div className="border-t border-[#1a2744] pt-3">

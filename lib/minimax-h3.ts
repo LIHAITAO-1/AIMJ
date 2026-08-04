@@ -124,7 +124,8 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
   let promptSet = false;
   let imageIndex = 0;
   const seed = Math.floor(Math.random() * 2 ** 32);
-  const duration = Math.max(2, Math.min(10, Math.round(input.duration || 2)));
+  // H3 官方开源模型支持 4-15 秒输出，统一在服务端约束请求范围。
+  const duration = Math.max(4, Math.min(15, Math.round(input.duration || 4)));
   const aspect = String(input.videoAspectRatio || process.env.MINIMAX_H3_ASPECT_RATIO || "16:9");
   const [width, height] = aspect === "9:16"
     ? [480, 864]
