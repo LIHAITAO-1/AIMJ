@@ -11,6 +11,8 @@ type RequestBody = {
   startImageUrl?: string;
   endImageUrl?: string;
   referenceImageUrls?: unknown;
+  referenceVideoUrls?: unknown;
+  referenceAudioUrls?: unknown;
   cameraScript?: string;
 };
 
@@ -21,6 +23,26 @@ const MODES = new Set<MiniMaxH3VideoMode>([
   "image2video-camera",
   "reference2video",
 ]);
+
+function referenceMediaUrls(value: unknown, label: string): string[] {
+  if (!Array.isArray(value)) return [];
+  const urls = value
+    .filter((url): url is string => typeof url === "string" && Boolean(url.trim()))
+    .map((url) => url.trim());
+  for (const url of urls) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error(`${label} URL 格式无效`);
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== "https:" || host === "localhost" || host.endsWith(".localhost") || /^127\.|^10\.|^192\.168\.|^169\.254\./.test(host)) {
+      throw new Error(`${label}必须是公开的 HTTPS URL`);
+    }
+  }
+  return urls;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -41,8 +63,16 @@ export async function POST(req: NextRequest) {
     const referenceImageUrls = Array.isArray(body.referenceImageUrls)
       ? body.referenceImageUrls.filter((url): url is string => typeof url === "string" && Boolean(url.trim())).map((url) => url.trim())
       : [];
+    const referenceVideoUrls = referenceMediaUrls(body.referenceVideoUrls, "参考视频");
+    const referenceAudioUrls = referenceMediaUrls(body.referenceAudioUrls, "参考音频");
     if (mode === "reference2video" && (!referenceImageUrls.length || referenceImageUrls.length > 9)) {
       return NextResponse.json({ ok: false, error: "多图参考模式需要 1-9 张参考图" }, { status: 400 });
+    }
+    if (mode !== "reference2video" && (referenceVideoUrls.length || referenceAudioUrls.length)) {
+      return NextResponse.json({ ok: false, error: "参考音频和视频仅能用于多图参考模式" }, { status: 400 });
+    }
+    if (referenceVideoUrls.length > 3 || referenceAudioUrls.length > 3) {
+      return NextResponse.json({ ok: false, error: "最多可添加 3 段参考视频和 3 段独立参考音频" }, { status: 400 });
     }
 
     const result = await submitMiniMaxH3Video({
@@ -55,6 +85,8 @@ export async function POST(req: NextRequest) {
       startImageUrl: body.startImageUrl?.trim(),
       endImageUrl: body.endImageUrl?.trim(),
       referenceImageUrls,
+      referenceVideoUrls,
+      referenceAudioUrls,
       cameraScript: body.cameraScript?.trim(),
     });
     if (result.error || !result.taskId) {

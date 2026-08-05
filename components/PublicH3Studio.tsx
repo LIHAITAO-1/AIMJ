@@ -23,6 +23,8 @@ const MODES: Array<{ id: Mode; label: string; hint: string }> = [
 
 const RATIOS: Ratio[] = ["16:9", "9:16", "4:3", "3:4", "1:1"];
 const REFERENCE_LIMIT = 9;
+const VIDEO_REFERENCE_LIMIT = 3;
+const AUDIO_REFERENCE_LIMIT = 3;
 
 function emptyImageSlots(): Record<ImageSlot, string> {
   return { single: "", start: "", end: "" };
@@ -38,13 +40,15 @@ function formatElapsed(seconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(remainingSeconds).padStart(2, "0")}`;
 }
 
-function convertReferenceAliases(prompt: string, imageCount: number): string {
-  return prompt.replace(/@(\d+)(?=$|[\s，。；、,.!?！？:：])/g, (match, rawIndex: string) => {
+function convertReferenceAliases(prompt: string, imageCount: number, videoCount: number, audioCount: number): string {
+  return prompt.replace(/@(v|a)?(\d+)(?=$|[\s，。；、,.!?！？:：])/gi, (match, kind: string | undefined, rawIndex: string) => {
     const index = Number(rawIndex);
-    if (!Number.isInteger(index) || index < 1 || index > imageCount) {
-      throw new Error(`${match} 没有对应的参考图。请使用 @1 至 @${imageCount}，并在标签后添加空格或标点。`);
+    const limit = kind?.toLowerCase() === "v" ? videoCount : kind?.toLowerCase() === "a" ? audioCount : imageCount;
+    if (!Number.isInteger(index) || index < 1 || index > limit) {
+      const label = kind?.toLowerCase() === "v" ? "参考视频" : kind?.toLowerCase() === "a" ? "参考音频" : "参考图";
+      throw new Error(`${match} 没有对应的${label}。标签后请添加空格或标点。`);
     }
-    return `<Picture ${index}>`;
+    return kind?.toLowerCase() === "v" ? `<Video ${index}>` : kind?.toLowerCase() === "a" ? `<Audio ${index}>` : `<Picture ${index}>`;
   });
 }
 
@@ -66,6 +70,9 @@ export default function PublicH3Studio() {
   const [images, setImages] = useState<Record<ImageSlot, string>>(emptyImageSlots);
   const [previews, setPreviews] = useState<Record<ImageSlot, string>>(emptyImageSlots);
   const [referenceCount, setReferenceCount] = useState(1);
+  const [referenceVideos, setReferenceVideos] = useState<string[]>([]);
+  const [referenceAudios, setReferenceAudios] = useState<string[]>([]);
+  const [referenceMediaNames, setReferenceMediaNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -108,10 +115,11 @@ export default function PublicH3Studio() {
     const dataUrl = await readDataUrl(file);
     setPreviews((prev) => ({ ...prev, [slot]: dataUrl }));
     try {
+      const form = new FormData();
+      form.append("file", file);
       const response = await fetch("/api/public/h3/upload", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dataUrl, filename: file.name.replace(/\.[^.]+$/, "") }),
+        body: form,
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || "图片上传失败");
@@ -119,6 +127,34 @@ export default function PublicH3Studio() {
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : "图片上传失败");
       setImages((prev) => ({ ...prev, [slot]: dataUrl }));
+    }
+  }
+
+  async function uploadReferenceMedia(kind: "video" | "audio", index: number, file: File) {
+    const allowed = kind === "video" ? file.type.startsWith("video/") : file.type.startsWith("audio/");
+    const sizeLimit = kind === "video" ? 200 * 1024 * 1024 : 50 * 1024 * 1024;
+    if (!allowed) {
+      setError(kind === "video" ? "请选择视频文件" : "请选择音频文件");
+      return;
+    }
+    if (file.size > sizeLimit) {
+      setError(kind === "video" ? "参考视频不能超过 200MB" : "参考音频不能超过 50MB");
+      return;
+    }
+    setError("");
+    setReferenceMediaNames((prev) => ({ ...prev, [`${kind}-${index}`]: `${file.name}（上传中）` }));
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch("/api/public/h3/upload", { method: "POST", body: form });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "媒体上传失败");
+      const setter = kind === "video" ? setReferenceVideos : setReferenceAudios;
+      setter((previous) => previous.map((url, itemIndex) => itemIndex === index ? data.url : url));
+      setReferenceMediaNames((prev) => ({ ...prev, [`${kind}-${index}`]: file.name }));
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "媒体上传失败");
+      setReferenceMediaNames((prev) => ({ ...prev, [`${kind}-${index}`]: "上传失败，请重试" }));
     }
   }
 
@@ -173,6 +209,10 @@ export default function PublicH3Studio() {
       setError("请先上传每一张已添加的参考图，或移除空的图片卡。 ");
       return;
     }
+    if (mode === "reference2video" && (referenceVideos.some((url) => !url) || referenceAudios.some((url) => !url))) {
+      setError("请等待所有已添加的参考视频和参考音频上传完成，或移除空的媒体卡。 ");
+      return;
+    }
     setBusy(true);
     setError("");
     setVideoUrl("");
@@ -187,7 +227,9 @@ export default function PublicH3Studio() {
     try {
       const body: Record<string, unknown> = {
         mode,
-        prompt: mode === "reference2video" ? convertReferenceAliases(prompt.trim(), referenceImageUrls.length) : prompt.trim(),
+        prompt: mode === "reference2video"
+          ? convertReferenceAliases(prompt.trim(), referenceImageUrls.length, referenceVideos.length, referenceAudios.length)
+          : prompt.trim(),
         duration,
         videoAspectRatio: ratio,
       };
@@ -196,7 +238,11 @@ export default function PublicH3Studio() {
         body.startImageUrl = images.start;
         body.endImageUrl = images.end;
       }
-      if (mode === "reference2video") body.referenceImageUrls = referenceImageUrls;
+      if (mode === "reference2video") {
+        body.referenceImageUrls = referenceImageUrls;
+        body.referenceVideoUrls = referenceVideos;
+        body.referenceAudioUrls = referenceAudios;
+      }
       if (camera.trim()) body.cameraScript = camera.trim();
       const response = await fetch("/api/public/h3/video", {
         method: "POST",
@@ -235,6 +281,9 @@ export default function PublicH3Studio() {
     setImages(emptyImageSlots());
     setPreviews(emptyImageSlots());
     setReferenceCount(1);
+    setReferenceVideos([]);
+    setReferenceAudios([]);
+    setReferenceMediaNames({});
     setVideoUrl("");
     setTaskId("");
     setQueueStatus(null);
@@ -273,6 +322,32 @@ export default function PublicH3Studio() {
       />
     </section>
   );
+
+  const referenceMediaSlot = (kind: "video" | "audio", index: number) => {
+    const label = kind === "video" ? `参考视频 @v${index + 1}` : `参考音频 @a${index + 1}`;
+    const filename = referenceMediaNames[`${kind}-${index}`];
+    return (
+      <section className="border border-[#1a2744] bg-[#070f24] p-2">
+        <div className="mb-2 flex items-center justify-between gap-2 text-sm text-[#c7d8fb]">
+          <span>{label}</span>
+          <span className="max-w-44 truncate text-xs text-[#6f86b6]">{filename || "未选择文件"}</span>
+        </div>
+        <label className="flex min-h-16 cursor-pointer items-center justify-center border border-dashed border-[#2b416e] bg-[#091127] px-3 text-center text-xs text-[#b8cce8] hover:border-[#4c78c7] hover:bg-[#0c1934]">
+          {filename ? "重新选择文件" : kind === "video" ? "上传参考视频" : "上传参考音频"}
+          <input
+            type="file"
+            accept={kind === "video" ? "video/mp4,video/webm,video/quicktime" : "audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/aac,audio/ogg"}
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void uploadReferenceMedia(kind, index, file);
+              event.currentTarget.value = "";
+            }}
+          />
+        </label>
+      </section>
+    );
+  };
 
   const selectedMode = MODES.find((item) => item.id === mode)!;
 
@@ -392,11 +467,27 @@ export default function PublicH3Studio() {
             {mode === "image2video-first-last" && <div className="space-y-3">{referenceSlot("start", "首帧")}{referenceSlot("end", "尾帧")}</div>}
             {mode === "reference2video" && (
               <div className="space-y-3">
-                <p className="text-xs leading-5 text-[#6f86b6]">提示词可使用 @1 至 @9；标签后需要空格或标点。只有一张图时，不写 @1 默认就是该图。</p>
+                <p className="text-xs leading-5 text-[#6f86b6]">图片使用 @1 至 @9，视频使用 @v1 至 @v3，音频使用 @a1 至 @a3；标签后须接空格或标点。只有一张图时不写 @1 默认就是该图。</p>
                 {Array.from({ length: referenceCount }, (_, index) => referenceSlot(referenceSlotId(index), `参考图 @${index + 1}`))}
                 <div className="grid grid-cols-2 gap-2">
                   <button type="button" disabled={referenceCount >= REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.min(REFERENCE_LIMIT, count + 1))}>添加参考图</button>
                   <button type="button" disabled={referenceCount <= 1 || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.max(1, count - 1))}>移除最后一张</button>
+                </div>
+                <div className="border-t border-[#1a2744] pt-3">
+                  <div className="mb-2 text-sm text-[#c7d8fb]">参考视频（最多 3 段）</div>
+                  <div className="space-y-2">{referenceVideos.map((_, index) => referenceMediaSlot("video", index))}</div>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <button type="button" disabled={referenceVideos.length >= VIDEO_REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceVideos((items) => [...items, ""])}>添加视频</button>
+                    <button type="button" disabled={!referenceVideos.length || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceVideos((items) => items.slice(0, -1))}>移除最后一个</button>
+                  </div>
+                </div>
+                <div className="border-t border-[#1a2744] pt-3">
+                  <div className="mb-2 text-sm text-[#c7d8fb]">参考音频（最多 3 段）</div>
+                  <div className="space-y-2">{referenceAudios.map((_, index) => referenceMediaSlot("audio", index))}</div>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <button type="button" disabled={referenceAudios.length >= AUDIO_REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceAudios((items) => [...items, ""])}>添加音频</button>
+                    <button type="button" disabled={!referenceAudios.length || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceAudios((items) => items.slice(0, -1))}>移除最后一个</button>
+                  </div>
                 </div>
               </div>
             )}

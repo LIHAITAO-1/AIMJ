@@ -18,6 +18,8 @@ export interface MiniMaxH3Request {
   startImageUrl?: string;
   endImageUrl?: string;
   referenceImageUrls?: string[];
+  referenceVideoUrls?: string[];
+  referenceAudioUrls?: string[];
   cameraScript?: string;
 }
 
@@ -164,6 +166,42 @@ function configureReferenceImages(workflow: ComfyWorkflow, imageNames: string[])
   }
 }
 
+function configureReferenceMedia(workflow: ComfyWorkflow, videoUrls: string[], audioUrls: string[]): void {
+  if (!videoUrls.length && !audioUrls.length) return;
+  const referenceEntry = Object.entries(workflow).find(([, node]) =>
+    /MiniMaxH3ReferenceToVideo/i.test(String(node?.class_type || "")),
+  );
+  if (!referenceEntry) throw new Error("H3 多参考工作流中没有找到 MiniMaxH3ReferenceToVideo 节点");
+
+  const [, referenceNode] = referenceEntry;
+  const inputs = (referenceNode.inputs ||= {}) as Record<string, unknown>;
+  for (const key of Object.keys(inputs)) {
+    if (/^ref_(videos|video_audios|audios)\./.test(key)) delete inputs[key];
+  }
+
+  const addNode = (kind: "video" | "audio", index: number, url: string): string => {
+    const baseId = `h3_reference_${kind}_${index}`;
+    let nodeId = baseId;
+    let suffix = 1;
+    while (workflow[nodeId]) nodeId = `${baseId}_${suffix++}`;
+    workflow[nodeId] = {
+      class_type: kind === "video" ? "AIMJ_LoadRemoteReferenceVideo" : "AIMJ_LoadRemoteReferenceAudio",
+      inputs: { url },
+    };
+    return nodeId;
+  };
+
+  for (let index = 0; index < videoUrls.length; index += 1) {
+    const nodeId = addNode("video", index, videoUrls[index]);
+    inputs[`ref_videos.ref_video_${index}`] = [nodeId, 0];
+    inputs[`ref_video_audios.ref_video_audio_${index}`] = [nodeId, 1];
+  }
+  for (let index = 0; index < audioUrls.length; index += 1) {
+    const nodeId = addNode("audio", index, audioUrls[index]);
+    inputs[`ref_audios.ref_audio_${index}`] = [nodeId, 0];
+  }
+}
+
 function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageNames: string[] = []): void {
   let promptSet = false;
   let imageIndex = 0;
@@ -181,7 +219,10 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
           ? [576, 576]
           : [864, 480];
 
-  if (input.mode === "reference2video") configureReferenceImages(workflow, imageNames);
+  if (input.mode === "reference2video") {
+    configureReferenceImages(workflow, imageNames);
+    configureReferenceMedia(workflow, input.referenceVideoUrls || [], input.referenceAudioUrls || []);
+  }
 
   // Official H3 workflows derive `length` from a PrimitiveFloat through a
   // math node. Follow that link instead of relying on a node title or ID.
@@ -247,6 +288,11 @@ export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<Min
   if (input.mode === "reference2video" && (!imageUrls.length || imageUrls.length > 9)) {
     return { raw: null, taskId: null, error: "H3 多图参考模式需要 1-9 张参考图" };
   }
+  const referenceVideoUrls = (input.referenceVideoUrls || []).map((url) => url.trim()).filter(Boolean);
+  const referenceAudioUrls = (input.referenceAudioUrls || []).map((url) => url.trim()).filter(Boolean);
+  if (input.mode === "reference2video" && (referenceVideoUrls.length > 3 || referenceAudioUrls.length > 3)) {
+    return { raw: null, taskId: null, error: "H3 多参考模式最多支持 3 段参考视频和 3 段独立参考音频" };
+  }
   const imageNames: string[] = [];
   for (const imageUrl of imageUrls) {
     if (imageUrl?.trim()) imageNames.push(await uploadImage(base, imageUrl.trim()));
@@ -255,7 +301,7 @@ export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<Min
     return { raw: null, taskId: null, error: "H3 首尾帧模式需要首帧和尾帧图片" };
   }
   const prompt = [input.prompt.trim(), input.cameraScript?.trim()].filter(Boolean).join("\n");
-  updateWorkflow(workflow, { ...input, prompt }, imageNames);
+  updateWorkflow(workflow, { ...input, prompt, referenceVideoUrls, referenceAudioUrls }, imageNames);
   const clientId = crypto.randomUUID();
   const response = await fetch(`${base}/prompt`, {
     method: "POST",
@@ -271,11 +317,17 @@ export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<Min
     /* 保留非 JSON 响应文本，便于返回上游错误 */
   }
   if (!response.ok || !json || typeof json !== "object") {
-    return { raw: json, taskId: null, error: `ComfyUI 提交失败：${typeof json === "string" ? json : `HTTP ${response.status}`}` };
+    const detail = json && typeof json === "object"
+      ? (json as { error?: unknown; node_errors?: unknown }).error || (json as { node_errors?: unknown }).node_errors || json
+      : json;
+    const serialized = typeof detail === "string" ? detail : JSON.stringify(detail);
+    const readable = serialized.length > 5000 ? `${serialized.slice(0, 5000)}…` : serialized;
+    return { raw: json, taskId: null, error: `ComfyUI 提交失败（HTTP ${response.status}）：${readable}` };
   }
   const data = json as { prompt_id?: string; error?: unknown; node_errors?: unknown };
   if (!data.prompt_id) {
-    return { raw: json, taskId: null, error: data.error ? JSON.stringify(data.error) : "ComfyUI 未返回 prompt_id" };
+    const detail = data.error || data.node_errors;
+    return { raw: json, taskId: null, error: detail ? `ComfyUI 提交失败：${JSON.stringify(detail)}` : "ComfyUI 未返回 prompt_id" };
   }
   return { raw: json, taskId: data.prompt_id };
 }
