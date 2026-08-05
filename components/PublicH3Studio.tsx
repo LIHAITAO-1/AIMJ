@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 
-type Mode = "text2video" | "image2video-first" | "image2video-first-last";
+type Mode = "text2video" | "image2video-first" | "image2video-first-last" | "reference2video";
 type Ratio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
-type ImageSlot = "single" | "start" | "end";
+type ImageSlot = string;
 type QueueStatus = {
   running: number;
   pending: number;
@@ -18,14 +18,34 @@ const MODES: Array<{ id: Mode; label: string; hint: string }> = [
   { id: "text2video", label: "文生视频", hint: "由提示词生成镜头" },
   { id: "image2video-first", label: "单图", hint: "以一张图片作为首帧" },
   { id: "image2video-first-last", label: "首尾帧", hint: "以两张图片定义镜头变化" },
+  { id: "reference2video", label: "多图参考", hint: "上传 1-9 张图，用 @1 至 @9 引用" },
 ];
 
 const RATIOS: Ratio[] = ["16:9", "9:16", "4:3", "3:4", "1:1"];
+const REFERENCE_LIMIT = 9;
+
+function emptyImageSlots(): Record<ImageSlot, string> {
+  return { single: "", start: "", end: "" };
+}
+
+function referenceSlotId(index: number): ImageSlot {
+  return `reference-${index}`;
+}
 
 function formatElapsed(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainingSeconds = seconds % 60;
   return `${String(minutes).padStart(2, "0")}:${String(remainingSeconds).padStart(2, "0")}`;
+}
+
+function convertReferenceAliases(prompt: string, imageCount: number): string {
+  return prompt.replace(/@(\d+)(?=$|[\s，。；、,.!?！？:：])/g, (match, rawIndex: string) => {
+    const index = Number(rawIndex);
+    if (!Number.isInteger(index) || index < 1 || index > imageCount) {
+      throw new Error(`${match} 没有对应的参考图。请使用 @1 至 @${imageCount}，并在标签后添加空格或标点。`);
+    }
+    return `<Picture ${index}>`;
+  });
 }
 
 function readDataUrl(file: File): Promise<string> {
@@ -43,8 +63,9 @@ export default function PublicH3Studio() {
   const [camera, setCamera] = useState("");
   const [duration, setDuration] = useState(4);
   const [ratio, setRatio] = useState<Ratio>("16:9");
-  const [images, setImages] = useState<Record<ImageSlot, string>>({ single: "", start: "", end: "" });
-  const [previews, setPreviews] = useState<Record<ImageSlot, string>>({ single: "", start: "", end: "" });
+  const [images, setImages] = useState<Record<ImageSlot, string>>(emptyImageSlots);
+  const [previews, setPreviews] = useState<Record<ImageSlot, string>>(emptyImageSlots);
+  const [referenceCount, setReferenceCount] = useState(1);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -147,6 +168,11 @@ export default function PublicH3Studio() {
       setError("首尾帧模式需要首帧和尾帧两张图片");
       return;
     }
+    const referenceImageUrls = Array.from({ length: referenceCount }, (_, index) => images[referenceSlotId(index)] || "");
+    if (mode === "reference2video" && referenceImageUrls.some((url) => !url)) {
+      setError("请先上传每一张已添加的参考图，或移除空的图片卡。 ");
+      return;
+    }
     setBusy(true);
     setError("");
     setVideoUrl("");
@@ -159,12 +185,18 @@ export default function PublicH3Studio() {
       if (startedAtRef.current) setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current) / 1000));
     }, 1000);
     try {
-      const body: Record<string, unknown> = { mode, prompt: prompt.trim(), duration, videoAspectRatio: ratio };
+      const body: Record<string, unknown> = {
+        mode,
+        prompt: mode === "reference2video" ? convertReferenceAliases(prompt.trim(), referenceImageUrls.length) : prompt.trim(),
+        duration,
+        videoAspectRatio: ratio,
+      };
       if (mode === "image2video-first") body.imageUrl = images.single;
       if (mode === "image2video-first-last") {
         body.startImageUrl = images.start;
         body.endImageUrl = images.end;
       }
+      if (mode === "reference2video") body.referenceImageUrls = referenceImageUrls;
       if (camera.trim()) body.cameraScript = camera.trim();
       const response = await fetch("/api/public/h3/video", {
         method: "POST",
@@ -200,8 +232,9 @@ export default function PublicH3Studio() {
     startedAtRef.current = null;
     setPrompt("");
     setCamera("");
-    setImages({ single: "", start: "", end: "" });
-    setPreviews({ single: "", start: "", end: "" });
+    setImages(emptyImageSlots());
+    setPreviews(emptyImageSlots());
+    setReferenceCount(1);
     setVideoUrl("");
     setTaskId("");
     setQueueStatus(null);
@@ -234,7 +267,7 @@ export default function PublicH3Studio() {
       </div>
       <input
         className="mt-2 w-full border border-[#1a2744] bg-[#091127] px-2 py-2 text-xs text-white outline-none placeholder:text-[#52678f] focus:border-[#2c6cff]"
-        value={images[slot].startsWith("data:") ? "" : images[slot]}
+        value={images[slot]?.startsWith("data:") ? "" : images[slot] || ""}
         onChange={(event) => setImageUrl(slot, event.target.value)}
         placeholder="粘贴图片 URL"
       />
@@ -271,7 +304,7 @@ export default function PublicH3Studio() {
 
             <div className="mb-4">
               <label className="mb-1 block text-xs text-[#9fb4df]">生成模式</label>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-2 gap-1">
                 {MODES.map((item) => (
                   <button
                     key={item.id}
@@ -353,10 +386,20 @@ export default function PublicH3Studio() {
           </section>
 
           <aside className="border-t border-[#1a2744] bg-[#071027] p-3 xl:border-l xl:border-t-0">
-            <div className="mb-3 flex items-center justify-between"><span className="text-sm text-[#c7d8fb]">参考图</span><span className="text-xs text-[#60759f]">{mode === "text2video" ? "当前无需图片" : "支持上传或 URL"}</span></div>
+            <div className="mb-3 flex items-center justify-between"><span className="text-sm text-[#c7d8fb]">参考图</span><span className="text-xs text-[#60759f]">{mode === "text2video" ? "当前无需图片" : mode === "reference2video" ? `已添加 ${referenceCount}/9 张` : "支持上传或 URL"}</span></div>
             {mode === "text2video" && <div className="flex aspect-video items-center justify-center border border-dashed border-[#2b416e] bg-[#070f24] text-xs text-[#60759f]">文生视频模式不需要参考图</div>}
             {mode === "image2video-first" && referenceSlot("single", "单图首帧")}
             {mode === "image2video-first-last" && <div className="space-y-3">{referenceSlot("start", "首帧")}{referenceSlot("end", "尾帧")}</div>}
+            {mode === "reference2video" && (
+              <div className="space-y-3">
+                <p className="text-xs leading-5 text-[#6f86b6]">提示词可使用 @1 至 @9；标签后需要空格或标点。只有一张图时，不写 @1 默认就是该图。</p>
+                {Array.from({ length: referenceCount }, (_, index) => referenceSlot(referenceSlotId(index), `参考图 @${index + 1}`))}
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" disabled={referenceCount >= REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.min(REFERENCE_LIMIT, count + 1))}>添加参考图</button>
+                  <button type="button" disabled={referenceCount <= 1 || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.max(1, count - 1))}>移除最后一张</button>
+                </div>
+              </div>
+            )}
 
             <div className="mt-4 border-t border-[#1a2744] pt-3">
               <div className="mb-2 text-sm text-[#c7d8fb]">生成操作</div>

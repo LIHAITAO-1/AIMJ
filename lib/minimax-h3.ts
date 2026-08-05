@@ -5,7 +5,8 @@ export type MiniMaxH3VideoMode =
   | "text2video"
   | "image2video-first"
   | "image2video-first-last"
-  | "image2video-camera";
+  | "image2video-camera"
+  | "reference2video";
 
 export interface MiniMaxH3Request {
   mode: MiniMaxH3VideoMode;
@@ -16,6 +17,7 @@ export interface MiniMaxH3Request {
   imageUrl?: string;
   startImageUrl?: string;
   endImageUrl?: string;
+  referenceImageUrls?: string[];
   cameraScript?: string;
 }
 
@@ -59,7 +61,7 @@ function workflowSettingNames(mode: MiniMaxH3VideoMode): string[] {
   if (mode === "text2video") {
     return ["MINIMAX_H3_WORKFLOW_TEXT2VIDEO", "MINIMAX_H3_WORKFLOW_JSON"];
   }
-  if (mode === "image2video-first-last") {
+  if (mode === "image2video-first-last" || mode === "reference2video") {
     return ["MINIMAX_H3_WORKFLOW_REFERENCE2VIDEO", "MINIMAX_H3_WORKFLOW_IMAGE2VIDEO", "MINIMAX_H3_WORKFLOW_JSON"];
   }
   return ["MINIMAX_H3_WORKFLOW_IMAGE2VIDEO", "MINIMAX_H3_WORKFLOW_TEXT2VIDEO", "MINIMAX_H3_WORKFLOW_JSON"];
@@ -129,6 +131,39 @@ async function uploadImage(baseUrl: string, imageUrl: string): Promise<string> {
   return json.name;
 }
 
+function configureReferenceImages(workflow: ComfyWorkflow, imageNames: string[]): void {
+  const referenceEntry = Object.entries(workflow).find(([, node]) =>
+    /MiniMaxH3ReferenceToVideo/i.test(String(node?.class_type || "")),
+  );
+  if (!referenceEntry) throw new Error("H3 多图参考工作流中没有找到 MiniMaxH3ReferenceToVideo 节点");
+
+  const [, referenceNode] = referenceEntry;
+  const referenceInputs = (referenceNode.inputs ||= {}) as Record<string, unknown>;
+  const existingLoaders = new Map<number, string>();
+  for (const [key, value] of Object.entries(referenceInputs)) {
+    const match = key.match(/^ref_images\.ref_image_(\d+)$/);
+    if (match && Array.isArray(value) && typeof value[0] === "string") existingLoaders.set(Number(match[1]), value[0]);
+    if (match) delete referenceInputs[key];
+  }
+
+  for (let index = 0; index < imageNames.length; index += 1) {
+    const imageName = imageNames[index];
+    let loaderId = existingLoaders.get(index);
+    let loader = loaderId ? workflow[loaderId] : undefined;
+    if (!loader || String(loader.class_type || "") !== "LoadImage") {
+      const baseId = `h3_reference_image_${index}`;
+      loaderId = baseId;
+      let suffix = 1;
+      while (workflow[loaderId]) loaderId = `${baseId}_${suffix++}`;
+      loader = { class_type: "LoadImage", inputs: {} };
+      workflow[loaderId] = loader;
+    }
+    const loaderInputs = (loader.inputs ||= {}) as Record<string, unknown>;
+    loaderInputs.image = imageName;
+    referenceInputs[`ref_images.ref_image_${index}`] = [loaderId, 0];
+  }
+}
+
 function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageNames: string[] = []): void {
   let promptSet = false;
   let imageIndex = 0;
@@ -145,6 +180,8 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
         : aspect === "1:1"
           ? [576, 576]
           : [864, 480];
+
+  if (input.mode === "reference2video") configureReferenceImages(workflow, imageNames);
 
   // Official H3 workflows derive `length` from a PrimitiveFloat through a
   // math node. Follow that link instead of relying on a node title or ID.
@@ -182,7 +219,7 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
         }
       }
     }
-    if (imageIndex < imageNames.length && classType === "LoadImage" && "image" in inputs) {
+    if (input.mode !== "reference2video" && imageIndex < imageNames.length && classType === "LoadImage" && "image" in inputs) {
       inputs.image = imageNames[imageIndex];
       imageIndex += 1;
     }
@@ -196,7 +233,7 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
   }
 
   if (!promptSet) throw new Error("H3 API Format 工作流中没有找到 MiniMaxH3 prompt/text 输入");
-  if (imageIndex < imageNames.length) throw new Error("已提供参考图，但 H3 工作流中的 LoadImage 节点数量不足");
+  if (input.mode !== "reference2video" && imageIndex < imageNames.length) throw new Error("已提供参考图，但 H3 工作流中的 LoadImage 节点数量不足");
 }
 
 export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<MiniMaxH3SubmitResult> {
@@ -204,7 +241,12 @@ export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<Min
   const workflow = await readWorkflow(input.mode);
   const imageUrls = input.mode === "image2video-first-last"
     ? [input.startImageUrl, input.endImageUrl]
-    : [input.imageUrl || input.startImageUrl];
+    : input.mode === "reference2video"
+      ? (input.referenceImageUrls || []).map((url) => url.trim()).filter(Boolean)
+      : [input.imageUrl || input.startImageUrl];
+  if (input.mode === "reference2video" && (!imageUrls.length || imageUrls.length > 9)) {
+    return { raw: null, taskId: null, error: "H3 多图参考模式需要 1-9 张参考图" };
+  }
   const imageNames: string[] = [];
   for (const imageUrl of imageUrls) {
     if (imageUrl?.trim()) imageNames.push(await uploadImage(base, imageUrl.trim()));

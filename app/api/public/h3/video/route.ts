@@ -10,6 +10,7 @@ type RequestBody = {
   imageUrl?: string;
   startImageUrl?: string;
   endImageUrl?: string;
+  referenceImageUrls?: unknown;
   cameraScript?: string;
 };
 
@@ -18,6 +19,7 @@ const MODES = new Set<MiniMaxH3VideoMode>([
   "image2video-first",
   "image2video-first-last",
   "image2video-camera",
+  "reference2video",
 ]);
 
 export async function POST(req: NextRequest) {
@@ -36,6 +38,12 @@ export async function POST(req: NextRequest) {
     if ((mode === "image2video-first" || mode === "image2video-camera") && !body.imageUrl?.trim()) {
       return NextResponse.json({ ok: false, error: "图生视频模式需要参考图片" }, { status: 400 });
     }
+    const referenceImageUrls = Array.isArray(body.referenceImageUrls)
+      ? body.referenceImageUrls.filter((url): url is string => typeof url === "string" && Boolean(url.trim())).map((url) => url.trim())
+      : [];
+    if (mode === "reference2video" && (!referenceImageUrls.length || referenceImageUrls.length > 9)) {
+      return NextResponse.json({ ok: false, error: "多图参考模式需要 1-9 张参考图" }, { status: 400 });
+    }
 
     const result = await submitMiniMaxH3Video({
       mode,
@@ -46,6 +54,7 @@ export async function POST(req: NextRequest) {
       imageUrl: body.imageUrl?.trim(),
       startImageUrl: body.startImageUrl?.trim(),
       endImageUrl: body.endImageUrl?.trim(),
+      referenceImageUrls,
       cameraScript: body.cameraScript?.trim(),
     });
     if (result.error || !result.taskId) {
