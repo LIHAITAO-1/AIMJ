@@ -12,7 +12,7 @@ server:
 cd /path/to/ComfyUI
 cp -r /path/to/AIMJ/deploy/comfyui_custom_nodes/aimj_h3_media_loader custom_nodes/
 command -v ffmpeg
-python -c "import cv2, torch; print('media loader dependencies ready')"
+python -c "import torch; print('media loader dependencies ready')"
 ```
 
 Restart ComfyUI after copying it. On startup, ComfyUI should list

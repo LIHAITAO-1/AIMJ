@@ -5,8 +5,8 @@ import socket
 import subprocess
 import urllib.parse
 import urllib.request
+import json
 
-import cv2
 import torch
 
 import folder_paths
@@ -78,26 +78,31 @@ def _load_audio(filename):
 
 
 def _load_video_frames(filename):
-    capture = cv2.VideoCapture(filename)
-    if not capture.isOpened():
-        raise RuntimeError("OpenCV could not decode the reference video")
-    total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-    if total <= 0:
-        capture.release()
-        raise RuntimeError("The reference video has no frames")
-    frame_count = min(total, MAX_VIDEO_FRAMES)
-    indices = [round(index * (total - 1) / max(frame_count - 1, 1)) for index in range(frame_count)]
-    frames = []
-    for index in indices:
-        capture.set(cv2.CAP_PROP_POS_FRAMES, index)
-        ok, frame = capture.read()
-        if not ok:
-            continue
-        frames.append(torch.from_numpy(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).float().div(255.0))
-    capture.release()
-    if not frames:
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration", "-of", "json", filename],
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        raise RuntimeError("ffprobe could not inspect the reference video")
+    streams = json.loads(probe.stdout).get("streams", [])
+    if not streams or not streams[0].get("width") or not streams[0].get("height"):
+        raise RuntimeError("The reference video has no readable video stream")
+    width = int(streams[0]["width"])
+    height = int(streams[0]["height"])
+    duration = max(float(streams[0].get("duration") or 1), 1)
+    frame_rate = min(24.0, MAX_VIDEO_FRAMES / duration)
+    command = ["ffmpeg", "-v", "error", "-i", filename, "-vf", f"fps={frame_rate:.6f}", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+    process = subprocess.run(command, capture_output=True, check=False)
+    if process.returncode != 0 or not process.stdout:
+        message = process.stderr.decode("utf-8", "replace").strip() or "ffmpeg could not decode the reference video"
+        raise RuntimeError(message)
+    frame_size = width * height * 3
+    frame_count = len(process.stdout) // frame_size
+    if not frame_count:
         raise RuntimeError("The reference video has no readable frames")
-    return torch.stack(frames)
+    pixels = torch.frombuffer(bytearray(process.stdout[:frame_count * frame_size]), dtype=torch.uint8).clone()
+    return pixels.reshape(frame_count, height, width, 3).float().div(255.0)
 
 
 class AIMJLoadRemoteReferenceVideo:
