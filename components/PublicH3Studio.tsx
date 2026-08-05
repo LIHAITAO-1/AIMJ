@@ -5,6 +5,14 @@ import { useEffect, useRef, useState } from "react";
 type Mode = "text2video" | "image2video-first" | "image2video-first-last";
 type Ratio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
 type ImageSlot = "single" | "start" | "end";
+type QueueStatus = {
+  running: number;
+  pending: number;
+  total: number;
+  position: number | null;
+  ahead: number | null;
+  isRunning: boolean;
+};
 
 const MODES: Array<{ id: Mode; label: string; hint: string }> = [
   { id: "text2video", label: "文生视频", hint: "由提示词生成镜头" },
@@ -43,6 +51,7 @@ export default function PublicH3Studio() {
   const [videoUrl, setVideoUrl] = useState("");
   const [taskId, setTaskId] = useState("");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [queueStatus, setQueueStatus] = useState<QueueStatus | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startedAtRef = useRef<number | null>(null);
@@ -106,16 +115,22 @@ export default function PublicH3Studio() {
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || "查询视频状态失败");
     if (data.status === "failed") throw new Error(data.error || "H3 工作流执行失败");
+    setQueueStatus(data.queue || null);
     if (data.status === "ready" && data.videoUrl) {
       if (pollRef.current) clearInterval(pollRef.current);
       pollRef.current = null;
       const elapsed = stopElapsedTimer();
       setVideoUrl(data.videoUrl);
+      setQueueStatus(null);
       setStatus(`视频已生成，运行时间 ${formatElapsed(elapsed)}`);
       setBusy(false);
       return true;
     }
-    setStatus("H3 正在生成中，请保持页面打开…");
+    setStatus(data.queue?.isRunning
+      ? `H3 正在生成中，当前队列共 ${data.queue.total} 个任务。`
+      : data.queue?.position
+        ? `当前排在第 ${data.queue.position} 位，前方还有 ${data.queue.ahead} 个任务。`
+        : "H3 正在生成中，请保持页面打开…");
     return false;
   }
 
@@ -135,6 +150,7 @@ export default function PublicH3Studio() {
     setBusy(true);
     setError("");
     setVideoUrl("");
+    setQueueStatus(null);
     setStatus("正在提交到 AutoDL…");
     startedAtRef.current = Date.now();
     setElapsedSeconds(0);
@@ -188,6 +204,7 @@ export default function PublicH3Studio() {
     setPreviews({ single: "", start: "", end: "" });
     setVideoUrl("");
     setTaskId("");
+    setQueueStatus(null);
     setStatus("");
     setError("");
     setBusy(false);
@@ -306,7 +323,17 @@ export default function PublicH3Studio() {
                 ) : busy ? (
                   <div className="flex flex-col items-center gap-4 text-center">
                     <span className="h-8 w-8 animate-spin border-2 border-[#74a7ff] border-t-transparent" />
-                    <div><p className="text-base text-[#e7f0ff]">H3 正在渲染镜头</p><p className="mt-1 text-sm text-[#6f86b6]">已运行 {formatElapsed(elapsedSeconds)} · 4090 正在执行 ComfyUI 工作流</p></div>
+                    <div>
+                      <p className="text-base text-[#e7f0ff]">H3 正在渲染镜头</p>
+                      <p className="mt-1 text-sm text-[#6f86b6]">已运行 {formatElapsed(elapsedSeconds)} · 4090 正在执行 ComfyUI 工作流</p>
+                      {queueStatus && (
+                        <div className="mt-3 grid grid-cols-3 border border-[#2b416e] bg-[#071027] text-xs text-[#b8cce8]">
+                          <div className="border-r border-[#2b416e] px-3 py-2"><span className="block text-[#6f86b6]">前方任务</span><strong className="mt-1 block text-base text-white">{queueStatus.ahead ?? "-"}</strong></div>
+                          <div className="border-r border-[#2b416e] px-3 py-2"><span className="block text-[#6f86b6]">当前排位</span><strong className="mt-1 block text-base text-white">{queueStatus.isRunning ? "运行中" : queueStatus.position ? `第 ${queueStatus.position} 位` : "同步中"}</strong></div>
+                          <div className="px-3 py-2"><span className="block text-[#6f86b6]">队列任务</span><strong className="mt-1 block text-base text-white">{queueStatus.total}</strong></div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="max-w-sm px-6 text-center">

@@ -34,6 +34,15 @@ export interface MiniMaxH3PollResult {
   failMessage?: string;
 }
 
+export interface MiniMaxH3QueueResult {
+  running: number;
+  pending: number;
+  total: number;
+  position: number | null;
+  ahead: number | null;
+  isRunning: boolean;
+}
+
 type ComfyWorkflow = Record<string, Record<string, unknown>>;
 
 function getEnv(name: string): string {
@@ -265,6 +274,34 @@ export async function queryMiniMaxH3VideoResult(taskId: string): Promise<MiniMax
   const output = chooseOutput(history.outputs);
   if (!output) return { raw: json, filename: null, subfolder: "", type: "output" };
   return { raw: json, ...output };
+}
+
+function queueTaskId(item: unknown): string | null {
+  if (Array.isArray(item)) return typeof item[1] === "string" ? item[1] : null;
+  if (!item || typeof item !== "object") return null;
+  const value = (item as { prompt_id?: unknown; task_id?: unknown }).prompt_id ?? (item as { task_id?: unknown }).task_id;
+  return typeof value === "string" ? value : null;
+}
+
+export async function queryMiniMaxH3Queue(taskId: string): Promise<MiniMaxH3QueueResult> {
+  const response = await fetch(`${getBaseUrl()}/queue`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`ComfyUI 队列查询失败：HTTP ${response.status}`);
+  const json = (await response.json()) as { queue_running?: unknown; queue_pending?: unknown };
+  const running = Array.isArray(json.queue_running) ? json.queue_running : [];
+  const pending = Array.isArray(json.queue_pending) ? json.queue_pending : [];
+  const runningIndex = running.findIndex((item) => queueTaskId(item) === taskId);
+  const pendingIndex = pending.findIndex((item) => queueTaskId(item) === taskId);
+  const isRunning = runningIndex >= 0;
+  const position = isRunning ? 1 : pendingIndex >= 0 ? running.length + pendingIndex + 1 : null;
+
+  return {
+    running: running.length,
+    pending: pending.length,
+    total: running.length + pending.length,
+    position,
+    ahead: position === null ? null : position - 1,
+    isRunning,
+  };
 }
 
 export async function fetchMiniMaxH3Output(taskId: string, filename: string, subfolder: string, type: string): Promise<Response> {
