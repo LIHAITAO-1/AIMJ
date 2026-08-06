@@ -460,8 +460,8 @@ export default function PublicH3Studio() {
             </div>
           </section>
 
-          <aside className="flex flex-col border-t border-[#1a2744] bg-[#071027] p-3 xl:h-[calc(100vh-7.5rem)] xl:min-h-[620px] xl:border-l xl:border-t-0">
-            <div className="xl:min-h-0 xl:flex-1 xl:overflow-y-auto xl:pr-1 xl:[scrollbar-gutter:stable]">
+          <aside className="flex flex-col border-t border-[#1a2744] bg-[#071027] p-3 lg:h-[calc(100vh-7.5rem)] lg:min-h-[620px] xl:border-l xl:border-t-0">
+            <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-scroll lg:pr-1 lg:[scrollbar-gutter:stable]">
               <div className="mb-3 flex items-center justify-between"><span className="text-sm text-[#c7d8fb]">参考图</span><span className="text-xs text-[#60759f]">{mode === "text2video" ? "当前无需图片" : mode === "reference2video" ? `图片 ${referenceCount}/9 · 视频 ${referenceVideos.length}/3 · 音频 ${referenceAudios.length}/3` : "支持上传或 URL"}</span></div>
               {mode === "text2video" && <div className="flex aspect-video items-center justify-center border border-dashed border-[#2b416e] bg-[#070f24] text-xs text-[#60759f]">文生视频模式不需要参考图</div>}
               {mode === "image2video-first" && referenceSlot("single", "单图首帧")}
