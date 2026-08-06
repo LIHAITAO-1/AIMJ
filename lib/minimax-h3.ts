@@ -401,7 +401,7 @@ export async function queryMiniMaxH3Queue(taskId: string): Promise<MiniMaxH3Queu
   };
 }
 
-export async function fetchMiniMaxH3Output(taskId: string, filename: string, subfolder: string, type: string): Promise<Response> {
+export async function fetchMiniMaxH3Output(taskId: string, filename: string, subfolder: string, type: string, range?: string | null): Promise<Response> {
   const result = await queryMiniMaxH3VideoResult(taskId);
   if (!result.filename || result.filename !== filename || result.subfolder !== subfolder || result.type !== type) {
     return new Response("H3 输出文件不存在", { status: 404 });
@@ -410,5 +410,8 @@ export async function fetchMiniMaxH3Output(taskId: string, filename: string, sub
   url.searchParams.set("filename", result.filename);
   url.searchParams.set("subfolder", result.subfolder);
   url.searchParams.set("type", result.type);
-  return fetch(url, { cache: "no-store" });
+  return fetch(url, {
+    cache: "no-store",
+    headers: range ? { Range: range } : undefined,
+  });
 }
