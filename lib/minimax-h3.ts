@@ -137,7 +137,7 @@ function configureReferenceImages(workflow: ComfyWorkflow, imageNames: string[])
   const referenceEntry = Object.entries(workflow).find(([, node]) =>
     /MiniMaxH3ReferenceToVideo/i.test(String(node?.class_type || "")),
   );
-  if (!referenceEntry) throw new Error("H3 多图参考工作流中没有找到 MiniMaxH3ReferenceToVideo 节点");
+  if (!referenceEntry) throw new Error("H3 多媒体参考工作流中没有找到 MiniMaxH3ReferenceToVideo 节点");
 
   const [, referenceNode] = referenceEntry;
   const referenceInputs = (referenceNode.inputs ||= {}) as Record<string, unknown>;
@@ -285,13 +285,16 @@ export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<Min
     : input.mode === "reference2video"
       ? (input.referenceImageUrls || []).map((url) => url.trim()).filter(Boolean)
       : [input.imageUrl || input.startImageUrl];
-  if (input.mode === "reference2video" && (!imageUrls.length || imageUrls.length > 9)) {
-    return { raw: null, taskId: null, error: "H3 多图参考模式需要 1-9 张参考图" };
+  if (input.mode === "reference2video" && imageUrls.length > 9) {
+    return { raw: null, taskId: null, error: "H3 多媒体参考模式最多支持 9 张参考图" };
   }
   const referenceVideoUrls = (input.referenceVideoUrls || []).map((url) => url.trim()).filter(Boolean);
   const referenceAudioUrls = (input.referenceAudioUrls || []).map((url) => url.trim()).filter(Boolean);
   if (input.mode === "reference2video" && (referenceVideoUrls.length > 3 || referenceAudioUrls.length > 3)) {
     return { raw: null, taskId: null, error: "H3 多参考模式最多支持 3 段参考视频和 3 段独立参考音频" };
+  }
+  if (input.mode === "reference2video" && !imageUrls.length && !referenceVideoUrls.length && !referenceAudioUrls.length) {
+    return { raw: null, taskId: null, error: "H3 多媒体参考模式至少需要一张图片、一段视频或一段音频" };
   }
   const imageNames: string[] = [];
   for (const imageUrl of imageUrls) {

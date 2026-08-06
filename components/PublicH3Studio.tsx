@@ -18,7 +18,7 @@ const MODES: Array<{ id: Mode; label: string; hint: string }> = [
   { id: "text2video", label: "文生视频", hint: "由提示词生成镜头" },
   { id: "image2video-first", label: "单图", hint: "以一张图片作为首帧" },
   { id: "image2video-first-last", label: "首尾帧", hint: "以两张图片定义镜头变化" },
-  { id: "reference2video", label: "多图参考", hint: "上传 1-9 张图，用 @1 至 @9 引用" },
+  { id: "reference2video", label: "多媒体参考", hint: "上传图片、视频或音频，用 @1、@v1、@a1 引用" },
 ];
 
 const RATIOS: Ratio[] = ["16:9", "9:16", "4:3", "3:4", "1:1"];
@@ -69,7 +69,7 @@ export default function PublicH3Studio() {
   const [ratio, setRatio] = useState<Ratio>("16:9");
   const [images, setImages] = useState<Record<ImageSlot, string>>(emptyImageSlots);
   const [previews, setPreviews] = useState<Record<ImageSlot, string>>(emptyImageSlots);
-  const [referenceCount, setReferenceCount] = useState(1);
+  const [referenceCount, setReferenceCount] = useState(0);
   const [referenceVideos, setReferenceVideos] = useState<string[]>([]);
   const [referenceAudios, setReferenceAudios] = useState<string[]>([]);
   const [referenceMediaNames, setReferenceMediaNames] = useState<Record<string, string>>({});
@@ -205,12 +205,12 @@ export default function PublicH3Studio() {
       return;
     }
     const referenceImageUrls = Array.from({ length: referenceCount }, (_, index) => images[referenceSlotId(index)] || "");
-    if (mode === "reference2video" && referenceImageUrls.some((url) => !url)) {
-      setError("请先上传每一张已添加的参考图，或移除空的图片卡。 ");
+    if (mode === "reference2video" && (referenceImageUrls.some((url) => !url) || referenceVideos.some((url) => !url) || referenceAudios.some((url) => !url))) {
+      setError("请先上传每一项已添加的参考资源，或移除空的卡片。 ");
       return;
     }
-    if (mode === "reference2video" && (referenceVideos.some((url) => !url) || referenceAudios.some((url) => !url))) {
-      setError("请等待所有已添加的参考视频和参考音频上传完成，或移除空的媒体卡。 ");
+    if (mode === "reference2video" && !referenceImageUrls.length && !referenceVideos.length && !referenceAudios.length) {
+      setError("请至少添加一张参考图、一段参考视频或一段参考音频。 ");
       return;
     }
     setBusy(true);
@@ -280,7 +280,7 @@ export default function PublicH3Studio() {
     setCamera("");
     setImages(emptyImageSlots());
     setPreviews(emptyImageSlots());
-    setReferenceCount(1);
+    setReferenceCount(0);
     setReferenceVideos([]);
     setReferenceAudios([]);
     setReferenceMediaNames({});
@@ -460,39 +460,41 @@ export default function PublicH3Studio() {
             </div>
           </section>
 
-          <aside className="border-t border-[#1a2744] bg-[#071027] p-3 xl:border-l xl:border-t-0">
-            <div className="mb-3 flex items-center justify-between"><span className="text-sm text-[#c7d8fb]">参考图</span><span className="text-xs text-[#60759f]">{mode === "text2video" ? "当前无需图片" : mode === "reference2video" ? `已添加 ${referenceCount}/9 张` : "支持上传或 URL"}</span></div>
-            {mode === "text2video" && <div className="flex aspect-video items-center justify-center border border-dashed border-[#2b416e] bg-[#070f24] text-xs text-[#60759f]">文生视频模式不需要参考图</div>}
-            {mode === "image2video-first" && referenceSlot("single", "单图首帧")}
-            {mode === "image2video-first-last" && <div className="space-y-3">{referenceSlot("start", "首帧")}{referenceSlot("end", "尾帧")}</div>}
-            {mode === "reference2video" && (
-              <div className="space-y-3">
-                <p className="text-xs leading-5 text-[#6f86b6]">图片使用 @1 至 @9，视频使用 @v1 至 @v3，音频使用 @a1 至 @a3；标签后须接空格或标点。只有一张图时不写 @1 默认就是该图。</p>
-                {Array.from({ length: referenceCount }, (_, index) => referenceSlot(referenceSlotId(index), `参考图 @${index + 1}`))}
-                <div className="grid grid-cols-2 gap-2">
-                  <button type="button" disabled={referenceCount >= REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.min(REFERENCE_LIMIT, count + 1))}>添加参考图</button>
-                  <button type="button" disabled={referenceCount <= 1 || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.max(1, count - 1))}>移除最后一张</button>
-                </div>
-                <div className="border-t border-[#1a2744] pt-3">
-                  <div className="mb-2 text-sm text-[#c7d8fb]">参考视频（最多 3 段）</div>
-                  <div className="space-y-2">{referenceVideos.map((_, index) => referenceMediaSlot("video", index))}</div>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    <button type="button" disabled={referenceVideos.length >= VIDEO_REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceVideos((items) => [...items, ""])}>添加视频</button>
-                    <button type="button" disabled={!referenceVideos.length || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceVideos((items) => items.slice(0, -1))}>移除最后一个</button>
+          <aside className="flex flex-col border-t border-[#1a2744] bg-[#071027] p-3 xl:h-[calc(100vh-7.5rem)] xl:min-h-[620px] xl:border-l xl:border-t-0">
+            <div className="xl:min-h-0 xl:flex-1 xl:overflow-y-auto xl:pr-1 xl:[scrollbar-gutter:stable]">
+              <div className="mb-3 flex items-center justify-between"><span className="text-sm text-[#c7d8fb]">参考图</span><span className="text-xs text-[#60759f]">{mode === "text2video" ? "当前无需图片" : mode === "reference2video" ? `图片 ${referenceCount}/9 · 视频 ${referenceVideos.length}/3 · 音频 ${referenceAudios.length}/3` : "支持上传或 URL"}</span></div>
+              {mode === "text2video" && <div className="flex aspect-video items-center justify-center border border-dashed border-[#2b416e] bg-[#070f24] text-xs text-[#60759f]">文生视频模式不需要参考图</div>}
+              {mode === "image2video-first" && referenceSlot("single", "单图首帧")}
+              {mode === "image2video-first-last" && <div className="space-y-3">{referenceSlot("start", "首帧")}{referenceSlot("end", "尾帧")}</div>}
+              {mode === "reference2video" && (
+                <div className="space-y-3">
+                  <p className="text-xs leading-5 text-[#6f86b6]">至少添加一种参考资源。图片使用 @1 至 @9，视频使用 @v1 至 @v3，音频使用 @a1 至 @a3；标签后须接空格或标点。</p>
+                  {Array.from({ length: referenceCount }, (_, index) => referenceSlot(referenceSlotId(index), `参考图 @${index + 1}`))}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button type="button" disabled={referenceCount >= REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.min(REFERENCE_LIMIT, count + 1))}>添加参考图</button>
+                    <button type="button" disabled={!referenceCount || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.max(0, count - 1))}>移除最后一张</button>
+                  </div>
+                  <div className="border-t border-[#1a2744] pt-3">
+                    <div className="mb-2 text-sm text-[#c7d8fb]">参考视频（最多 3 段）</div>
+                    <div className="space-y-2">{referenceVideos.map((_, index) => referenceMediaSlot("video", index))}</div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <button type="button" disabled={referenceVideos.length >= VIDEO_REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceVideos((items) => [...items, ""])}>添加视频</button>
+                      <button type="button" disabled={!referenceVideos.length || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceVideos((items) => items.slice(0, -1))}>移除最后一个</button>
+                    </div>
+                  </div>
+                  <div className="border-t border-[#1a2744] pt-3">
+                    <div className="mb-2 text-sm text-[#c7d8fb]">参考音频（最多 3 段）</div>
+                    <div className="space-y-2">{referenceAudios.map((_, index) => referenceMediaSlot("audio", index))}</div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <button type="button" disabled={referenceAudios.length >= AUDIO_REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceAudios((items) => [...items, ""])}>添加音频</button>
+                      <button type="button" disabled={!referenceAudios.length || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceAudios((items) => items.slice(0, -1))}>移除最后一个</button>
+                    </div>
                   </div>
                 </div>
-                <div className="border-t border-[#1a2744] pt-3">
-                  <div className="mb-2 text-sm text-[#c7d8fb]">参考音频（最多 3 段）</div>
-                  <div className="space-y-2">{referenceAudios.map((_, index) => referenceMediaSlot("audio", index))}</div>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    <button type="button" disabled={referenceAudios.length >= AUDIO_REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceAudios((items) => [...items, ""])}>添加音频</button>
-                    <button type="button" disabled={!referenceAudios.length || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceAudios((items) => items.slice(0, -1))}>移除最后一个</button>
-                  </div>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
 
-            <div className="mt-4 border-t border-[#1a2744] pt-3">
+            <div className="mt-4 shrink-0 border-t border-[#1a2744] pt-3">
               <div className="mb-2 text-sm text-[#c7d8fb]">生成操作</div>
               <button type="button" className="w-full bg-[#2c6cff] px-3 py-2.5 text-base font-medium text-white hover:bg-[#3d78ff] disabled:cursor-not-allowed disabled:bg-[#1a315d] disabled:text-[#7890b8]" disabled={busy} onClick={() => void generate()}>{busy ? `正在生成 ${formatElapsed(elapsedSeconds)}` : "生成视频"}</button>
               <div className="mt-2 grid grid-cols-2 gap-2">

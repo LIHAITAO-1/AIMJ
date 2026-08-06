@@ -65,14 +65,17 @@ export async function POST(req: NextRequest) {
       : [];
     const referenceVideoUrls = referenceMediaUrls(body.referenceVideoUrls, "参考视频");
     const referenceAudioUrls = referenceMediaUrls(body.referenceAudioUrls, "参考音频");
-    if (mode === "reference2video" && (!referenceImageUrls.length || referenceImageUrls.length > 9)) {
-      return NextResponse.json({ ok: false, error: "多图参考模式需要 1-9 张参考图" }, { status: 400 });
+    if (mode === "reference2video" && referenceImageUrls.length > 9) {
+      return NextResponse.json({ ok: false, error: "多媒体参考模式最多支持 9 张参考图" }, { status: 400 });
     }
     if (mode !== "reference2video" && (referenceVideoUrls.length || referenceAudioUrls.length)) {
-      return NextResponse.json({ ok: false, error: "参考音频和视频仅能用于多图参考模式" }, { status: 400 });
+      return NextResponse.json({ ok: false, error: "参考音频和视频仅能用于多媒体参考模式" }, { status: 400 });
     }
     if (referenceVideoUrls.length > 3 || referenceAudioUrls.length > 3) {
       return NextResponse.json({ ok: false, error: "最多可添加 3 段参考视频和 3 段独立参考音频" }, { status: 400 });
+    }
+    if (mode === "reference2video" && !referenceImageUrls.length && !referenceVideoUrls.length && !referenceAudioUrls.length) {
+      return NextResponse.json({ ok: false, error: "多媒体参考模式至少需要一张图片、一段视频或一段音频" }, { status: 400 });
     }
 
     const result = await submitMiniMaxH3Video({
