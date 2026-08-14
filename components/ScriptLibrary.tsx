@@ -82,9 +82,7 @@ export default function ScriptLibrary() {
         } else {
           setNotice("当前还没有保存的剧本，导入后会自动保存到 PostgreSQL");
         }
-      } else if (response.status === 401) {
-        setNotice("请先登录，导入后的剧本才能保存到 PostgreSQL");
-      } else {
+        } else {
         setNotice(String(data.error || "剧本服务暂时不可用"));
       }
     }).catch(() => { if (!cancelled) setNotice("无法连接剧本数据库，请检查服务器配置"); });
@@ -117,7 +115,7 @@ export default function ScriptLibrary() {
     try {
       await saveProject(nextProject);
       if (fallback.length) setSelectedEpisode(fallback[0].id);
-      setNotice(remoteAvailable ? `已导入 ${parsed.length} 个文件并保存到 PostgreSQL` : `已导入 ${parsed.length} 个文件；登录后可保存到 PostgreSQL`);
+      setNotice(remoteAvailable ? `已导入 ${parsed.length} 个文件并同步到公共剧本库` : `已导入 ${parsed.length} 个文件，数据库暂时不可用`);
     } catch (error) { setNotice(error instanceof Error ? error.message : "保存剧本失败"); }
     setImporting(false);
   }
@@ -126,7 +124,7 @@ export default function ScriptLibrary() {
     const source = project.files.filter((file) => file.status === "ready").map((file) => `【文件：${file.path}】\n${file.text}`).join("\n\n");
     if (!source.trim()) { setNotice("请先导入有内容的剧本文件"); return; }
     setOrganizing(true); setNotice("DeepSeek 正在识别集数与场景结构...");
-    try { const response = await fetch("/api/ai/split-episodes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ script: source }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || "AI 整理失败"); const episodes = (data.episodes || []).map((item: { title?: string; content?: string }) => ({ id: makeId(), title: item.title || "未命名一集", content: item.content || "" })).filter((item: Episode) => item.content.trim()); if (!episodes.length) throw new Error("没有识别到有效内容"); await saveProject({ ...project, episodes, updatedAt: new Date().toISOString() }); setSelectedEpisode(episodes[0].id); setNotice(data.provider === "deepseek" ? "DeepSeek 整理完成，已保存到 PostgreSQL" : "已用本地规则完成初步分集，并保存到 PostgreSQL"); } catch (error) { setNotice(error instanceof Error ? error.message : "AI 整理失败，请稍后再试"); } finally { setOrganizing(false); }
+    try { const response = await fetch("/api/ai/split-episodes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ script: source }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || "AI 整理失败"); const episodes = (data.episodes || []).map((item: { title?: string; content?: string }) => ({ id: makeId(), title: item.title || "未命名一集", content: item.content || "" })).filter((item: Episode) => item.content.trim()); if (!episodes.length) throw new Error("没有识别到有效内容"); await saveProject({ ...project, episodes, updatedAt: new Date().toISOString() }); setSelectedEpisode(episodes[0].id); setNotice(data.provider === "deepseek" ? "DeepSeek 整理完成，已同步到公共剧本库" : "已用本地规则完成初步分集，并同步到公共剧本库"); } catch (error) { setNotice(error instanceof Error ? error.message : "AI 整理失败，请稍后再试"); } finally { setOrganizing(false); }
   }
 
   return <div className="script-app">

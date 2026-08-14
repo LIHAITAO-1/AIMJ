@@ -218,11 +218,13 @@ await pool.query(`
 
   create table if not exists script_projects (
     id text primary key,
-    member_id text not null references members(id) on delete cascade,
+    member_id text references members(id) on delete cascade,
     title text not null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
   );
+  alter table script_projects alter column member_id drop not null;
+  update script_projects set member_id = null where member_id is not null;
   create index if not exists script_projects_member_idx on script_projects(member_id, updated_at desc);
 
   create table if not exists script_files (
