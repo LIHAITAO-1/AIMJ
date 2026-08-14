@@ -215,6 +215,38 @@ await pool.query(`
   );
   create index if not exists works_drama_idx on works(drama_id, created_at asc);
   create index if not exists works_chapter_idx on works(chapter_id, created_at asc);
+
+  create table if not exists script_projects (
+    id text primary key,
+    member_id text not null references members(id) on delete cascade,
+    title text not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists script_projects_member_idx on script_projects(member_id, updated_at desc);
+
+  create table if not exists script_files (
+    id text primary key,
+    project_id text not null references script_projects(id) on delete cascade,
+    name text not null,
+    path text not null,
+    extension text not null,
+    size_bytes integer not null default 0,
+    text text not null default '',
+    status text not null default 'ready' check (status in ('ready', 'error')),
+    created_at timestamptz not null default now()
+  );
+  create index if not exists script_files_project_idx on script_files(project_id, created_at asc);
+
+  create table if not exists script_episodes (
+    id text primary key,
+    project_id text not null references script_projects(id) on delete cascade,
+    title text not null,
+    content text not null default '',
+    episode_order integer not null default 0,
+    created_at timestamptz not null default now()
+  );
+  create index if not exists script_episodes_project_idx on script_episodes(project_id, episode_order asc, created_at asc);
 `);
 
 await pool.query(

@@ -51,6 +51,10 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (name.endsWith(".txt") || name.endsWith(".md")) {
+    return NextResponse.json({ text: buf.toString("utf8").replace(/^\uFEFF/, "").trim() });
+  }
+
   return NextResponse.json(
     { error: "仅支持 .docx / .doc / .pdf 或直接粘贴文本" },
     { status: 400 }

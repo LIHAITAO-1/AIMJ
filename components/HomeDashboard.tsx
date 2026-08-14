@@ -319,6 +319,10 @@ export default function HomeDashboard({
               <p className="mt-2 text-sm text-stage-soft">围绕账号、创作、充值和后台管理的一体化工作台。</p>
             </div>
             <nav className="space-y-2">
+              <Link href="/scripts" className="glass-option block w-full text-left">
+                <div className="font-medium text-white">剧本库</div>
+                <div className="mt-1 text-xs text-stage-soft">批量整理与阅读</div>
+              </Link>
               {MENUS.map((name) => (
                 <button
                   key={name}
