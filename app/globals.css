@@ -361,7 +361,8 @@ select {
   .script-notice { gap: 8px; margin: 14px 0 20px; color: #7d96a7; font-size: 11px; }
   .notice-dot, .ai-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #52c2a4; box-shadow: 0 0 0 3px rgba(82,194,164,.13); }
   .notice-save { margin-left: auto; color: #a1b2bf; }
-  .script-workspace { display: grid; grid-template-columns: 310px minmax(0, 1fr); height: 670px; min-height: 670px; overflow: hidden; border: 1px solid #d8e5ed; border-radius: 16px; background: rgba(255,255,255,.82); box-shadow: 0 18px 45px rgba(54,104,139,.08); }
+  /* 工作区默认容纳约 3 个剧本和 7 个章节，超出内容在对应列表中滚动。 */
+  .script-workspace { display: grid; grid-template-columns: 310px minmax(0, 1fr); height: 850px; min-height: 850px; overflow: hidden; border: 1px solid #d8e5ed; border-radius: 16px; background: rgba(255,255,255,.82); box-shadow: 0 18px 45px rgba(54,104,139,.08); }
   .episode-sidebar { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-right: 1px solid #e0eaf0; background: #f8fcfe; }
   .sidebar-heading { justify-content: space-between; padding: 25px 23px 17px; }
   .sidebar-heading h2 { margin: 7px 0 0; color: #1c4768; font-family: Georgia, serif; font-size: 22px; font-weight: 500; }
@@ -369,7 +370,7 @@ select {
   .search-box { display: flex; align-items: center; gap: 8px; margin: 0 16px 13px; padding: 9px 11px; border: 1px solid #dbe8ef; border-radius: 8px; background: white; color: #8eabba; }
   .search-box input { width: 100%; border: 0; outline: 0; color: #4b7088; background: transparent; font-size: 12px; }
   .search-box input::placeholder { color: #afc0cb; }
-  .project-list { max-height: 225px; padding: 0 9px 10px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #9ec8d8 #f1f8fb; }
+  .project-list { max-height: 120px; padding: 0 9px 10px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #9ec8d8 #f1f8fb; }
   .project-item { display: flex; align-items: center; width: 100%; gap: 4px; padding: 3px; border: 1px solid transparent; border-radius: 10px; text-align: left; cursor: pointer; background: transparent; }
   .project-item:hover { background: #eef8fc; }
   .project-item.is-selected { border-color: #c9e4ef; background: #eaf7fb; box-shadow: inset 3px 0 #3d9bc5; }
@@ -382,7 +383,7 @@ select {
   .project-item-copy small { color: #9aafbd; font-size: 10px; }
   .chapter-heading { display: grid; gap: 5px; margin: 4px 18px 8px; padding-top: 13px; border-top: 1px solid #e1ebf0; }
   .chapter-heading strong { overflow: hidden; color: #466f87; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-  .episode-list { flex: 1 1 auto; min-height: 0; max-height: 576px; padding: 0 9px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #9ec8d8 #f1f8fb; }
+  .episode-list { flex: 1 1 auto; min-height: 0; max-height: 450px; padding: 0 9px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #9ec8d8 #f1f8fb; }
   .project-list::-webkit-scrollbar, .episode-list::-webkit-scrollbar { width: 7px; }
   .project-list::-webkit-scrollbar-track, .episode-list::-webkit-scrollbar-track { border-radius: 4px; background: #f1f8fb; }
   .project-list::-webkit-scrollbar-thumb, .episode-list::-webkit-scrollbar-thumb { border-radius: 4px; background: #9ec8d8; }
@@ -428,6 +429,6 @@ select {
   .reader-empty strong { color: #44738b; font-size: 16px; }
   .reader-empty span { font-size: 12px; }
   .script-reader.is-focus { position: fixed; inset: 20px; z-index: 20; width: auto; height: auto; overflow: hidden; border: 1px solid #d8e5ed; border-radius: 15px; box-shadow: 0 30px 80px rgba(18,48,79,.22); }
-  @media (max-width: 850px) { .script-shell { width: min(94vw, 700px); padding-top: 35px; } .script-header-row { display: block; } .script-stat-strip { width: max-content; margin-top: 25px; padding-left: 0; border-left: 0; } .script-workspace { grid-template-columns: 1fr; height: auto; } .episode-sidebar { min-height: 270px; border-right: 0; border-bottom: 1px solid #e0eaf0; } .project-list { max-height: 190px; } .episode-list { max-height: 416px; overflow-x: hidden; overflow-y: auto; } .sidebar-footer { display: none; } .script-reader { height: 670px; } .reader-top, .script-paper, .chapter-nav { padding-left: 25px; padding-right: 25px; } }
+  @media (max-width: 850px) { .script-shell { width: min(94vw, 700px); padding-top: 35px; } .script-header-row { display: block; } .script-stat-strip { width: max-content; margin-top: 25px; padding-left: 0; border-left: 0; } .script-workspace { grid-template-columns: 1fr; height: auto; min-height: 0; } .episode-sidebar { min-height: 270px; border-right: 0; border-bottom: 1px solid #e0eaf0; } .project-list { max-height: 120px; } .episode-list { max-height: 450px; overflow-x: hidden; overflow-y: auto; } .sidebar-footer { display: none; } .script-reader { height: 850px; } .reader-top, .script-paper, .chapter-nav { padding-left: 25px; padding-right: 25px; } }
   @media (max-width: 560px) { .script-topbar { height: 64px; padding: 0 4vw; } .script-brand-sub, .script-nav a:nth-child(2) { display: none; } .script-nav { gap: 12px; } .script-shell { width: 92vw; } .script-header-row h1 { font-size: 34px; } .script-toolbar { align-items: stretch; flex-direction: column; } .script-toolbar-actions { width: 100%; flex-wrap: wrap; } .script-upload-button, .script-folder-button, .script-ai-button { flex: 1; } .script-dropzone { display: grid; grid-template-columns: auto 1fr; justify-content: start; } .script-dropzone button { grid-column: 2; margin-left: 0; width: max-content; } .reader-top { align-items: flex-start; gap: 12px; } .reader-top h2 { font-size: 24px; } .script-paper { font-size: 14px; } .script-paper .script-dialogue { grid-template-columns: 54px 1fr; gap: 7px; padding-left: 10px; } .notice-save { display: none; } }
 }
