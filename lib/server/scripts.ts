@@ -24,12 +24,12 @@ export type ScriptProject = {
 type ProjectRow = { id: string; title: string; updated_at: Date | string; };
 type FileRow = { id: string; name: string; path: string; extension: string; size_bytes: number; text: string; status: "ready" | "error"; };
 type EpisodeRow = { id: string; title: string; content: string; };
-export const PUBLIC_SCRIPT_PROJECT_ID = "public-script-library";
 
 let schemaReady: Promise<void> | null = null;
 
 export async function ensureScriptSchema(pool: Pool): Promise<void> {
   if (!schemaReady) {
+    // 公共剧本库不依赖登录用户，所有访问者共享这些记录。
     schemaReady = pool.query(`
       create table if not exists script_projects (
         id text primary key,
@@ -77,8 +77,7 @@ export async function listScriptProjects(pool: Pool, memberId: string | null): P
     ? await pool.query<ProjectRow>("select id, title, updated_at from script_projects where member_id is null order by updated_at desc")
     : await pool.query<ProjectRow>("select id, title, updated_at from script_projects where member_id = $1 order by updated_at desc", [memberId]);
   const result: ScriptProject[] = [];
-  const rows = memberId === null ? projects.rows.slice(0, 1) : projects.rows;
-  for (const project of rows) {
+  for (const project of projects.rows) {
     result.push(await getScriptProject(pool, memberId, project.id, false));
   }
   return result;
@@ -107,7 +106,7 @@ export async function getScriptProject(pool: Pool, memberId: string | null, proj
 export async function saveScriptProject(pool: Pool, memberId: string | null, input: { id?: string; title: string; files: ScriptSourceFile[]; episodes: ScriptEpisode[] }): Promise<ScriptProject> {
   await ensureScriptSchema(pool);
   const title = input.title.trim().slice(0, 200) || "未命名剧本";
-  const projectId = memberId === null ? PUBLIC_SCRIPT_PROJECT_ID : input.id?.trim() || randomUUID();
+  const projectId = input.id?.trim() || randomUUID();
   const files = input.files.slice(0, 500).map((file) => ({ ...file, text: String(file.text || "").slice(0, 2_000_000), name: String(file.name || "未命名文件").slice(0, 500), path: String(file.path || file.name || "").slice(0, 1000), extension: String(file.extension || "file").slice(0, 20), size: Math.max(0, Math.min(Number(file.size) || 0, 2_000_000_000)) }));
   const episodes = input.episodes.slice(0, 500).map((episode) => ({ title: String(episode.title || "未命名一集").slice(0, 200), content: String(episode.content || "").slice(0, 2_000_000) }));
   const client = await pool.connect();
