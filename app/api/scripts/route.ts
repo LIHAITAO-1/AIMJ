@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPool } from "@/lib/server/members";
-import { listScriptProjects, saveScriptProject } from "@/lib/server/scripts";
+import { deleteScriptProject, listScriptProjects, saveScriptProject } from "@/lib/server/scripts";
 
 export const dynamic = "force-dynamic";
 
@@ -17,5 +17,15 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  return NextResponse.json({ error: "公共剧本库不支持删除操作" }, { status: 405 });
+  const projectId = request.nextUrl.searchParams.get("id") || "";
+  if (!projectId) return NextResponse.json({ error: "缺少剧本 ID" }, { status: 400 });
+  try {
+    // 公共剧本库删除会影响所有访客，前端会先要求用户确认。
+    await deleteScriptProject(getPool(), null, projectId);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    if (error instanceof Error && error.message === "SCRIPT_PROJECT_NOT_FOUND") return NextResponse.json({ error: "剧本不存在" }, { status: 404 });
+    console.error("Delete public script project failed:", error);
+    return NextResponse.json({ error: "删除剧本失败" }, { status: 500 });
+  }
 }
