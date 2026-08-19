@@ -1,6 +1,23 @@
 # MiniMax H3 网站接入
 
-网站通过 Next.js 服务端代理调用 AutoDL 上的 ComfyUI，不需要在浏览器暴露 8188 端口。
+网站通过 Next.js 服务端代理调用 AutoDL Zealman 控制面板 API，不需要在浏览器暴露 ComfyUI 端口。
+
+## Zealman v9.26 接入（推荐）
+
+在 Zealman 面板的“API生成”中确认 H3 工作流已经导入并保存，然后配置：
+
+```env
+MINIMAX_H3_ZEALMAN_URL=https://你的Zealman面板地址:8443
+MINIMAX_H3_ZEALMAN_WORKFLOW_TEXT2VIDEO=U03-minimax_h3_light2v-文生视频加速版API-V2
+MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO=U02-minimax_h3_图生视频基础版-V2
+MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO_FIRST_LAST=U02-minimax_h3_图生视频基础版-V2
+MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO_CAMERA=U02-minimax_h3_图生视频基础版-V2
+MINIMAX_H3_ZEALMAN_WORKFLOW_REFERENCE2VIDEO=U06-9图版API-V5
+```
+
+服务端会调用 `/api/workflow/generate`，用 `/api/workflow/result` 轮询，并把结果继续通过网站自己的 `/api/public/h3/video/file` 播放。H3 重模型任务完成后会调用面板的显存清理接口。
+
+`MINIMAX_H3_COMFYUI_URL` 仍保留用于旧版直连 ComfyUI 的回退方案；配置 Zealman URL 后优先走 Zealman API。
 
 1. 在 AutoDL ComfyUI 中分别打开 H3 工作流，使用菜单保存 **API 格式** JSON。至少导出文生视频工作流；要使用图生视频和首尾帧，再导出对应工作流。
 2. 把 JSON 文件放到运行网站的服务器，例如 `deploy/workflows/`。

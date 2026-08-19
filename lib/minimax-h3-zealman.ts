@@ -1,0 +1,288 @@
+import type {
+  MiniMaxH3PollResult,
+  MiniMaxH3QueueResult,
+  MiniMaxH3Request,
+  MiniMaxH3SubmitResult,
+  MiniMaxH3VideoMode,
+} from "./minimax-h3";
+
+type ZealmanResponse = Record<string, unknown>;
+
+const DEFAULT_WORKFLOWS: Record<MiniMaxH3VideoMode, string> = {
+  text2video: "U03-minimax_h3_light2v-文生视频加速版API-V2",
+  "image2video-first": "U02-minimax_h3_图生视频基础版-V2",
+  "image2video-first-last": "U02-minimax_h3_图生视频基础版-V2",
+  "image2video-camera": "U02-minimax_h3_图生视频基础版-V2",
+  reference2video: "U06-9图版API-V5",
+};
+
+const WORKFLOW_ENV_NAMES: Record<MiniMaxH3VideoMode, string> = {
+  text2video: "MINIMAX_H3_ZEALMAN_WORKFLOW_TEXT2VIDEO",
+  "image2video-first": "MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO",
+  "image2video-first-last": "MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO_FIRST_LAST",
+  "image2video-camera": "MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO_CAMERA",
+  reference2video: "MINIMAX_H3_ZEALMAN_WORKFLOW_REFERENCE2VIDEO",
+};
+
+function getBaseUrl(): string {
+  const value = process.env.MINIMAX_H3_ZEALMAN_URL?.trim();
+  if (!value) throw new Error("未配置 MINIMAX_H3_ZEALMAN_URL");
+  return value.replace(/\/$/, "");
+}
+
+export function isZealmanConfigured(): boolean {
+  return Boolean(process.env.MINIMAX_H3_ZEALMAN_URL?.trim());
+}
+
+function workflowId(mode: MiniMaxH3VideoMode): string {
+  return process.env[WORKFLOW_ENV_NAMES[mode]]?.trim() || DEFAULT_WORKFLOWS[mode];
+}
+
+async function parseResponse(response: Response): Promise<ZealmanResponse> {
+  const text = await response.text();
+  let json: unknown = text;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* 保留原始响应，便于上游错误信息定位。 */
+  }
+  if (!json || typeof json !== "object") return { raw: json };
+  return json as ZealmanResponse;
+}
+
+function readableError(data: ZealmanResponse, fallback: string): string {
+  const detail = data.error || data.message || data.node_errors;
+  if (!detail) return fallback;
+  const text = typeof detail === "string" ? detail : JSON.stringify(detail);
+  return text.length > 5000 ? `${text.slice(0, 5000)}…` : text;
+}
+
+function dimensions(input: MiniMaxH3Request): [number, number] {
+  const aspect = String(input.videoAspectRatio || process.env.MINIMAX_H3_ASPECT_RATIO || "16:9");
+  if (aspect === "9:16") return [480, 864];
+  if (aspect === "4:3") return [640, 480];
+  if (aspect === "3:4") return [480, 640];
+  if (aspect === "1:1") return [576, 576];
+  return [864, 480];
+}
+
+function imageDataFromUrl(value: string): { body: Uint8Array; contentType: string; filename: string } | null {
+  const match = value.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+  if (!match) return null;
+  return {
+    body: Buffer.from(match[2], "base64"),
+    contentType: match[1],
+    filename: `h3-input-${Date.now()}.png`,
+  };
+}
+
+async function uploadImage(baseUrl: string, imageUrl: string): Promise<string> {
+  const dataImage = imageDataFromUrl(imageUrl);
+  let body: ArrayBuffer | Uint8Array;
+  let contentType = "application/octet-stream";
+  let filename = "h3-input.png";
+
+  if (dataImage) {
+    body = dataImage.body;
+    contentType = dataImage.contentType;
+    filename = dataImage.filename;
+  } else {
+    const parsed = new URL(imageUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (!/^https?:$/.test(parsed.protocol) || host === "localhost" || host.endsWith(".localhost") || /^127\.|^10\.|^192\.168\.|^169\.254\./.test(host)) {
+      throw new Error("H3 参考图必须是公开的 http(s) URL 或 data:image URL");
+    }
+    const response = await fetch(parsed, { cache: "no-store" });
+    if (!response.ok) throw new Error(`下载 H3 参考图失败：HTTP ${response.status}`);
+    body = await response.arrayBuffer();
+    contentType = response.headers.get("content-type") || contentType;
+    filename = parsed.pathname.split("/").pop() || filename;
+  }
+
+  const form = new FormData();
+  form.append("file", new Blob([body as BlobPart], { type: contentType }), filename);
+  form.append("overwrite", "true");
+  const response = await fetch(`${baseUrl}/api/comfy/upload/file`, { method: "POST", body: form, cache: "no-store" });
+  const data = await parseResponse(response);
+  if (!response.ok || typeof data.name !== "string") {
+    throw new Error(`上传 H3 参考图失败：${readableError(data, `HTTP ${response.status}`)}`);
+  }
+  return data.name;
+}
+
+type ApiConfig = {
+  enabledParams?: Record<string, unknown>;
+  formValues?: Record<string, unknown>;
+};
+
+async function readApiConfig(baseUrl: string, id: string): Promise<ApiConfig> {
+  const response = await fetch(`${baseUrl}/api/workflow/config/${encodeURIComponent(id)}`, { cache: "no-store" });
+  const data = await parseResponse(response);
+  if (!response.ok || !data.api_config || typeof data.api_config !== "object") {
+    throw new Error(`读取 Zealman 工作流配置失败：${readableError(data, `HTTP ${response.status}`)}`);
+  }
+  return data.api_config as ApiConfig;
+}
+
+function enabledKeys(config: ApiConfig): string[] {
+  return Object.entries(config.enabledParams || {})
+    .filter(([, enabled]) => enabled === true)
+    .map(([key]) => key);
+}
+
+function firstKey(keys: string[], predicate: (key: string) => boolean): string | null {
+  return keys.find(predicate) || null;
+}
+
+function promptKey(keys: string[], values: Record<string, unknown>): string | null {
+  return firstKey(keys, (key) => key.endsWith(":prompt")) || firstKey(keys, (key) => {
+    const value = values[key];
+    return key.endsWith(":value") && typeof value === "string";
+  });
+}
+
+function durationKey(keys: string[], values: Record<string, unknown>): string | null {
+  return firstKey(keys, (key) => key.endsWith(":value") && typeof values[key] === "number");
+}
+
+function setRequired(inputValues: Record<string, unknown>, key: string | null, value: unknown, label: string): void {
+  if (!key) throw new Error(`Zealman 工作流缺少可配置的${label}参数`);
+  inputValues[key] = value;
+}
+
+async function buildInputValues(baseUrl: string, input: MiniMaxH3Request, imageNames: string[]): Promise<Record<string, unknown>> {
+  const id = workflowId(input.mode);
+  const config = await readApiConfig(baseUrl, id);
+  const keys = enabledKeys(config);
+  const values = config.formValues || {};
+  const [width, height] = dimensions(input);
+  const duration = Math.max(4, Math.min(15, Math.round(input.duration || 4)));
+  const inputValues: Record<string, unknown> = {};
+  const prompt = [input.prompt.trim(), input.cameraScript?.trim()].filter(Boolean).join("\n");
+
+  setRequired(inputValues, promptKey(keys, values), prompt, "提示词");
+  setRequired(inputValues, durationKey(keys, values), duration, "时长");
+
+  const widthKey = firstKey(keys, (key) => key.includes(":自定义宽"));
+  const heightKey = firstKey(keys, (key) => key.includes(":自定义高"));
+  setRequired(inputValues, widthKey, width, "宽度");
+  setRequired(inputValues, heightKey, height, "高度");
+
+  const imageKeys = keys.filter((key) => key.endsWith(":image"));
+  if (imageNames.length) {
+    if (imageKeys.length < imageNames.length) {
+      throw new Error(`Zealman 工作流只开放 ${imageKeys.length} 个参考图参数，当前需要 ${imageNames.length} 个`);
+    }
+    imageNames.forEach((name, index) => { inputValues[imageKeys[index]] = name; });
+    if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
+      if (imageKeys.length > 1) inputValues[imageKeys[1]] = imageNames[0];
+    }
+  }
+  return inputValues;
+}
+
+async function freeMemory(baseUrl: string): Promise<void> {
+  await fetch(`${baseUrl}/api/comfy/proxy/free`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ unload_models: true, free_memory: true }),
+    cache: "no-store",
+  }).catch(() => undefined);
+}
+
+export async function submitZealmanH3Video(input: MiniMaxH3Request): Promise<MiniMaxH3SubmitResult> {
+  const baseUrl = getBaseUrl();
+  if ((input.referenceVideoUrls?.length || 0) > 0 || (input.referenceAudioUrls?.length || 0) > 0) {
+    throw new Error("当前 Zealman H3 API 工作流只开放参考图片参数，参考视频/音频请先改用支持对应输入的工作流");
+  }
+
+  const imageUrls = input.mode === "image2video-first-last"
+    ? [input.startImageUrl, input.endImageUrl]
+    : input.mode === "reference2video"
+      ? input.referenceImageUrls || []
+      : [input.imageUrl || input.startImageUrl];
+  const imageNames: string[] = [];
+  for (const imageUrl of imageUrls) {
+    if (imageUrl?.trim()) imageNames.push(await uploadImage(baseUrl, imageUrl.trim()));
+  }
+  if (input.mode === "image2video-first-last" && imageNames.length !== 2) {
+    return { raw: null, taskId: null, error: "H3 首尾帧模式需要首帧和尾帧图片" };
+  }
+  if ((input.mode === "image2video-first" || input.mode === "image2video-camera") && imageNames.length !== 1) {
+    return { raw: null, taskId: null, error: "H3 图生视频模式需要一张参考图片" };
+  }
+  if (input.mode === "reference2video" && !imageNames.length) {
+    return { raw: null, taskId: null, error: "H3 多参考模式至少需要一张参考图片" };
+  }
+
+  const inputValues = await buildInputValues(baseUrl, input, imageNames);
+  const response = await fetch(`${baseUrl}/api/workflow/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workflow_id: workflowId(input.mode),
+      input_values: inputValues,
+      client_id: crypto.randomUUID(),
+    }),
+    cache: "no-store",
+  });
+  const data = await parseResponse(response);
+  if (!response.ok || data.success === false || typeof data.prompt_id !== "string") {
+    return { raw: data, taskId: null, error: `Zealman H3 任务提交失败：${readableError(data, `HTTP ${response.status}`)}` };
+  }
+  return { raw: data, taskId: data.prompt_id };
+}
+
+function outputFromResults(data: ZealmanResponse): { filename: string; subfolder: string; type: string } | null {
+  const results = Array.isArray(data.results) ? data.results : [];
+  const video = results.find((item) => {
+    if (!item || typeof item !== "object" || typeof (item as { url?: unknown }).url !== "string") return false;
+    const candidate = item as { type?: unknown; url: string };
+    return candidate.type === "video" || /\.(mp4|webm|mov|mkv)$/i.test(candidate.url);
+  }) as { url: string } | undefined;
+  if (!video) return null;
+  const url = new URL(video.url, getBaseUrl());
+  const parts = url.pathname.split("/").filter(Boolean);
+  const outputIndex = parts.indexOf("output");
+  const filename = parts.pop() || "";
+  const subfolder = outputIndex >= 0 ? parts.slice(outputIndex + 1).join("/") : "";
+  return filename ? { filename, subfolder, type: "output" } : null;
+}
+
+export async function queryZealmanH3VideoResult(taskId: string): Promise<MiniMaxH3PollResult> {
+  const baseUrl = getBaseUrl();
+  const response = await fetch(`${baseUrl}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const data = await parseResponse(response);
+  if (!response.ok) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: `Zealman H3 查询失败：HTTP ${response.status}` };
+  if (data.pending !== false) return { raw: data, filename: null, subfolder: "", type: "output" };
+  if (data.error) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: readableError(data, "Zealman H3 工作流执行失败") };
+  const output = outputFromResults(data);
+  if (!output) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: "Zealman H3 已结束但没有返回视频文件" };
+  await freeMemory(baseUrl);
+  return { raw: data, ...output };
+}
+
+export async function queryZealmanH3Queue(taskId: string): Promise<MiniMaxH3QueueResult> {
+  const response = await fetch(`${getBaseUrl()}/api/comfy/queue-status`, { cache: "no-store" });
+  const data = await parseResponse(response);
+  if (!response.ok) throw new Error(`Zealman H3 队列查询失败：HTTP ${response.status}`);
+  const busy = data.busy === true;
+  return { running: busy ? 1 : 0, pending: 0, total: busy ? 1 : 0, position: busy ? 1 : null, ahead: busy ? 0 : null, isRunning: busy };
+}
+
+export async function fetchZealmanH3Output(taskId: string, filename: string, subfolder: string, type: string, range?: string | null): Promise<Response> {
+  const result = await queryZealmanH3VideoResult(taskId);
+  if (!result.filename || result.filename !== filename || result.subfolder !== subfolder || result.type !== type) {
+    return new Response("H3 输出文件不存在", { status: 404 });
+  }
+  const data = result.raw as ZealmanResponse;
+  const items = Array.isArray(data.results) ? data.results : [];
+  const video = items.find((item) => {
+    if (!item || typeof item !== "object" || typeof (item as { url?: unknown }).url !== "string") return false;
+    const candidate = item as { type?: unknown; url: string };
+    return candidate.type === "video" || candidate.url.includes(filename);
+  }) as { url: string } | undefined;
+  if (!video) return new Response("H3 输出文件不存在", { status: 404 });
+  const url = new URL(video.url, getBaseUrl());
+  return fetch(url, { cache: "no-store", headers: range ? { Range: range } : undefined });
+}

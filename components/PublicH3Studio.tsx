@@ -430,7 +430,7 @@ export default function PublicH3Studio() {
             <div className="grid h-9 w-9 place-items-center border border-[#467cff] bg-[#12306d] text-base font-semibold text-[#e5f0ff]">H3</div>
             <div>
               <div className="text-base font-semibold text-[#f2f7ff]">叮咛短剧 · H3 工作台</div>
-              <div className="mt-0.5 text-xs text-[#6f86b6]">MiniMax H3 · AutoDL RTX 4090</div>
+              <div className="mt-0.5 text-xs text-[#6f86b6]">MiniMax H3 · AutoDL RTX 5090</div>
             </div>
           </div>
           <div className="hidden items-center gap-2 text-xs text-[#8ecca8] sm:flex">
@@ -445,7 +445,7 @@ export default function PublicH3Studio() {
           <aside className="border-b border-[#1a2744] bg-[#071027] p-3 xl:border-b-0 xl:border-r">
             <div className="mb-4">
               <label className="mb-1 block text-xs text-[#9fb4df]">模型</label>
-              <div className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-base text-[#e7f0ff]">MiniMax H3（本地 RTX 4090）</div>
+              <div className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-base text-[#e7f0ff]">MiniMax H3（AutoDL RTX 5090）</div>
             </div>
 
             <div className="mb-4">
@@ -504,7 +504,7 @@ export default function PublicH3Studio() {
                     <span className="h-8 w-8 animate-spin border-2 border-[#74a7ff] border-t-transparent" />
                     <div>
                       <p className="text-base text-[#e7f0ff]">H3 正在渲染镜头</p>
-                      <p className="mt-1 text-sm text-[#6f86b6]">已运行 {formatElapsed(elapsedSeconds)} · 4090 正在执行 ComfyUI 工作流</p>
+                      <p className="mt-1 text-sm text-[#6f86b6]">已运行 {formatElapsed(elapsedSeconds)} · 5090 正在执行 H3 工作流</p>
                       {queueStatus && (
                         <div className="mt-3 grid grid-cols-3 border border-[#2b416e] bg-[#071027] text-xs text-[#b8cce8]">
                           <div className="border-r border-[#2b416e] px-3 py-2"><span className="block text-[#6f86b6]">前方任务</span><strong className="mt-1 block text-base text-white">{queueStatus.ahead ?? "-"}</strong></div>

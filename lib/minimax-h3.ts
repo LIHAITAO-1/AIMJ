@@ -1,5 +1,12 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import {
+  fetchZealmanH3Output,
+  isZealmanConfigured,
+  queryZealmanH3Queue,
+  queryZealmanH3VideoResult,
+  submitZealmanH3Video,
+} from "./minimax-h3-zealman";
 
 export type MiniMaxH3VideoMode =
   | "text2video"
@@ -278,6 +285,7 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
 }
 
 export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<MiniMaxH3SubmitResult> {
+  if (isZealmanConfigured()) return submitZealmanH3Video(input);
   const base = getBaseUrl();
   const workflow = await readWorkflow(input.mode);
   const imageUrls = input.mode === "image2video-first-last"
@@ -358,6 +366,7 @@ function chooseOutput(outputs: unknown): { filename: string; subfolder: string; 
 }
 
 export async function queryMiniMaxH3VideoResult(taskId: string): Promise<MiniMaxH3PollResult> {
+  if (isZealmanConfigured()) return queryZealmanH3VideoResult(taskId);
   const base = getBaseUrl();
   const response = await fetch(`${base}/history/${encodeURIComponent(taskId)}`, { cache: "no-store" });
   const json = (await response.json()) as Record<string, { outputs?: unknown; status?: { status_str?: string } }>;
@@ -381,6 +390,7 @@ function queueTaskId(item: unknown): string | null {
 }
 
 export async function queryMiniMaxH3Queue(taskId: string): Promise<MiniMaxH3QueueResult> {
+  if (isZealmanConfigured()) return queryZealmanH3Queue(taskId);
   const response = await fetch(`${getBaseUrl()}/queue`, { cache: "no-store" });
   if (!response.ok) throw new Error(`ComfyUI 队列查询失败：HTTP ${response.status}`);
   const json = (await response.json()) as { queue_running?: unknown; queue_pending?: unknown };
@@ -402,6 +412,7 @@ export async function queryMiniMaxH3Queue(taskId: string): Promise<MiniMaxH3Queu
 }
 
 export async function fetchMiniMaxH3Output(taskId: string, filename: string, subfolder: string, type: string, range?: string | null): Promise<Response> {
+  if (isZealmanConfigured()) return fetchZealmanH3Output(taskId, filename, subfolder, type, range);
   const result = await queryMiniMaxH3VideoResult(taskId);
   if (!result.filename || result.filename !== filename || result.subfolder !== subfolder || result.type !== type) {
     return new Response("H3 输出文件不存在", { status: 404 });
