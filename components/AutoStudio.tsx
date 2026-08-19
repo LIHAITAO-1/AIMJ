@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type Tab = "script" | "characters" | "scenes" | "storyboard" | "settings";
 type ModelKey = "h3" | "seedance-mini" | "seedance-pro";
@@ -40,6 +40,21 @@ type Shot = {
   videoUrl: string;
   error: string;
 };
+
+type StudioProject = {
+  id: string;
+  title: string;
+  script: string;
+  characters: Character[];
+  scenes: Scene[];
+  shots: Shot[];
+  model: ModelKey;
+  ratio: string;
+  autoDownload: boolean;
+  updatedAt: string;
+};
+
+const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 
 const SAMPLE_SCRIPT = `# 第一季分镜剧本（第1-20集）
 
@@ -137,8 +152,36 @@ function fallbackShots(script: string, sourceCharacters: Character[], sourceScen
   });
 }
 
+function makeEmptyProject(id = `project-${Date.now()}`): StudioProject {
+  return {
+    id,
+    title: "新剧本",
+    script: "",
+    characters: [],
+    scenes: [],
+    shots: [],
+    model: "h3",
+    ratio: "16:9",
+    autoDownload: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function makeSampleProject(): StudioProject {
+  return {
+    ...makeEmptyProject("project-super-memory"),
+    title: "超人记忆",
+    script: SAMPLE_SCRIPT,
+    characters: characterSeed,
+    scenes: sceneSeed,
+    shots: makeSeedShots(),
+  };
+}
+
 export default function AutoStudio() {
   const [tab, setTab] = useState<Tab>("script");
+  const [projects, setProjects] = useState<StudioProject[]>(() => [makeSampleProject()]);
+  const [activeProjectId, setActiveProjectId] = useState("project-super-memory");
   const [title, setTitle] = useState("超人记忆");
   const [script, setScript] = useState(SAMPLE_SCRIPT);
   const [characters, setCharacters] = useState(characterSeed);
@@ -156,6 +199,44 @@ export default function AutoStudio() {
   const inputRef = useRef<HTMLInputElement>(null);
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
+  const projectsHydrated = useRef(false);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(PROJECT_STORAGE_KEY);
+      const savedProjects = saved ? JSON.parse(saved) as StudioProject[] : [];
+      if (Array.isArray(savedProjects) && savedProjects.length) {
+        const savedActiveId = window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) || savedProjects[0].id;
+        const activeProject = savedProjects.find((project) => project.id === savedActiveId) || savedProjects[0];
+        setProjects(savedProjects);
+        setActiveProjectId(activeProject.id);
+        setTitle(activeProject.title);
+        setScript(activeProject.script);
+        setCharacters(activeProject.characters);
+        setScenes(activeProject.scenes);
+        setShots(activeProject.shots);
+        setModel(activeProject.model);
+        setRatio(activeProject.ratio);
+        setAutoDownload(activeProject.autoDownload);
+      }
+    } catch {
+      // 本地缓存损坏时保留默认示例剧本，避免阻塞页面使用。
+    } finally {
+      projectsHydrated.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!projectsHydrated.current) return;
+    setProjects((current) => {
+      const next = current.map((project) => project.id === activeProjectId
+        ? { ...project, title, script, characters, scenes, shots, model, ratio, autoDownload, updatedAt: new Date().toISOString() }
+        : project);
+      window.localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(next));
+      window.localStorage.setItem(`${PROJECT_STORAGE_KEY}:active`, activeProjectId);
+      return next;
+    });
+  }, [activeProjectId, title, script, characters, scenes, shots, model, ratio, autoDownload]);
 
   const characterMap = useMemo(() => new Map(characters.map((item) => [item.id, item])), [characters]);
   const sceneMap = useMemo(() => new Map(scenes.map((item) => [item.id, item])), [scenes]);
@@ -311,6 +392,51 @@ export default function AutoStudio() {
     }
   }
 
+  function applyProject(project: StudioProject) {
+    setActiveProjectId(project.id);
+    setTitle(project.title);
+    setScript(project.script);
+    setCharacters(project.characters);
+    setScenes(project.scenes);
+    setShots(project.shots);
+    setModel(project.model);
+    setRatio(project.ratio);
+    setAutoDownload(project.autoDownload);
+    setSelectedCharacter(null);
+    setSelectedScene(null);
+    setError("");
+  }
+
+  function switchProject(project: StudioProject) {
+    setProjects((current) => current.map((item) => item.id === activeProjectId
+      ? { ...item, title, script, characters, scenes, shots, model, ratio, autoDownload, updatedAt: new Date().toISOString() }
+      : item));
+    applyProject(project);
+    setTab("script");
+  }
+
+  function createNewProject() {
+    const nextProject = makeEmptyProject();
+    setProjects((current) => [
+      ...current.map((item) => item.id === activeProjectId
+        ? { ...item, title, script, characters, scenes, shots, model, ratio, autoDownload, updatedAt: new Date().toISOString() }
+        : item),
+      nextProject,
+    ]);
+    applyProject(nextProject);
+    setTab("script");
+    setNotice("新剧本已建立");
+  }
+
+  function deleteProject(projectId: string) {
+    if (projects.length <= 1) return;
+    const remaining = projects.filter((project) => project.id !== projectId);
+    const nextProject = remaining[0];
+    setProjects(remaining);
+    applyProject(nextProject);
+    setNotice("剧本已删除");
+  }
+
   function navItem(id: Tab, icon: string, label: string, count?: number) {
     return <button type="button" className={`auto-nav-item ${tab === id ? "is-active" : ""}`} onClick={() => setTab(id)}><span className="auto-nav-icon">{icon}</span><span>{label}</span>{typeof count === "number" && <b>{count}</b>}</button>;
   }
@@ -319,7 +445,7 @@ export default function AutoStudio() {
     <div className="auto-app">
       <aside className="auto-sidebar">
         <div className="auto-logo"><span>✦</span><div><strong>AUTO</strong><small>剧本视频工作台</small></div></div>
-        <button type="button" className="auto-new-script" onClick={() => { setTitle("新剧本"); setScript(""); setTab("script"); setNotice("新建一个剧本，上传或粘贴内容开始"); }}><span>＋</span> 新建剧本</button>
+        <button type="button" className="auto-new-script" onClick={createNewProject}><span>＋</span> 新建剧本</button>
         <div className="auto-nav-label">工作台</div>
         {navItem("script", "▤", "剧本")}
         {navItem("characters", "◎", "角色", characters.length)}
@@ -334,8 +460,11 @@ export default function AutoStudio() {
       <main className="auto-main">
         <header className="auto-topbar">
           <div><div className="auto-breadcrumb">项目 / {title || "未命名剧本"}</div><h1>{tab === "script" ? "剧本" : tab === "characters" ? "角色设计" : tab === "scenes" ? "场景设定" : tab === "storyboard" ? "分镜生成" : "生成配置"}</h1></div>
-          <div className="auto-top-actions"><span className="auto-save"><span className="status-dot" /> {notice}</span><button type="button" className="auto-outline-button" onClick={() => setTab("settings")}>⚙ 配置</button><button type="button" className="auto-primary-button" onClick={generateAll}>▶ 全部生成</button></div>
+          <div className="auto-top-actions"><button type="button" className="auto-outline-button" onClick={() => setTab("settings")}>⚙ 配置</button><button type="button" className="auto-primary-button" onClick={generateAll}>▶ 全部生成</button></div>
+          {tab === "script" && projects.length > 1 && <button type="button" className="auto-project-delete" onClick={() => deleteProject(activeProjectId)}>删除当前剧本</button>}
         </header>
+
+        {tab === "script" && <div className="auto-project-switcher"><div><strong>我的剧本</strong><span>{projects.length} 个已保存</span></div><div className="auto-project-list">{projects.map((project) => <button type="button" key={project.id} className={project.id === activeProjectId ? "is-active" : ""} onClick={() => switchProject(project)}><span>{project.title || "未命名剧本"}</span><small>{project.shots.length ? `${project.shots.length} 镜` : "空白"}</small></button>)}<button type="button" className="auto-project-add" onClick={createNewProject}>＋ 新建</button></div></div>}
 
         {tab === "script" && <section className="auto-content auto-script-view"><div className="auto-section-heading"><div><span className="auto-eyebrow">SOURCE SCRIPT</span><h2>把故事交给 Auto</h2><p>上传完整剧本或直接粘贴分镜稿，系统会自动识别角色、场景和镜头关系。</p></div><div className="auto-count-strip"><strong>{script.length.toLocaleString()}</strong><span>字数</span><strong>{shots.length}</strong><span>预估镜头</span></div></div><div className="auto-script-grid"><div className="auto-panel auto-input-panel"><div className="auto-panel-title"><span>剧本内容</span><span className="auto-file-hint">支持 Word / Markdown / PDF / TXT</span></div><div className="auto-title-field"><label>剧名</label><input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="输入剧名" /></div><input ref={inputRef} type="file" accept=".doc,.docx,.md,.pdf,.txt" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void readScriptFile(file); }} /><div className="auto-dropzone" onClick={() => inputRef.current?.click()}><div className="auto-upload-icon">↥</div><strong>{uploading ? "正在解析剧本..." : "点击上传剧本文件"}</strong><span>也可以直接把剧本拖进这里</span></div><textarea className="auto-script-textarea" value={script} onChange={(event) => setScript(event.target.value)} placeholder="在这里粘贴剧本内容..." /><div className="auto-panel-footer"><span>{script ? "内容已准备好" : "等待输入"}</span><button type="button" className="auto-primary-button" disabled={analyzing || !script.trim()} onClick={() => void analyzeScript()}>{analyzing ? "AI 识别中..." : "✦ 识别角色与场景"}</button></div></div><div className="auto-panel auto-flow-panel"><div className="auto-panel-title"><span>自动化流程</span><span className="auto-live-pill"><span className="status-dot" /> LIVE</span></div><div className="auto-flow-list"><div className="auto-flow-item is-done"><b>01</b><div><strong>导入剧本</strong><span>上传或粘贴原始内容</span></div><i>✓</i></div><div className={`auto-flow-item ${characters.length ? "is-done" : ""}`}><b>02</b><div><strong>识别角色与场景</strong><span>提取视觉设定与出场关系</span></div><i>{characters.length ? "✓" : "·"}</i></div><div className={`auto-flow-item ${shots.length ? "is-done" : ""}`}><b>03</b><div><strong>生成分镜表</strong><span>按模型时长自动拆分镜头</span></div><i>{shots.length ? "✓" : "·"}</i></div><div className="auto-flow-item"><b>04</b><div><strong>批量生成视频</strong><span>逐条排队，完成后自动下载</span></div><i>·</i></div></div><div className="auto-note-box"><span>⌁</span><p>同一场次的连续镜头会自动继承上一个镜头的尾帧，确保人物和空间关系稳定。</p></div></div></div>{error && <div className="auto-error">{error}</div>}</section>}
 
