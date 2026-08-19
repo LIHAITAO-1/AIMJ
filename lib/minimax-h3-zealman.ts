@@ -189,7 +189,8 @@ async function buildInputValues(
   setRequired(inputValues, widthKey, width, "宽度");
   setRequired(inputValues, heightKey, height, "高度");
 
-  const imageKeys = keys.filter((key) => key.endsWith(":image"));
+  // 图片节点即使未在面板中开放，也必须填入工作流里的必填 LoadImage 输入。
+  const imageKeys = Array.from(new Set([...keys, ...Object.keys(values)].filter((key) => key.endsWith(":image"))));
   if (imageNames.length) {
     if (imageKeys.length < imageNames.length) {
       throw new Error(`Zealman 工作流只开放 ${imageKeys.length} 个参考图参数，当前需要 ${imageNames.length} 个`);
