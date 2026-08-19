@@ -156,6 +156,38 @@ function fileToDataUrl(file: Blob): Promise<string> {
   });
 }
 
+function compressImageToDataUrl(file: Blob): Promise<string> {
+  if (!file.type.startsWith("image/")) return fileToDataUrl(file);
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      try {
+        // 将上传图片压缩后再写入本地缓存，避免多张原图超过浏览器容量限制。
+        const maxSize = 1024;
+        const scale = Math.min(1, maxSize / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("图片处理失败");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.82));
+      } catch (imageError) {
+        reject(imageError instanceof Error ? imageError : new Error("图片处理失败"));
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("图片读取失败"));
+    };
+    image.src = objectUrl;
+  });
+}
+
 async function resolveReferenceImage(image: string) {
   const source = image.trim();
   if (!source || source.startsWith("data:")) return source;
@@ -292,6 +324,7 @@ export default function AutoStudio() {
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
   const projectsHydrated = useRef(false);
+  const storageError = useRef(false);
 
   useEffect(() => {
     try {
@@ -333,11 +366,23 @@ export default function AutoStudio() {
       const next = current.map((project) => project.id === activeProjectId
         ? { ...project, title, script, characters, scenes, shots, model, ratio, autoDownload, inheritPreviousShot, updatedAt: new Date().toISOString() }
         : project);
-      window.localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(next));
-      window.localStorage.setItem(`${PROJECT_STORAGE_KEY}:active`, activeProjectId);
+      try {
+        window.localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(next));
+        window.localStorage.setItem(`${PROJECT_STORAGE_KEY}:active`, activeProjectId);
+        storageError.current = false;
+      } catch {
+        // 缓存空间不足时保留当前页面状态，避免未处理异常导致整页崩溃。
+        storageError.current = true;
+      }
       return next;
     });
   }, [activeProjectId, title, script, characters, scenes, shots, model, ratio, autoDownload, inheritPreviousShot]);
+
+  useEffect(() => {
+    if (!storageError.current) return;
+    storageError.current = false;
+    setError("图片已显示，但浏览器本地缓存空间不足；请使用较小的图片后重试。当前页面内容仍保留。");
+  }, [projects]);
 
   const characterMap = useMemo(() => new Map(characters.map((item) => [item.id, item])), [characters]);
   const sceneMap = useMemo(() => new Map(scenes.map((item) => [item.id, item])), [scenes]);
@@ -560,13 +605,19 @@ export default function AutoStudio() {
   }
 
   async function uploadImage(kind: "character" | "scene", id: string, file: File) {
-    const url = await fileToDataUrl(file);
-    if (kind === "character") {
-      setCharacters((items) => items.map((item) => item.id === id ? { ...item, image: url } : item));
-      setSelectedCharacter((item) => item && item.id === id ? { ...item, image: url } : item);
-    } else {
-      setScenes((items) => items.map((item) => item.id === id ? { ...item, image: url } : item));
-      setSelectedScene((item) => item && item.id === id ? { ...item, image: url } : item);
+    setError("");
+    try {
+      const url = await compressImageToDataUrl(file);
+      if (kind === "character") {
+        setCharacters((items) => items.map((item) => item.id === id ? { ...item, image: url } : item));
+        setSelectedCharacter((item) => item && item.id === id ? { ...item, image: url } : item);
+      } else {
+        setScenes((items) => items.map((item) => item.id === id ? { ...item, image: url } : item));
+        setSelectedScene((item) => item && item.id === id ? { ...item, image: url } : item);
+      }
+      setNotice("图片已压缩并更新");
+    } catch (imageError) {
+      setError(imageError instanceof Error ? `图片上传失败：${imageError.message}` : "图片上传失败");
     }
   }
 
