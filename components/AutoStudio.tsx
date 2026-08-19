@@ -460,7 +460,6 @@ export default function AutoStudio() {
       <main className="auto-main">
         <header className="auto-topbar">
           <div><div className="auto-breadcrumb">项目 / {title || "未命名剧本"}</div><h1>{tab === "script" ? "剧本" : tab === "characters" ? "角色设计" : tab === "scenes" ? "场景设定" : tab === "storyboard" ? "分镜生成" : "生成配置"}</h1></div>
-          <div className="auto-top-actions"><button type="button" className="auto-outline-button" onClick={() => setTab("settings")}>⚙ 配置</button><button type="button" className="auto-primary-button" onClick={generateAll}>▶ 全部生成</button></div>
           {tab === "script" && projects.length > 1 && <button type="button" className="auto-project-delete" onClick={() => deleteProject(activeProjectId)}>删除当前剧本</button>}
         </header>
 
