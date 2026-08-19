@@ -212,7 +212,20 @@ function applyInputValues(workflowTemplate: WorkflowTemplate, inputValues: Recor
     node.inputs = node.inputs || {};
     node.inputs[key.slice(separator + 1)] = value;
   }
+  repairH3AttentionConnection(workflow);
   return workflow;
+}
+
+function repairH3AttentionConnection(workflow: WorkflowTemplate): void {
+  const attentionEntry = Object.entries(workflow).find(([, node]) => node.class_type === "MiniMaxLowVRAMAttention");
+  const chunkEntry = Object.entries(workflow).find(([, node]) => node.class_type === "MiniMaxChunkFeedForward");
+  if (!attentionEntry || !chunkEntry) return;
+
+  const attentionInputs = attentionEntry[1].inputs || {};
+  if (!Array.isArray(attentionInputs.model)) {
+    // 部分 U02 单图模板漏保存这条连接，补回 H3 的标准模型链路。
+    attentionEntry[1].inputs = { ...attentionInputs, model: [chunkEntry[0], 0] };
+  }
 }
 
 async function submitDirectComfyPrompt(
