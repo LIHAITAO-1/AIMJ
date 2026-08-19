@@ -20,6 +20,20 @@
   --success: #4ade80;
 }
 
+/* 分镜生成结果使用独立的横向操作区，并按视频自身比例展示预览。 */
+.auto-storyboard-table .result-box { display: flex; min-height: 80px; flex-direction: column; align-items: stretch; gap: 5px; padding: 6px; }
+.auto-storyboard-table .result-status { display: flex; align-items: center; min-width: 0; gap: 7px; }
+.result-status > div { min-width: 0; }
+.result-status > strong, .result-status > div > strong { display: block; color: #5a7b88; font-size: 12px; }
+.result-status > small, .result-status > div > small { display: block; overflow: hidden; margin-top: 2px; color: #9baeb7; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.auto-storyboard-table .result-actions { display: flex; gap: 4px; margin-top: auto; }
+.auto-storyboard-table .result-actions button { min-width: 0; min-height: 22px; flex: 1 1 auto; padding: 0 5px; border: 1px solid #d5e5eb; border-radius: 5px; color: #4d8a9d; background: white; cursor: pointer; font-size: 11px; white-space: nowrap; }
+.auto-storyboard-table .result-actions button:hover { border-color: #8bc1cd; background: #eef9fa; }
+.auto-storyboard-table .result-video-frame { display: flex; width: fit-content; max-width: 100%; max-height: 76px; align-items: center; justify-content: center; overflow: hidden; margin: 0 auto; border-radius: 5px; background: transparent; }
+.auto-storyboard-table .result-box video { display: block; width: auto; max-width: 100%; height: auto; max-height: 76px; object-fit: contain; }
+.auto-storyboard-table .result-box.is-failed .result-status > strong { color: #b35569; }
+.result-spinner, .result-placeholder { flex: none; }
+
 /* Auto 剧本转视频工作台样式 */
 .auto-project-delete { min-height: 31px; padding: 0 9px; border: 1px solid #f1d8dc; border-radius: 7px; color: #b36b78; background: #fffafb; cursor: pointer; font-size: 10px; white-space: nowrap; }.auto-project-delete:hover { border-color: #e5b8c0; background: #fff2f4; }
 .auto-app { --auto-ink: #173b56; --auto-muted: #7891a3; --auto-line: #dbe8ef; --auto-soft: #f4f9fb; --auto-accent: #277da8; --auto-green: #2f725b; min-height: 100vh; display: flex; overflow: hidden; color: var(--auto-ink); background: #f4f9fb; font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; }
