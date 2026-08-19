@@ -29,6 +29,10 @@
 .auto-storyboard-table .result-actions { display: flex; gap: 4px; margin-top: auto; }
 .auto-storyboard-table .result-actions button { min-width: 0; min-height: 22px; flex: 1 1 auto; padding: 0 5px; border: 1px solid #d5e5eb; border-radius: 5px; color: #4d8a9d; background: white; cursor: pointer; font-size: 11px; white-space: nowrap; }
 .auto-storyboard-table .result-actions button:hover { border-color: #8bc1cd; background: #eef9fa; }
+.auto-storyboard-table .result-media { display: flex; min-width: 0; align-items: center; gap: 6px; }
+.auto-storyboard-table .result-media .result-video-frame { min-width: 0; flex: 1 1 auto; margin: 0; }
+.auto-storyboard-table .result-media .result-actions { width: 68px; flex: 0 0 68px; flex-direction: column; margin-top: 0; }
+.auto-storyboard-table .result-media .result-actions button { width: 100%; flex: none; }
 .auto-storyboard-table .result-video-frame { display: flex; width: fit-content; max-width: 100%; max-height: 76px; align-items: center; justify-content: center; overflow: hidden; margin: 0 auto; border-radius: 5px; background: transparent; }
 .auto-storyboard-table .result-box video { display: block; width: auto; max-width: 100%; height: auto; max-height: 76px; object-fit: contain; }
 .auto-storyboard-table .result-box.is-failed .result-status > strong { color: #b35569; }
