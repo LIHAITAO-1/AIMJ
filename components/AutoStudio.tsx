@@ -147,13 +147,31 @@ function makeSeedShots(): Shot[] {
   return scriptShotsFromText(SAMPLE_SCRIPT, characterSeed, sceneSeed);
 }
 
-function fileToDataUrl(file: File): Promise<string> {
+function fileToDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
     reader.onerror = () => reject(new Error("图片读取失败"));
     reader.readAsDataURL(file);
   });
+}
+
+async function resolveReferenceImage(image: string) {
+  const source = image.trim();
+  if (!source || source.startsWith("data:")) return source;
+  const absoluteUrl = /^https?:\/\//i.test(source)
+    ? source
+    : new URL(source, window.location.origin).toString();
+  // 将本站图片转成 data URL，既能兼容 H3 服务端上传，也能避免把 localhost 地址交给外部模型。
+  if (absoluteUrl.startsWith(window.location.origin)) {
+    try {
+      const response = await fetch(absoluteUrl);
+      if (response.ok) return fileToDataUrl(await response.blob());
+    } catch {
+      // 读取失败时保留原 URL，让后端返回明确的模型错误。
+    }
+  }
+  return absoluteUrl;
 }
 
 function downloadUrl(url: string, filename: string) {
@@ -484,9 +502,33 @@ export default function AutoStudio() {
     updateShot(shot.id, { status: "queued", error: "" });
     try {
       const isH3 = model === "h3";
+      const scene = sceneMap.get(shot.sceneId);
+      const cast = shot.characterIds.map((id) => characterMap.get(id)).filter(Boolean) as Character[];
+      const referenceSources = [
+        scene?.image ? { image: scene.image, label: `场景参考图：${scene.name}` } : null,
+        ...cast.map((character) => ({ image: character.image, label: `角色参考图：${character.name}` })),
+      ].filter((item): item is { image: string; label: string } => Boolean(item?.image));
+      const referenceImages = (await Promise.all(referenceSources.map(async (item) => ({
+        url: await resolveReferenceImage(item.image),
+        label: item.label,
+      })))).filter((item) => Boolean(item.url));
       const body = isH3
-        ? { mode: "text2video", prompt: promptForShot(shot), duration: Math.min(15, shot.duration), videoAspectRatio: ratio }
-        : { modelKey: model, mode: "text2video", prompt: promptForShot(shot), duration: Math.min(15, shot.duration), videoAspectRatio: ratio, generateAudio: true };
+        ? {
+            mode: referenceImages.length ? "reference2video" : "text2video",
+            prompt: promptForShot(shot),
+            duration: Math.min(15, shot.duration),
+            videoAspectRatio: ratio,
+            referenceImageUrls: referenceImages.slice(0, 9).map((item) => item.url),
+          }
+        : {
+            modelKey: model,
+            mode: "text2video",
+            prompt: promptForShot(shot),
+            duration: Math.min(15, shot.duration),
+            videoAspectRatio: ratio,
+            referenceImages: referenceImages.map((item) => ({ url: item.url, role: "reference_image", label: item.label })),
+            generateAudio: true,
+          };
       const response = await fetch(isH3 ? "/api/public/h3/video" : "/api/public/seedance/video", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const data = await response.json();
       if (!response.ok || !data.ok || !data.taskId) throw new Error(data.error || "视频任务提交失败");
