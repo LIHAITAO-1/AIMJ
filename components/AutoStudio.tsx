@@ -41,6 +41,24 @@ type Shot = {
   error: string;
 };
 
+type GeneratedStoryboardShot = {
+  scriptLine?: string;
+  cameraNote?: string;
+  shotType?: string;
+  angle?: string;
+  movement?: string;
+  lens?: string;
+};
+
+function generatedCameraDescription(shot: GeneratedStoryboardShot | undefined) {
+  if (!shot) return "";
+  const cameraNote = typeof shot.cameraNote === "string" ? shot.cameraNote.trim() : "";
+  const details = [shot.shotType, shot.angle, shot.movement, shot.lens]
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim());
+  return Array.from(new Set([cameraNote, ...details])).filter(Boolean).join("，");
+}
+
 type StudioProject = {
   id: string;
   title: string;
@@ -173,7 +191,7 @@ function makeEmptyProject(id = `project-${Date.now()}`): StudioProject {
     scenes: [],
     shots: [],
     model: "h3",
-    ratio: "16:9",
+    ratio: "9:16",
     autoDownload: true,
     inheritPreviousShot: false,
     updatedAt: new Date().toISOString(),
@@ -215,7 +233,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     scenes,
     shots,
     model: source.model === "seedance-mini" || source.model === "seedance-pro" ? source.model : "h3",
-    ratio: typeof source.ratio === "string" ? source.ratio : fallback.ratio,
+    ratio: typeof source.ratio === "string" && source.ratio !== "16:9" ? source.ratio : fallback.ratio,
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
     updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : fallback.updatedAt,
@@ -245,7 +263,7 @@ export default function AutoStudio() {
   const [selectedCharacter, setSelectedCharacter] = useState<Character | null>(null);
   const [selectedScene, setSelectedScene] = useState<Scene | null>(null);
   const [model, setModel] = useState<ModelKey>("h3");
-  const [ratio, setRatio] = useState("16:9");
+  const [ratio, setRatio] = useState("9:16");
   const [autoDownload, setAutoDownload] = useState(true);
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -274,10 +292,10 @@ export default function AutoStudio() {
         setCharacters(activeProject.characters);
         setScenes(activeProject.scenes);
         const hasContinuitySetting = typeof activeProject.inheritPreviousShot === "boolean";
-        const hasLegacyCameraNotes = activeProject.shots.some((shot) => shot.camera || shot.story.includes("保持中景") || shot.story.includes("固定中景"));
+        const hasLegacyCameraNotes = activeProject.shots.some((shot) => shot.story.includes("保持中景") || shot.story.includes("固定中景"));
         const migratedShots = hasLegacyCameraNotes && activeProject.script
           ? scriptShotsFromText(activeProject.script, activeProject.characters, activeProject.scenes)
-          : activeProject.shots.map((shot) => ({ ...shot, continuity: hasContinuitySetting ? shot.continuity : false, camera: "" }));
+          : activeProject.shots.map((shot) => ({ ...shot, continuity: hasContinuitySetting ? shot.continuity : false, camera: shot.camera || "" }));
         setShots(migratedShots);
         setModel(activeProject.model);
         setRatio(activeProject.ratio);
@@ -353,8 +371,41 @@ export default function AutoStudio() {
        const sourceCharacters = nextCharacters.length ? nextCharacters : fallback.characters;
       const sourceScenes = nextScenes.length ? nextScenes : fallback.scenes;
        const nextShots = scriptShotsFromText(script, sourceCharacters, sourceScenes);
-       if (nextShots.length) setShots(nextShots);
-      setNotice(`识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${nextShots.length || shots.length} 个分镜`);
+       let enrichedShots = nextShots;
+       let cameraDescriptionReady = false;
+       if (nextShots.length) {
+         try {
+           const storyboardResponse = await fetch("/api/ai/generate-storyboard", {
+             method: "POST",
+             headers: { "Content-Type": "application/json" },
+             body: JSON.stringify({
+               script,
+               sceneNames: sourceScenes.map((scene) => scene.name),
+               sceneCatalog: sourceScenes.map((scene) => ({ name: scene.name, description: scene.description })),
+               characterNames: sourceCharacters.map((character) => character.name),
+             }),
+           });
+           const storyboardData = await storyboardResponse.json() as { shots?: GeneratedStoryboardShot[] };
+           const generatedShots = Array.isArray(storyboardData.shots) ? storyboardData.shots : [];
+           if (storyboardResponse.ok && generatedShots.length) {
+             // 优先按剧本片段匹配，匹配不到时再按镜头顺序对应，避免剧情内容被大模型改写。
+             enrichedShots = nextShots.map((shot, index) => {
+               const storyText = shot.story.replace(/\s/g, "");
+               const matched = generatedShots.find((item) => {
+                 const scriptLine = typeof item.scriptLine === "string" ? item.scriptLine.replace(/\s/g, "") : "";
+                 return scriptLine && (storyText.includes(scriptLine) || scriptLine.includes(storyText.slice(0, 24)));
+               }) || generatedShots[index];
+               const camera = generatedCameraDescription(matched);
+               if (camera) cameraDescriptionReady = true;
+               return camera ? { ...shot, camera } : shot;
+             });
+           }
+         } catch {
+           // 镜头补充失败时保留本地分镜，用户仍可手动填写镜头描述。
+         }
+       }
+       if (enrichedShots.length) setShots(enrichedShots);
+      setNotice(`识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${enrichedShots.length || shots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由 DeepSeek 补充" : ""}`);
       setTab("storyboard");
     } catch (analyzeError) {
       const fallback = fallbackEntities(script);

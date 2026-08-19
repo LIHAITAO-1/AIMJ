@@ -91,7 +91,7 @@ export default function PublicH3Studio() {
   const [prompt, setPrompt] = useState("");
   const [camera, setCamera] = useState("");
   const [duration, setDuration] = useState(4);
-  const [ratio, setRatio] = useState<Ratio>("16:9");
+  const [ratio, setRatio] = useState<Ratio>("9:16");
   const [images, setImages] = useState<Record<ImageSlot, string>>(emptyImageSlots);
   const [previews, setPreviews] = useState<Record<ImageSlot, string>>(emptyImageSlots);
   const [referenceCount, setReferenceCount] = useState(0);
