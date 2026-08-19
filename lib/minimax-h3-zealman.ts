@@ -157,7 +157,8 @@ async function buildInputValues(baseUrl: string, input: MiniMaxH3Request, imageN
   const values = config.formValues || {};
   const [width, height] = dimensions(input);
   const duration = Math.max(4, Math.min(15, Math.round(input.duration || 4)));
-  const inputValues: Record<string, unknown> = {};
+  // 先带上 Zealman 保存的默认参数，避免未开放到网页的必填节点参数丢失。
+  const inputValues: Record<string, unknown> = { ...values };
   const prompt = [input.prompt.trim(), input.cameraScript?.trim()].filter(Boolean).join("\n");
 
   setRequired(inputValues, promptKey(keys, values), prompt, "提示词");
