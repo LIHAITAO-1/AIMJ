@@ -180,6 +180,48 @@ function makeEmptyProject(id = `project-${Date.now()}`): StudioProject {
   };
 }
 
+function normalizeProject(value: unknown, index: number): StudioProject | null {
+  if (!value || typeof value !== "object") return null;
+  const source = value as Partial<StudioProject>;
+  const fallback = makeEmptyProject(typeof source.id === "string" ? source.id : `project-${Date.now()}-${index}`);
+  const characters = Array.isArray(source.characters) ? source.characters.filter(Boolean) as Character[] : [];
+  const scenes = Array.isArray(source.scenes) ? source.scenes.filter(Boolean) as Scene[] : [];
+  const shots = Array.isArray(source.shots) ? source.shots.filter(Boolean).map((shot) => {
+    const item = shot as Partial<Shot>;
+    return {
+      ...item,
+      id: typeof item.id === "string" ? item.id : `shot-migrated-${Date.now()}-${Math.random()}`,
+      number: Number(item.number) || 1,
+      sceneNo: typeof item.sceneNo === "string" ? item.sceneNo : "1-1",
+      time: typeof item.time === "string" ? item.time : "日 / 内",
+      sceneId: typeof item.sceneId === "string" ? item.sceneId : scenes[0]?.id || "",
+      characterIds: Array.isArray(item.characterIds) ? item.characterIds.filter((id): id is string => typeof id === "string") : [],
+      duration: Number(item.duration) || 8,
+      continuity: item.continuity === true,
+      story: typeof item.story === "string" ? item.story : "",
+      camera: typeof item.camera === "string" ? item.camera : "",
+      status: item.status === "ready" || item.status === "processing" || item.status === "queued" || item.status === "failed" || item.status === "stopped" ? item.status : "idle",
+      videoUrl: typeof item.videoUrl === "string" ? item.videoUrl : "",
+      error: typeof item.error === "string" ? item.error : "",
+    } as Shot;
+  }) : [];
+  return {
+    ...fallback,
+    ...source,
+    id: fallback.id,
+    title: typeof source.title === "string" ? source.title : fallback.title,
+    script: typeof source.script === "string" ? source.script : "",
+    characters,
+    scenes,
+    shots,
+    model: source.model === "seedance-mini" || source.model === "seedance-pro" ? source.model : "h3",
+    ratio: typeof source.ratio === "string" ? source.ratio : fallback.ratio,
+    autoDownload: source.autoDownload !== false,
+    inheritPreviousShot: source.inheritPreviousShot === true,
+    updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : fallback.updatedAt,
+  };
+}
+
 function makeSampleProject(): StudioProject {
   return {
     ...makeEmptyProject("project-super-memory"),
@@ -218,7 +260,10 @@ export default function AutoStudio() {
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(PROJECT_STORAGE_KEY);
-      const savedProjects = saved ? JSON.parse(saved) as StudioProject[] : [];
+      const parsedProjects: unknown = saved ? JSON.parse(saved) : [];
+      const savedProjects = Array.isArray(parsedProjects)
+        ? parsedProjects.map((project, index) => normalizeProject(project, index)).filter((project): project is StudioProject => Boolean(project))
+        : [];
       if (Array.isArray(savedProjects) && savedProjects.length) {
         const savedActiveId = window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) || savedProjects[0].id;
         const activeProject = savedProjects.find((project) => project.id === savedActiveId) || savedProjects[0];
@@ -501,13 +546,13 @@ export default function AutoStudio() {
       <main className="auto-main">
         <header className="auto-topbar">
           <div><div className="auto-breadcrumb">项目 / {title || "未命名剧本"}</div><h1>{tab === "script" ? "剧本" : tab === "characters" ? "角色" : tab === "scenes" ? "场景" : tab === "storyboard" ? "分镜" : "配置"}</h1></div>
-          <div className="auto-top-actions">
-            {tab === "script" && projects.length > 1 && <button type="button" className="auto-project-delete" onClick={() => deleteProject(activeProjectId)}>删除当前剧本</button>}
+          {(tab === "script" && projects.length > 1) || tab !== "script" ? <div className="auto-top-actions">
+            {tab === "script" && <button type="button" className="auto-project-delete" onClick={() => deleteProject(activeProjectId)}>删除当前剧本</button>}
             {tab === "characters" && <button type="button" className="auto-primary-button" onClick={() => setSelectedCharacter({ id: `character-${Date.now()}`, name: "新角色", gender: "未知", age: "未知", role: "剧本角色", description: "", backstory: "", image: "/styles/illustration/01.jpg" })}>＋ 新建角色</button>}
             {tab === "scenes" && <button type="button" className="auto-primary-button" onClick={() => setSelectedScene({ id: `scene-${Date.now()}`, name: "新场景", time: "日 / 内", description: "", image: "/styles/illustration/02.jpg" })}>＋ 新建场景</button>}
             {tab === "storyboard" && <><button type="button" className="auto-outline-button" onClick={addShot}>＋ 新增镜头</button><button type="button" className="auto-outline-button" onClick={downloadAll}>⇩ 全部下载 <span>{readyCount}</span></button><button type="button" className="auto-primary-button" onClick={() => void generateAll}>▶ 全部生成</button></>}
             {tab === "settings" && <span className="auto-settings-status"><span className="status-dot" /> 配置自动保存</span>}
-          </div>
+          </div> : null}
         </header>
 
         {tab === "script" && <div className="auto-project-switcher"><div><strong>我的剧本</strong><span>{projects.length} 个已保存</span></div><div className="auto-project-list">{projects.map((project) => <button type="button" key={project.id} className={project.id === activeProjectId ? "is-active" : ""} onClick={() => switchProject(project)}><span>{project.title || "未命名剧本"}</span><small>{project.shots.length ? `${project.shots.length} 镜` : "空白"}</small></button>)}<button type="button" className="auto-project-add" onClick={createNewProject}>＋ 新建</button></div></div>}
