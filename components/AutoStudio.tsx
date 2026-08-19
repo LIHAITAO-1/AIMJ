@@ -98,15 +98,35 @@ const sceneSeed: Scene[] = [
   { id: "bedroom", name: "沈默房间", time: "夜 / 内", description: "窄小的学生房间，书桌、错题本与单盏台灯形成明确的光影焦点，窗外是深蓝色夜色。", image: "/styles/real/01.jpg" },
 ];
 
+function scriptShotsFromText(script: string, sourceCharacters: Character[], sourceScenes: Scene[]): Shot[] {
+  const blocks = script.split(/(?=^###\s)/m).map((block) => block.trim()).filter((block) => block.startsWith("### "));
+  const source = blocks.length ? blocks : [script.trim()];
+  let number = 1;
+  return source.flatMap((block, blockIndex) => {
+    const lines = block.split(/\r?\n/);
+    const heading = lines.shift()?.replace(/^###\s+/, "").trim() || `1-${blockIndex + 1} 日/内 教室`;
+    const sceneNo = heading.match(/(\d+[-－]\d+)/)?.[1] || `1-${blockIndex + 1}`;
+    const time = heading.match(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/)?.[0]?.replace(/\s+/g, " ") || "日 / 内";
+    const sceneName = heading.replace(sceneNo, "").replace(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/, "").trim();
+    const scene = sourceScenes.find((item) => item.name === sceneName || heading.includes(item.name)) || sourceScenes[blockIndex % Math.max(1, sourceScenes.length)];
+    const story = lines.filter((line) => line.trim() && !line.trim().startsWith("#") && !/^出场人物\s*[:：]/.test(line.trim())).join("\n").trim() || "根据剧本补充分镜内容。";
+    const characterIds = sourceCharacters.filter((item) => story.includes(item.name)).map((item) => item.id);
+    const segments = story.length > 150 ? story.split(/(?<=[。！？])(?=\S)/).reduce<string[]>((groups, line) => {
+      const current = groups[groups.length - 1] || "";
+      if (current && current.length + line.length > 150) groups.push(line);
+      else groups[groups.length - 1] = current + line;
+      return groups;
+    }, []) : [story];
+    return segments.map((segment, segmentIndex) => {
+      const shot = { id: `shot-${Date.now()}-${number}`, number, sceneNo, time, sceneId: scene?.id || sourceScenes[0]?.id || "", characterIds, duration: Math.min(15, Math.max(4, Math.ceil(segment.replace(/\s/g, "").length / 9))), continuity: false, story: segment, camera: "", status: "idle" as ShotStatus, videoUrl: "", error: "" };
+      number += 1;
+      return shot;
+    });
+  });
+}
+
 function makeSeedShots(): Shot[] {
-  return [
-    { id: "shot-1", number: 1, sceneNo: "1-1", time: "日 / 内", sceneId: "classroom", characterIds: ["shen-mo", "gu-cheng-ze", "lin-zhi-xia"], duration: 8, continuity: false, story: "特写讲台里的报名表。顾承泽从垃圾桶里夹出被揉皱的报名表，举到沈默面前，周围同学的笑声压过风扇声。", camera: "从报名表特写缓慢上摇到沈默的眼睛，最后停在两人的视线交锋。", status: "idle", videoUrl: "", error: "" },
-    { id: "shot-2", number: 2, sceneNo: "1-1", time: "日 / 内", sceneId: "classroom", characterIds: ["shen-mo", "gu-cheng-ze"], duration: 7, continuity: false, story: "顾承泽带着嘲讽把报名表递近，沈默伸手接回，动作克制，教室里的喧闹逐渐变成背景。", camera: "保持中近景，轻微推近沈默的手与报名表，焦点从顾承泽脸上转到沈默。", status: "idle", videoUrl: "", error: "" },
-    { id: "shot-3", number: 3, sceneNo: "1-2", time: "日 / 外", sceneId: "corridor", characterIds: ["shen-mo", "lin-zhi-xia", "zhou-ye"], duration: 9, continuity: false, story: "林知夏在走廊追上沈默，把整理好的笔记递给他。周野从后方拍了拍沈默的肩膀，三人一起看向教学楼尽头。", camera: "侧向跟拍三人行走，经过窗格时让阳光在脸上产生连续的明暗变化。", status: "idle", videoUrl: "", error: "" },
-    { id: "shot-4", number: 4, sceneNo: "1-3", time: "日 / 内", sceneId: "kitchen", characterIds: ["shen-mo", "shen-mu"], duration: 10, continuity: false, story: "沈默把成绩单压在桌角，打开饭盒，里面只有半碗白粥。沈母端来一碟咸菜，笑着说今天先吃这个。", camera: "从饭盒俯拍切到沈母手上的创可贴，再回到沈默低头克制的表情。", status: "idle", videoUrl: "", error: "" },
-    { id: "shot-5", number: 5, sceneNo: "1-3", time: "日 / 内", sceneId: "kitchen", characterIds: ["shen-mo", "shen-mu"], duration: 8, continuity: false, story: "沈默看见沈母手上的创可贴，抬头问她怎么了。沈母下意识缩回手，转身去收拾灶台，母子之间留下一秒沉默。", camera: "沿桌面横移，从创可贴移动到沈默的视线，再跟随沈母转身落到厨房深处。", status: "idle", videoUrl: "", error: "" },
-    { id: "shot-6", number: 6, sceneNo: "1-4", time: "夜 / 内", sceneId: "bedroom", characterIds: ["shen-mo"], duration: 12, continuity: false, story: "台灯下，沈默把错题按题型分成三摞。手机亮起，群里出现顾承泽的训练照，他按灭屏幕，重新拿起笔。", camera: "固定中景开始，慢慢推向桌面上的错题本与笔尖，最后停在写下的‘我会参加’。", status: "idle", videoUrl: "", error: "" },
-];
+  return scriptShotsFromText(SAMPLE_SCRIPT, characterSeed, sceneSeed);
 }
 
 function fileToDataUrl(file: File): Promise<string> {
@@ -141,16 +161,7 @@ function fallbackEntities(script: string) {
 }
 
 function fallbackShots(script: string, sourceCharacters: Character[], sourceScenes: Scene[]): Shot[] {
-  const blocks = script.split(/(?=^###\s)/m).map((block) => block.trim()).filter(Boolean).slice(0, 20);
-  const source = blocks.length ? blocks : [script.trim()];
-  return source.map((block, index) => {
-    const heading = block.match(/^###\s+([^\n]+)/)?.[1] || "1-1 日/内 教室";
-    const scene = sourceScenes.find((item) => heading.includes(item.name)) || sourceScenes[index % Math.max(1, sourceScenes.length)];
-    const sceneNo = heading.match(/(\d+[-－]\d+)/)?.[1] || `1-${index + 1}`;
-    const lines = block.split(/\n+/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#") && !line.startsWith("出场人物"));
-    const cast = sourceCharacters.filter((item) => block.includes(item.name)).map((item) => item.id);
-    return { id: `fallback-shot-${Date.now()}-${index}`, number: index + 1, sceneNo, time: scene?.time || "日 / 内", sceneId: scene?.id || sourceScenes[0]?.id || "", characterIds: cast, duration: 8, continuity: false, story: lines.slice(0, 3).join(" ").slice(0, 220) || "根据剧本自动生成镜头内容。", camera: "固定中景，保持人物、场景与动作连续。", status: "idle" as ShotStatus, videoUrl: "", error: "" };
-  });
+  return scriptShotsFromText(script, sourceCharacters, sourceScenes);
 }
 
 function makeEmptyProject(id = `project-${Date.now()}`): StudioProject {
@@ -218,7 +229,11 @@ export default function AutoStudio() {
         setCharacters(activeProject.characters);
         setScenes(activeProject.scenes);
         const hasContinuitySetting = typeof activeProject.inheritPreviousShot === "boolean";
-        setShots(hasContinuitySetting ? activeProject.shots : activeProject.shots.map((shot) => ({ ...shot, continuity: false })));
+        const hasLegacyCameraNotes = activeProject.shots.some((shot) => shot.camera || shot.story.includes("保持中景") || shot.story.includes("固定中景"));
+        const migratedShots = hasLegacyCameraNotes && activeProject.script
+          ? scriptShotsFromText(activeProject.script, activeProject.characters, activeProject.scenes)
+          : activeProject.shots.map((shot) => ({ ...shot, continuity: hasContinuitySetting ? shot.continuity : false, camera: "" }));
+        setShots(migratedShots);
         setModel(activeProject.model);
         setRatio(activeProject.ratio);
         setAutoDownload(activeProject.autoDownload);
@@ -290,22 +305,10 @@ export default function AutoStudio() {
       }));
       setCharacters(nextCharacters.length ? nextCharacters : fallback.characters);
       setScenes(nextScenes.length ? nextScenes : fallback.scenes);
-      const availableChars = (nextCharacters.length ? nextCharacters : fallback.characters).map((item) => item.name);
-      const availableScenes = (nextScenes.length ? nextScenes : fallback.scenes).map((item) => item.name);
-      const shotResponse = await fetch("/api/ai/generate-storyboard", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ script, characterNames: availableChars, sceneNames: availableScenes, sceneCatalog: (nextScenes.length ? nextScenes : fallback.scenes).map((item) => ({ name: item.name, description: item.description })) }),
-      });
-      const shotData = await shotResponse.json();
-      if (!shotResponse.ok) throw new Error(shotData.error || "分镜生成失败");
-      const sourceCharacters = nextCharacters.length ? nextCharacters : fallback.characters;
+       const sourceCharacters = nextCharacters.length ? nextCharacters : fallback.characters;
       const sourceScenes = nextScenes.length ? nextScenes : fallback.scenes;
-      const nextShots: Shot[] = (shotData.shots || []).map((item: Record<string, unknown>, index: number) => {
-        const sceneName = String(item.sceneName || sourceScenes[index % sourceScenes.length]?.name || "教室");
-        const scene = sourceScenes.find((entry) => entry.name === sceneName) || sourceScenes[index % sourceScenes.length];
-        const shotNames = Array.isArray(item.characterNames) ? item.characterNames.map(String) : [];
-        return { id: `shot-${Date.now()}-${index}`, number: index + 1, sceneNo: String(item.sceneNo || `1-${index + 1}`), time: scene?.time || "日 / 内", sceneId: scene?.id || sourceScenes[0]?.id || "", characterIds: shotNames.map((name) => sourceCharacters.find((entry) => entry.name === name)?.id).filter(Boolean) as string[], duration: Math.min(15, Math.max(4, Number(item.durationSec) || 8)), continuity: false, story: String(item.storyDescription || item.scriptLine || ""), camera: String(item.cameraNote || "固定中景，保持动作连贯。"), status: "idle", videoUrl: "", error: "" };
-      });
-      if (nextShots.length) setShots(nextShots);
+       const nextShots = scriptShotsFromText(script, sourceCharacters, sourceScenes);
+       if (nextShots.length) setShots(nextShots);
       setNotice(`识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${nextShots.length || shots.length} 个分镜`);
       setTab("storyboard");
     } catch (analyzeError) {
@@ -334,11 +337,33 @@ export default function AutoStudio() {
     setShots((current) => current.map((shot) => ({ ...shot, continuity: nextValue && hasPreviousShot(shot, current) })));
   }
 
+  function addShot() {
+    const lastShot = shots[shots.length - 1];
+    const sceneNo = lastShot?.sceneNo || "1-1";
+    const scene = sceneMap.get(lastShot?.sceneId || "") || scenes[0];
+    const nextNumber = shots.length + 1;
+    setShots((current) => [...current, {
+      id: `shot-manual-${Date.now()}`,
+      number: nextNumber,
+      sceneNo,
+      time: scene?.time || "日 / 内",
+      sceneId: scene?.id || "",
+      characterIds: [],
+      duration: 8,
+      continuity: false,
+      story: "",
+      camera: "",
+      status: "idle",
+      videoUrl: "",
+      error: "",
+    }]);
+  }
+
   function promptForShot(shot: Shot) {
     const scene = sceneMap.get(shot.sceneId);
     const cast = shot.characterIds.map((id) => characterMap.get(id)).filter(Boolean) as Character[];
     const characterPrompt = cast.map((item) => `${item.name}：${item.description}`).join("；");
-    return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。镜头：${shot.camera}。${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}写实电影感，人物、服装、空间关系稳定，禁止新增未列出人物。`;
+    return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。${shot.camera ? `镜头：${shot.camera}。` : ""}${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}写实电影感，人物、服装、空间关系稳定，禁止新增未列出人物。`;
   }
 
   async function pollVideo(id: string, provider: ModelKey): Promise<string> {
@@ -480,7 +505,7 @@ export default function AutoStudio() {
             {tab === "script" && projects.length > 1 && <button type="button" className="auto-project-delete" onClick={() => deleteProject(activeProjectId)}>删除当前剧本</button>}
             {tab === "characters" && <button type="button" className="auto-primary-button" onClick={() => setSelectedCharacter({ id: `character-${Date.now()}`, name: "新角色", gender: "未知", age: "未知", role: "剧本角色", description: "", backstory: "", image: "/styles/illustration/01.jpg" })}>＋ 新建角色</button>}
             {tab === "scenes" && <button type="button" className="auto-primary-button" onClick={() => setSelectedScene({ id: `scene-${Date.now()}`, name: "新场景", time: "日 / 内", description: "", image: "/styles/illustration/02.jpg" })}>＋ 新建场景</button>}
-            {tab === "storyboard" && <><button type="button" className="auto-outline-button" onClick={downloadAll}>⇩ 全部下载 <span>{readyCount}</span></button><button type="button" className="auto-primary-button" onClick={() => void generateAll}>▶ 全部生成</button></>}
+            {tab === "storyboard" && <><button type="button" className="auto-outline-button" onClick={addShot}>＋ 新增镜头</button><button type="button" className="auto-outline-button" onClick={downloadAll}>⇩ 全部下载 <span>{readyCount}</span></button><button type="button" className="auto-primary-button" onClick={() => void generateAll}>▶ 全部生成</button></>}
             {tab === "settings" && <span className="auto-settings-status"><span className="status-dot" /> 配置自动保存</span>}
           </div>
         </header>
@@ -493,7 +518,7 @@ export default function AutoStudio() {
 
         {tab === "scenes" && <section className="auto-content"><div className="auto-page-context"><span className="auto-eyebrow">SCENE DESIGN / {scenes.length}</span><p>同一场景的画面基准会在多个镜头中保持一致。</p></div><div className="auto-scene-grid">{scenes.map((scene) => <article className="auto-scene-card" key={scene.id} onClick={() => setSelectedScene(scene)}><div className="auto-scene-image"><img src={scene.image} alt={scene.name} /><span>{scene.time}</span></div><div className="auto-card-copy"><div className="auto-card-heading"><h3>{scene.name}</h3><button type="button" onClick={(event) => { event.stopPropagation(); setSelectedScene(scene); }}>↗</button></div><div className="auto-tag-row"><span>{shots.filter((shot) => shot.sceneId === scene.id).length} 个镜头</span><span>{new Set(shots.filter((shot) => shot.sceneId === scene.id).flatMap((shot) => shot.characterIds)).size} 个角色</span></div><div className="auto-card-description">{scene.description}</div></div></article>)}</div></section>}
 
-        {tab === "storyboard" && <section className="auto-content auto-storyboard-view"><div className="auto-quick-config"><label>生成模型<select value={model} onChange={(event) => setModel(event.target.value as ModelKey)}><option value="h3">MiniMax H3 · ≤15 秒</option><option value="seedance-mini">Seedance 2.0 mini · ≤15 秒</option><option value="seedance-pro">Seedance 2.0 pro · ≤15 秒</option></select></label><label>画面比例<select value={ratio} onChange={(event) => setRatio(event.target.value)}><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option></select></label><label className="auto-toggle-label"><span>完成后自动下载</span><button type="button" className={`auto-toggle ${autoDownload ? "is-on" : ""}`} onClick={() => setAutoDownload((value) => !value)}><i /></button></label><label className="auto-toggle-label"><span>承接上一镜</span><button type="button" className={`auto-toggle ${inheritPreviousShot ? "is-on" : ""}`} aria-pressed={inheritPreviousShot} onClick={toggleInheritPreviousShot}><i /></button></label><div className="auto-queue-summary"><span className="status-dot" /> {activeCount ? `${activeCount} 个任务正在排队` : "队列空闲"}</div></div><div className="auto-table-shell"><table className="auto-storyboard-table"><thead><tr><th className="col-number">序号</th><th className="col-scene-no">场次</th><th className="col-time">时间 / 内外</th><th className="col-scene">场景</th><th className="col-cast">出场人物</th><th className="col-story">剧情 / 镜头</th><th className="col-duration">时长</th><th className="col-continuity">画面连续</th><th className="col-result">生成结果</th></tr></thead><tbody>{shots.map((shot) => { const scene = sceneMap.get(shot.sceneId); const cast = shot.characterIds.map((id) => characterMap.get(id)).filter(Boolean) as Character[]; return <tr key={shot.id}><td className="col-number"><span className="shot-number">{String(shot.number).padStart(2, "0")}</span></td><td className="col-scene-no"><strong>{shot.sceneNo}</strong><small>第 {getSceneIndex(shot)} 镜</small></td><td className="col-time"><span className="time-badge">{shot.time}</span></td><td className="col-scene"><button type="button" className="table-scene" onClick={() => scene && setSelectedScene(scene)}><img src={scene?.image} alt="" /><span>{scene?.name || "未命名"}</span></button></td><td className="col-cast"><div className="cast-list">{cast.map((character) => <button type="button" className="cast-chip" key={character.id} onClick={() => setSelectedCharacter(character)} title={character.name}><img src={character.image} alt="" /><span>{character.name}</span></button>)}</div></td><td className="col-story"><textarea value={shot.story} onChange={(event) => updateShot(shot.id, { story: event.target.value })} /><div className="camera-line">⌁ {shot.camera}</div></td><td className="col-duration"><select value={shot.duration} onChange={(event) => updateShot(shot.id, { duration: Number(event.target.value) })}>{Array.from({ length: model === "h3" ? 12 : 12 }, (_, index) => index + 4).map((value) => <option key={value} value={value}>{value}s</option>)}</select></td><td className="col-continuity"><select value={shot.continuity ? "yes" : "no"} disabled={!hasPreviousShot(shot)} onChange={(event) => updateShot(shot.id, { continuity: event.target.value === "yes" })}><option value="no">否</option><option value="yes">是</option></select>{shot.continuity && <small>承接上一镜</small>}</td><td className="col-result"><div className={`result-box is-${shot.status}`}>{shot.status === "ready" && shot.videoUrl ? <><video src={shot.videoUrl} controls playsInline /><button type="button" onClick={() => downloadUrl(shot.videoUrl, `${title}-${shot.sceneNo}-${getSceneIndex(shot)}.mp4`)}>⇩ 下载</button></> : shot.status === "processing" || shot.status === "queued" ? <><span className="result-spinner" /><strong>{shot.status === "queued" ? "排队中" : "生成中"}</strong><small>任务将按顺序处理</small><button type="button" onClick={() => { stopped.current.add(shot.id); updateShot(shot.id, { status: "stopped" }); }}>停止</button></> : shot.status === "failed" ? <><strong>生成失败</strong><small title={shot.error}>{shot.error}</small><button type="button" onClick={() => void generateShot(shot)}>重试</button></> : <><span className="result-placeholder">▶</span><strong>尚未生成</strong><button type="button" onClick={() => void generateShot(shot)}>生成本镜</button></>}</div></td></tr>; })}</tbody></table></div></section>}
+        {tab === "storyboard" && <section className="auto-content auto-storyboard-view"><div className="auto-quick-config"><label>生成模型<select value={model} onChange={(event) => setModel(event.target.value as ModelKey)}><option value="h3">MiniMax H3 · ≤15 秒</option><option value="seedance-mini">Seedance 2.0 mini · ≤15 秒</option><option value="seedance-pro">Seedance 2.0 pro · ≤15 秒</option></select></label><label>画面比例<select value={ratio} onChange={(event) => setRatio(event.target.value)}><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option></select></label><label className="auto-toggle-label"><span>完成后自动下载</span><button type="button" className={`auto-toggle ${autoDownload ? "is-on" : ""}`} onClick={() => setAutoDownload((value) => !value)}><i /></button></label><label className="auto-toggle-label"><span>承接上一镜</span><button type="button" className={`auto-toggle ${inheritPreviousShot ? "is-on" : ""}`} aria-pressed={inheritPreviousShot} onClick={toggleInheritPreviousShot}><i /></button></label><div className="auto-queue-summary"><span className="status-dot" /> {activeCount ? `${activeCount} 个任务正在排队` : "队列空闲"}</div></div><div className="auto-table-shell"><table className="auto-storyboard-table"><thead><tr><th className="col-number">序号</th><th className="col-scene-no">场次</th><th className="col-time">时间 / 内外</th><th className="col-scene">场景</th><th className="col-cast">出场人物</th><th className="col-story">剧情 / 镜头</th><th className="col-duration">时长</th><th className="col-continuity">画面连续</th><th className="col-result">生成结果</th></tr></thead><tbody>{shots.map((shot) => { const scene = sceneMap.get(shot.sceneId); const cast = shot.characterIds.map((id) => characterMap.get(id)).filter(Boolean) as Character[]; return <tr key={shot.id}><td className="col-number"><span className="shot-number">{String(shot.number).padStart(2, "0")}</span></td><td className="col-scene-no"><strong>{shot.sceneNo}</strong><small>第 {getSceneIndex(shot)} 镜</small></td><td className="col-time"><span className="time-badge">{shot.time}</span></td><td className="col-scene"><button type="button" className="table-scene" onClick={() => scene && setSelectedScene(scene)}><img src={scene?.image} alt="" /><span>{scene?.name || "未命名"}</span></button></td><td className="col-cast"><div className="cast-list">{cast.map((character) => <button type="button" className="cast-chip" key={character.id} onClick={() => setSelectedCharacter(character)} title={character.name}><img src={character.image} alt="" /><span>{character.name}</span></button>)}</div></td><td className="col-story"><textarea value={shot.story} onChange={(event) => updateShot(shot.id, { story: event.target.value })} /><div className="camera-line">{shot.camera ? `⌁ ${shot.camera}` : ""}</div></td><td className="col-duration"><select value={shot.duration} onChange={(event) => updateShot(shot.id, { duration: Number(event.target.value) })}>{Array.from({ length: model === "h3" ? 12 : 12 }, (_, index) => index + 4).map((value) => <option key={value} value={value}>{value}s</option>)}</select></td><td className="col-continuity"><select value={shot.continuity ? "yes" : "no"} disabled={!hasPreviousShot(shot)} onChange={(event) => updateShot(shot.id, { continuity: event.target.value === "yes" })}><option value="no">否</option><option value="yes">是</option></select>{shot.continuity && <small>承接上一镜</small>}</td><td className="col-result"><div className={`result-box is-${shot.status}`}>{shot.status === "ready" && shot.videoUrl ? <><video src={shot.videoUrl} controls playsInline /><button type="button" onClick={() => downloadUrl(shot.videoUrl, `${title}-${shot.sceneNo}-${getSceneIndex(shot)}.mp4`)}>⇩ 下载</button></> : shot.status === "processing" || shot.status === "queued" ? <><span className="result-spinner" /><strong>{shot.status === "queued" ? "排队中" : "生成中"}</strong><small>任务将按顺序处理</small><button type="button" onClick={() => { stopped.current.add(shot.id); updateShot(shot.id, { status: "stopped" }); }}>停止</button></> : shot.status === "failed" ? <><strong>生成失败</strong><small title={shot.error}>{shot.error}</small><button type="button" onClick={() => void generateShot(shot)}>重试</button></> : <><span className="result-placeholder">▶</span><strong>尚未生成</strong><button type="button" onClick={() => void generateShot(shot)}>生成本镜</button></>}</div></td></tr>; })}</tbody></table></div></section>}
 
         {tab === "settings" && <section className="auto-content"><div className="auto-settings-grid"><div className="auto-panel"><div className="auto-panel-title"><span>视频模型</span><span className="auto-file-hint">可按项目切换</span></div><div className="model-option-list">{([ ["h3", "MiniMax H3", "适合快速预览，单镜头最长 15 秒", "队列状态可见"], ["seedance-mini", "Seedance 2.0 mini", "平衡画面质量与速度", "支持中文动作描述"], ["seedance-pro", "Seedance 2.0 pro", "更高质量的电影感输出", "需要配置模型 ID"] ] as [ModelKey, string, string, string][]).map(([key, name, desc, tag]) => <button type="button" key={key} className={`model-option ${model === key ? "is-selected" : ""}`} onClick={() => setModel(key)}><span className="model-radio" /><div><strong>{name}</strong><small>{desc}</small></div><em>{tag}</em></button>)}</div></div><div className="auto-panel"><div className="auto-panel-title"><span>通用输出</span></div><div className="settings-fields"><label>默认画面比例<select value={ratio} onChange={(event) => setRatio(event.target.value)}><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option></select></label><label>默认时长上限<select><option>15 秒</option><option>10 秒</option><option>5 秒</option></select></label><label className="settings-check"><input type="checkbox" checked={autoDownload} onChange={(event) => setAutoDownload(event.target.checked)} /><span>视频完成后自动下载到本地</span></label><p>下载命名格式：<strong>{title || "剧名"}-场次-场次内序号.mp4</strong></p></div></div></div></section>}
       </main>
