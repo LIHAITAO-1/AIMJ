@@ -7,6 +7,8 @@ import type {
 } from "./minimax-h3";
 
 type ZealmanResponse = Record<string, unknown>;
+type WorkflowNode = { inputs?: Record<string, unknown>; [key: string]: unknown };
+type WorkflowTemplate = Record<string, WorkflowNode>;
 
 const DEFAULT_WORKFLOWS: Record<MiniMaxH3VideoMode, string> = {
   text2video: "U03-minimax_h3_light2v-文生视频加速版API-V2",
@@ -115,13 +117,27 @@ type ApiConfig = {
   formValues?: Record<string, unknown>;
 };
 
-async function readApiConfig(baseUrl: string, id: string): Promise<ApiConfig> {
+type ZealmanWorkflowConfig = {
+  apiConfig: ApiConfig;
+  workflowTemplate: WorkflowTemplate;
+};
+
+async function readWorkflowConfig(baseUrl: string, id: string): Promise<ZealmanWorkflowConfig> {
   const response = await fetch(`${baseUrl}/api/workflow/config/${encodeURIComponent(id)}`, { cache: "no-store" });
   const data = await parseResponse(response);
-  if (!response.ok || !data.api_config || typeof data.api_config !== "object") {
+  if (
+    !response.ok
+    || !data.api_config
+    || typeof data.api_config !== "object"
+    || !data.workflow_template
+    || typeof data.workflow_template !== "object"
+  ) {
     throw new Error(`读取 Zealman 工作流配置失败：${readableError(data, `HTTP ${response.status}`)}`);
   }
-  return data.api_config as ApiConfig;
+  return {
+    apiConfig: data.api_config as ApiConfig,
+    workflowTemplate: data.workflow_template as WorkflowTemplate,
+  };
 }
 
 function enabledKeys(config: ApiConfig): string[] {
@@ -150,11 +166,15 @@ function setRequired(inputValues: Record<string, unknown>, key: string | null, v
   inputValues[key] = value;
 }
 
-async function buildInputValues(baseUrl: string, input: MiniMaxH3Request, imageNames: string[]): Promise<Record<string, unknown>> {
+async function buildInputValues(
+  baseUrl: string,
+  input: MiniMaxH3Request,
+  imageNames: string[],
+): Promise<{ inputValues: Record<string, unknown>; workflowTemplate: WorkflowTemplate }> {
   const id = workflowId(input.mode);
-  const config = await readApiConfig(baseUrl, id);
-  const keys = enabledKeys(config);
-  const values = config.formValues || {};
+  const config = await readWorkflowConfig(baseUrl, id);
+  const keys = enabledKeys(config.apiConfig);
+  const values = config.apiConfig.formValues || {};
   const [width, height] = dimensions(input);
   const duration = Math.max(4, Math.min(15, Math.round(input.duration || 4)));
   // 先带上 Zealman 保存的默认参数，避免未开放到网页的必填节点参数丢失。
@@ -179,7 +199,45 @@ async function buildInputValues(baseUrl: string, input: MiniMaxH3Request, imageN
       if (imageKeys.length > 1) inputValues[imageKeys[1]] = imageNames[0];
     }
   }
-  return inputValues;
+  return { inputValues, workflowTemplate: config.workflowTemplate };
+}
+
+function applyInputValues(workflowTemplate: WorkflowTemplate, inputValues: Record<string, unknown>): WorkflowTemplate {
+  const workflow = JSON.parse(JSON.stringify(workflowTemplate)) as WorkflowTemplate;
+  for (const [key, value] of Object.entries(inputValues)) {
+    const separator = key.indexOf(":");
+    if (separator <= 0) continue;
+    const node = workflow[key.slice(0, separator)];
+    if (!node) continue;
+    node.inputs = node.inputs || {};
+    node.inputs[key.slice(separator + 1)] = value;
+  }
+  return workflow;
+}
+
+async function submitDirectComfyPrompt(
+  baseUrl: string,
+  workflowTemplate: WorkflowTemplate,
+  inputValues: Record<string, unknown>,
+): Promise<MiniMaxH3SubmitResult> {
+  const response = await fetch(`${baseUrl}/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: applyInputValues(workflowTemplate, inputValues),
+      client_id: crypto.randomUUID(),
+    }),
+    cache: "no-store",
+  });
+  const data = await parseResponse(response);
+  if (!response.ok || typeof data.prompt_id !== "string") {
+    return {
+      raw: data,
+      taskId: null,
+      error: `Zealman H3 直连 ComfyUI 提交失败：${readableError(data, `HTTP ${response.status}`)}`,
+    };
+  }
+  return { raw: { ...data, direct_prompt: true }, taskId: data.prompt_id };
 }
 
 async function freeMemory(baseUrl: string): Promise<void> {
@@ -216,7 +274,7 @@ export async function submitZealmanH3Video(input: MiniMaxH3Request): Promise<Min
     return { raw: null, taskId: null, error: "H3 多参考模式至少需要一张参考图片" };
   }
 
-  const inputValues = await buildInputValues(baseUrl, input, imageNames);
+  const { inputValues, workflowTemplate } = await buildInputValues(baseUrl, input, imageNames);
   const response = await fetch(`${baseUrl}/api/workflow/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -229,7 +287,13 @@ export async function submitZealmanH3Video(input: MiniMaxH3Request): Promise<Min
   });
   const data = await parseResponse(response);
   if (!response.ok || data.success === false || typeof data.prompt_id !== "string") {
-    return { raw: data, taskId: null, error: `Zealman H3 任务提交失败：${readableError(data, `HTTP ${response.status}`)}` };
+    const directResult = await submitDirectComfyPrompt(baseUrl, workflowTemplate, inputValues);
+    if (directResult.taskId) return directResult;
+    return {
+      raw: { standard: data, direct: directResult.raw },
+      taskId: null,
+      error: `Zealman H3 任务提交失败：${readableError(data, `HTTP ${response.status}`)}；${directResult.error}`,
+    };
   }
   return { raw: data, taskId: data.prompt_id };
 }
