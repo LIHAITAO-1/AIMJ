@@ -1356,6 +1356,7 @@ export default function AutoStudio() {
       const data = await response.json();
       if (!response.ok || !data.ok)
         throw new Error(data.error || "查询生成状态失败");
+      // 视频结果轮询同时刷新队列信息，让前端显示任务当前排位。
       if (provider === "h3" && data.queue) updateVideoQueue(queueKey, data.queue);
       if (data.status === "failed")
         throw new Error(data.error || "视频生成失败");

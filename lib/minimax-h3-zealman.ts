@@ -345,6 +345,7 @@ export async function queryZealmanH3Queue(taskId: string): Promise<MiniMaxH3Queu
   const response = await fetch(`${getBaseUrl()}/api/comfy/queue-status`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok) throw new Error(`Zealman H3 队列查询失败：HTTP ${response.status}`);
+  // 兼容不同 Zealman 版本的队列字段；只有拿到真实排位时才返回位置，避免伪造数据。
   const asCount = (value: unknown): number | null =>
     typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : null;
   const asItems = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
