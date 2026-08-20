@@ -13,6 +13,11 @@ type ShotStatus =
   | "stopped";
 
 type ImageTaskAction = "character-sheet" | "character-text" | "scene";
+type BatchImageAction =
+  | "character-text"
+  | "character-sheet"
+  | "scene"
+  | null;
 
 type PendingImageTask = {
   taskId: string;
@@ -996,6 +1001,7 @@ export default function AutoStudio() {
   const [notice, setNotice] = useState("已载入示例剧本，可直接调整后生成");
   const [error, setError] = useState("");
   const [batchAction, setBatchAction] = useState<"generate" | "regenerate" | null>(null);
+  const [batchImageAction, setBatchImageAction] = useState<BatchImageAction>(null);
   const [downloadAllRunning, setDownloadAllRunning] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef(activeProjectId);
@@ -1019,6 +1025,7 @@ export default function AutoStudio() {
     ) => Promise<void>) | null
   >(null);
   const batchActionRef = useRef<"generate" | "regenerate" | null>(null);
+  const batchImageActionRef = useRef<BatchImageAction>(null);
   const downloadAllRunningRef = useRef(false);
   const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [workspaceKey, setWorkspaceKey] = useState("");
@@ -2589,16 +2596,18 @@ export default function AutoStudio() {
 
   resumeImageTaskRef.current = resumeImageTask;
 
-  async function generateCharacterSheet() {
-    const character = selectedCharacter;
-    if (!character) return;
+  async function generateCharacterSheet(
+    character: Character | null = selectedCharacter,
+    options: { silent?: boolean } = {},
+  ): Promise<boolean> {
+    if (!character) return false;
     const projectId = activeProjectId;
     const generationKey = `${projectId}:character:${character.id}`;
-    if (!startImageGeneration(generationKey, "character-sheet")) return;
+    if (!startImageGeneration(generationKey, "character-sheet")) return false;
     const source = [character.referenceImage, character.image].find(
       isUsableCharacterReference,
     );
-    if (isCurrentProject(projectId)) setError("");
+    if (!options.silent && isCurrentProject(projectId)) setError("");
     try {
       if (!source) throw new Error("请先上传角色图片或使用AI文生图生成角色图片");
       const referenceImageUrl = await resolveReferenceImage(source);
@@ -2615,27 +2624,31 @@ export default function AutoStudio() {
         }),
       );
       updateCharacterImage(projectId, character.id, image, image);
-      if (isCurrentProject(projectId))
+      if (!options.silent && isCurrentProject(projectId))
         setNotice("角色四视图已生成，总览图已更新");
+      return true;
     } catch (generationError) {
-      if (isCurrentProject(projectId))
+      if (!options.silent && isCurrentProject(projectId))
         setError(
           generationError instanceof Error
             ? generationError.message
             : "角色四视图生成失败",
         );
+      return false;
     } finally {
       stopImageGeneration(generationKey);
     }
   }
 
-  async function generateCharacterTextImage() {
-    const character = selectedCharacter;
-    if (!character) return;
+  async function generateCharacterTextImage(
+    character: Character | null = selectedCharacter,
+    options: { silent?: boolean } = {},
+  ): Promise<boolean> {
+    if (!character) return false;
     const projectId = activeProjectId;
     const generationKey = `${projectId}:character:${character.id}`;
-    if (!startImageGeneration(generationKey, "character-text")) return;
-    if (isCurrentProject(projectId)) setError("");
+    if (!startImageGeneration(generationKey, "character-text")) return false;
+    if (!options.silent && isCurrentProject(projectId)) setError("");
     try {
       const image = await requestAutoImage({
         mode: "text2image",
@@ -2648,26 +2661,31 @@ export default function AutoStudio() {
         }),
       );
       updateCharacterImage(projectId, character.id, image, image);
-      if (isCurrentProject(projectId)) setNotice("角色图片已生成，总览图已更新");
+      if (!options.silent && isCurrentProject(projectId))
+        setNotice("角色图片已生成，总览图已更新");
+      return true;
     } catch (generationError) {
-      if (isCurrentProject(projectId))
+      if (!options.silent && isCurrentProject(projectId))
         setError(
           generationError instanceof Error
             ? generationError.message
             : "角色图片生成失败",
         );
+      return false;
     } finally {
       stopImageGeneration(generationKey);
     }
   }
 
-  async function generateSceneImage() {
-    const scene = selectedScene;
-    if (!scene) return;
+  async function generateSceneImage(
+    scene: Scene | null = selectedScene,
+    options: { silent?: boolean } = {},
+  ): Promise<boolean> {
+    if (!scene) return false;
     const projectId = activeProjectId;
     const generationKey = `${projectId}:scene:${scene.id}`;
-    if (!startImageGeneration(generationKey, "scene")) return;
-    if (isCurrentProject(projectId)) setError("");
+    if (!startImageGeneration(generationKey, "scene")) return false;
+    if (!options.silent && isCurrentProject(projectId)) setError("");
     try {
       const image = await requestAutoImage({
         mode: "text2image",
@@ -2680,16 +2698,107 @@ export default function AutoStudio() {
         }),
       );
       updateSceneImage(projectId, scene.id, image);
-      if (isCurrentProject(projectId)) setNotice("场景图片已生成，总览图已更新");
+      if (!options.silent && isCurrentProject(projectId))
+        setNotice("场景图片已生成，总览图已更新");
+      return true;
     } catch (generationError) {
-      if (isCurrentProject(projectId))
+      if (!options.silent && isCurrentProject(projectId))
         setError(
           generationError instanceof Error
             ? generationError.message
             : "场景图片生成失败",
         );
+      return false;
     } finally {
       stopImageGeneration(generationKey);
+    }
+  }
+
+  // 批量任务逐个绑定实体 ID，单个任务失败不会中断其他角色或场景的生成。
+  async function generateAllCharacterImages() {
+    if (batchImageActionRef.current) return;
+    const projectId = activeProjectIdRef.current;
+    const targets = characters.slice();
+    if (!targets.length) {
+      setNotice("当前没有可生成的角色");
+      return;
+    }
+    batchImageActionRef.current = "character-text";
+    setBatchImageAction("character-text");
+    setError("");
+    try {
+      const results = await Promise.all(
+        targets.map((character) =>
+          generateCharacterTextImage(character, { silent: true }),
+        ),
+      );
+      const successCount = results.filter(Boolean).length;
+      if (isCurrentProject(projectId))
+        setNotice(`角色图片批量生成完成：${successCount}/${targets.length}`);
+    } finally {
+      batchImageActionRef.current = null;
+      setBatchImageAction(null);
+    }
+  }
+
+  // 四视图只允许使用用户上传或已生成的真实参考图，系统示例图会被排除。
+  async function generateAllCharacterSheets() {
+    if (batchImageActionRef.current) return;
+    const projectId = activeProjectIdRef.current;
+    const targets = characters.filter((character) =>
+      [character.referenceImage, character.image].some(
+        isUsableCharacterReference,
+      ),
+    );
+    const skippedCount = characters.length - targets.length;
+    if (!characters.length) {
+      setNotice("当前没有可生成四视图的角色");
+      return;
+    }
+    batchImageActionRef.current = "character-sheet";
+    setBatchImageAction("character-sheet");
+    setError("");
+    try {
+      const results = await Promise.all(
+        targets.map((character) =>
+          generateCharacterSheet(character, { silent: true }),
+        ),
+      );
+      const successCount = results.filter(Boolean).length;
+      const skippedMessage = skippedCount
+        ? `，${skippedCount} 个角色没有有效参考图已跳过`
+        : "";
+      if (isCurrentProject(projectId))
+        setNotice(
+          `角色四视图批量生成完成：${successCount}/${characters.length}${skippedMessage}`,
+        );
+    } finally {
+      batchImageActionRef.current = null;
+      setBatchImageAction(null);
+    }
+  }
+
+  async function generateAllSceneImages() {
+    if (batchImageActionRef.current) return;
+    const projectId = activeProjectIdRef.current;
+    const targets = scenes.slice();
+    if (!targets.length) {
+      setNotice("当前没有可生成的场景");
+      return;
+    }
+    batchImageActionRef.current = "scene";
+    setBatchImageAction("scene");
+    setError("");
+    try {
+      const results = await Promise.all(
+        targets.map((scene) => generateSceneImage(scene, { silent: true })),
+      );
+      const successCount = results.filter(Boolean).length;
+      if (isCurrentProject(projectId))
+        setNotice(`场景图片批量生成完成：${successCount}/${targets.length}`);
+    } finally {
+      batchImageActionRef.current = null;
+      setBatchImageAction(null);
     }
   }
 
@@ -2877,43 +2986,92 @@ export default function AutoStudio() {
                 </button>
               )}
               {tab === "characters" && (
-                <button
-                  type="button"
-                  className="auto-primary-button"
-                  onClick={() =>
-                    setSelectedCharacter({
-                      id: `character-${Date.now()}`,
-                      name: "新角色",
-                      gender: "未知",
-                      age: "未知",
-                      role: "剧本角色",
-                      description: "",
-                      backstory: "",
-                      image: "/styles/illustration/01.jpg",
-                      style: DEFAULT_IMAGE_STYLE,
-                    })
-                  }
-                >
-                  ＋ 新建角色
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="auto-primary-button"
+                    onClick={() =>
+                      setSelectedCharacter({
+                        id: `character-${Date.now()}`,
+                        name: "新角色",
+                        gender: "未知",
+                        age: "未知",
+                        role: "剧本角色",
+                        description: "",
+                        backstory: "",
+                        image: "/styles/illustration/01.jpg",
+                        style: DEFAULT_IMAGE_STYLE,
+                      })
+                    }
+                  >
+                    ＋ 新建角色
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-outline-button"
+                    disabled={Boolean(batchImageAction)}
+                    onClick={() => void generateAllCharacterImages()}
+                  >
+                    {batchImageAction === "character-text" ? (
+                      <>
+                        <span className="auto-button-spinner" aria-hidden="true" />
+                        AI生成全部角色中...
+                      </>
+                    ) : (
+                      "AI生成全部角色"
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-outline-button"
+                    disabled={Boolean(batchImageAction)}
+                    onClick={() => void generateAllCharacterSheets()}
+                  >
+                    {batchImageAction === "character-sheet" ? (
+                      <>
+                        <span className="auto-button-spinner" aria-hidden="true" />
+                        AI生成全部四视图中...
+                      </>
+                    ) : (
+                      "AI生成全部四视图"
+                    )}
+                  </button>
+                </>
               )}
               {tab === "scenes" && (
-                <button
-                  type="button"
-                  className="auto-primary-button"
-                  onClick={() =>
-                    setSelectedScene({
-                      id: `scene-${Date.now()}`,
-                      name: "新场景",
-                      time: "日 / 内",
-                      description: "",
-                      image: "/styles/illustration/02.jpg",
-                      style: DEFAULT_IMAGE_STYLE,
-                    })
-                  }
-                >
-                  ＋ 新建场景
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="auto-primary-button"
+                    onClick={() =>
+                      setSelectedScene({
+                        id: `scene-${Date.now()}`,
+                        name: "新场景",
+                        time: "日 / 内",
+                        description: "",
+                        image: "/styles/illustration/02.jpg",
+                        style: DEFAULT_IMAGE_STYLE,
+                      })
+                    }
+                  >
+                    ＋ 新建场景
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-outline-button"
+                    disabled={Boolean(batchImageAction)}
+                    onClick={() => void generateAllSceneImages()}
+                  >
+                    {batchImageAction === "scene" ? (
+                      <>
+                        <span className="auto-button-spinner" aria-hidden="true" />
+                        AI生成全部场景中...
+                      </>
+                    ) : (
+                      "AI生成全部场景"
+                    )}
+                  </button>
+                </>
               )}
               {tab === "storyboard" && (
                 <>
