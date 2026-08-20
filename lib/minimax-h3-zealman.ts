@@ -417,6 +417,11 @@ function setImageSize(values: Record<string, unknown>, keys: string[], width: nu
   if (heightKeys.length) values[heightKeys.at(-1)!] = height;
 }
 
+function freshImageSeed(): number {
+  // ComfyUI 的 Seed 节点使用 32 位无符号整数，不能直接传入毫秒时间戳。
+  return Math.floor(Math.random() * 0x100000000);
+}
+
 export async function submitZealmanImageWorkflow(input: {
   mode: ZealmanImageWorkflowMode;
   prompt: string;
@@ -438,7 +443,7 @@ export async function submitZealmanImageWorkflow(input: {
   }
 
   keys.filter((key) => key.endsWith(":seed")).forEach((key) => {
-    if (typeof inputValues[key] === "number") inputValues[key] = Date.now();
+    if (typeof inputValues[key] === "number") inputValues[key] = freshImageSeed();
   });
   keys.filter((key) => key.endsWith(":filename_prefix")).forEach((key) => {
     inputValues[key] = input.mode === "character-sheet" ? "auto_character_sheet" : "auto_text_to_image";
