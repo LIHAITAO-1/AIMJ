@@ -153,16 +153,66 @@ type StudioProject = {
 type LoadingImageProps = {
   src?: string;
   alt: string;
+  onPersistentUrl?: (url: string) => void;
 };
 
-function LoadingImage({ src, alt }: LoadingImageProps) {
+const persistedAutoImageUrls = new Map<string, Promise<string>>();
+
+function persistLegacyAutoImageUrl(imageUrl: string): Promise<string> {
+  const source = new URL(imageUrl, window.location.origin);
+  if (source.pathname !== "/api/auto/images/file") return Promise.resolve(imageUrl);
+  const cached = persistedAutoImageUrls.get(source.toString());
+  if (cached) return cached;
+  const request = fetch("/api/auto/images/persist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taskId: source.searchParams.get("taskId") || "",
+      filename: source.searchParams.get("filename") || "",
+      subfolder: source.searchParams.get("subfolder") || "",
+      type: source.searchParams.get("type") || "output",
+    }),
+  })
+    .then(async (response) => {
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok || typeof data.url !== "string") {
+        throw new Error(data.error || "旧图片持久化失败");
+      }
+      return data.url;
+    })
+    .catch((error) => {
+      persistedAutoImageUrls.delete(source.toString());
+      throw error;
+    });
+  persistedAutoImageUrls.set(source.toString(), request);
+  return request;
+}
+
+function LoadingImage({ src, alt, onPersistentUrl }: LoadingImageProps) {
   const normalizedSrc = typeof src === "string" ? src.trim() : "";
   const [settledSrc, setSettledSrc] = useState("");
+  const migrationAttempted = useRef("");
   const loading = Boolean(normalizedSrc) && settledSrc !== normalizedSrc;
 
   useEffect(() => {
     if (!normalizedSrc) setSettledSrc("");
   }, [normalizedSrc]);
+
+  useEffect(() => {
+    if (loading || !normalizedSrc || migrationAttempted.current === normalizedSrc) return;
+    const source = new URL(normalizedSrc, window.location.origin);
+    if (source.pathname !== "/api/auto/images/file" || !onPersistentUrl) return;
+    migrationAttempted.current = normalizedSrc;
+    let cancelled = false;
+    void persistLegacyAutoImageUrl(normalizedSrc)
+      .then((url) => {
+        if (!cancelled && url !== normalizedSrc) onPersistentUrl(url);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, normalizedSrc, onPersistentUrl]);
 
   return (
     <div className="auto-image-loading" aria-busy={loading}>
@@ -2201,7 +2251,14 @@ export default function AutoStudio() {
                   onClick={() => openCharacter(character)}
                 >
                   <div className="auto-character-image">
-                    <LoadingImage src={character.image} alt={character.name} />
+                    <LoadingImage
+                      src={character.image}
+                      alt={character.name}
+                      onPersistentUrl={(url) => {
+                        if (url !== character.image)
+                          updateCharacterImage(activeProjectId, character.id, url, url);
+                      }}
+                    />
                     <span>{character.role}</span>
                     <button
                       type="button"

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { queryZealmanImageResult } from "@/lib/minimax-h3-zealman";
+import { persistAutoImageOutput } from "@/lib/server/auto-image-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +15,8 @@ export async function POST(request: NextRequest) {
     const result = await queryZealmanImageResult(taskId);
     if (result.failed) return NextResponse.json({ ok: true, status: "failed", error: result.failMessage || "图片生成失败" });
     if (!result.filename) return NextResponse.json({ ok: true, status: "processing" });
-    const params = new URLSearchParams({
+    // 任务结果返回前先复制到持久化存储，数据库不会再保存会失效的任务代理地址。
+    const imageUrl = await persistAutoImageOutput({
       taskId,
       filename: result.filename,
       subfolder: result.subfolder,
@@ -23,7 +25,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       status: "ready",
-      imageUrl: `/api/auto/images/file?${params.toString()}`,
+      imageUrl,
     });
   } catch (error) {
     return NextResponse.json({ ok: false, error: error instanceof Error ? error.message.slice(0, 1000) : "图片结果查询失败" }, { status: 502 });
