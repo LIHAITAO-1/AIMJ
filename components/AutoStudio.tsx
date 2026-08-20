@@ -74,6 +74,41 @@ type StudioProject = {
 };
 
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
+const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
+const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
+
+// 数据库连接异常时及时结束请求，避免阻塞本地项目的加载和保存。
+async function fetchAutoProjects(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), AUTO_PROJECT_REQUEST_TIMEOUT);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+function getAutoWorkspaceKey(): string {
+  const url = new URL(window.location.href);
+  const urlKey = url.searchParams.get("workspace")?.trim() || "";
+  let storedKey = "";
+  try {
+    storedKey = window.localStorage.getItem(WORKSPACE_STORAGE_KEY)?.trim() || "";
+  } catch {
+    // 本地存储不可用时仍使用 URL 中的工作区令牌。
+  }
+  const key = urlKey || storedKey || `ws-${window.crypto.randomUUID()}`;
+  try {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, key);
+  } catch {
+    // URL 中保留令牌，确保清理本地缓存后仍可恢复服务器项目。
+  }
+  if (urlKey !== key) {
+    url.searchParams.set("workspace", key);
+    window.history.replaceState(null, "", url.toString());
+  }
+  return key;
+}
 
 const SAMPLE_SCRIPT = `# 第一季分镜剧本（第1-20集）
 
@@ -324,6 +359,9 @@ export default function AutoStudio() {
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
   const [projectsHydrated, setProjectsHydrated] = useState(false);
+  const [workspaceKey, setWorkspaceKey] = useState("");
+  const [remoteHydrated, setRemoteHydrated] = useState(false);
+  const remoteSaveWarning = useRef(false);
   const storageError = useRef(false);
 
   useEffect(() => {
@@ -361,7 +399,50 @@ export default function AutoStudio() {
   }, []);
 
   useEffect(() => {
-    if (!projectsHydrated) return;
+    const key = getAutoWorkspaceKey();
+    setWorkspaceKey(key);
+    let cancelled = false;
+
+    async function loadRemoteProjects() {
+      try {
+        const response = await fetchAutoProjects(`/api/auto/projects?workspaceKey=${encodeURIComponent(key)}`, { cache: "no-store" });
+        const data = await response.json().catch(() => ({}));
+        const remoteRows = Array.isArray(data.projects) ? data.projects as unknown[] : null;
+        if (!response.ok || !remoteRows) throw new Error(String(data.error || "数据库暂不可用"));
+        const remoteProjects = remoteRows
+          .map((project: unknown, index: number) => normalizeProject(project, index))
+          .filter((project: StudioProject | null): project is StudioProject => Boolean(project));
+        if (!cancelled && remoteProjects.length) {
+          const savedActiveId = window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) || "";
+          const activeProject = remoteProjects.find((project) => project.id === savedActiveId) || remoteProjects[0];
+          setProjects(remoteProjects);
+          setActiveProjectId(activeProject.id);
+          setTitle(activeProject.title);
+          setScript(activeProject.script);
+          setCharacters(activeProject.characters);
+          setScenes(activeProject.scenes);
+          setShots(activeProject.shots);
+          setModel(activeProject.model);
+          setRatio(activeProject.ratio);
+          setAutoDownload(activeProject.autoDownload);
+          setInheritPreviousShot(activeProject.inheritPreviousShot);
+          setNotice("已从服务器恢复剧本");
+        }
+      } catch (remoteError) {
+        if (!cancelled) setNotice(`服务器数据库暂不可用，当前使用本地缓存：${remoteError instanceof Error ? remoteError.message : "连接失败"}`);
+      } finally {
+        if (!cancelled) setRemoteHydrated(true);
+      }
+    }
+
+    void loadRemoteProjects();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!projectsHydrated || !remoteHydrated) return;
     setProjects((current) => {
       const next = current.map((project) => project.id === activeProjectId
         ? { ...project, title, script, characters, scenes, shots, model, ratio, autoDownload, inheritPreviousShot, updatedAt: new Date().toISOString() }
@@ -383,6 +464,25 @@ export default function AutoStudio() {
     storageError.current = false;
     setError("图片已显示，但浏览器本地缓存空间不足；请使用较小的图片后重试。当前页面内容仍保留。");
   }, [projects]);
+
+  useEffect(() => {
+    if (!remoteHydrated || !workspaceKey || !projects.length) return;
+    const timer = window.setTimeout(() => {
+      void Promise.all(projects.map(async (project) => {
+        const response = await fetchAutoProjects("/api/auto/projects", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspaceKey, project }),
+        });
+        if (!response.ok) throw new Error("数据库保存失败");
+      })).catch((remoteError) => {
+        if (remoteSaveWarning.current) return;
+        remoteSaveWarning.current = true;
+        setNotice(`数据库同步失败，当前仍保存在浏览器：${remoteError instanceof Error ? remoteError.message : "连接失败"}`);
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [remoteHydrated, workspaceKey, projects]);
 
   const characterMap = useMemo(() => new Map(characters.map((item) => [item.id, item])), [characters]);
   const sceneMap = useMemo(() => new Map(scenes.map((item) => [item.id, item])), [scenes]);
@@ -662,6 +762,9 @@ export default function AutoStudio() {
     if (projects.length <= 1) return;
     const remaining = projects.filter((project) => project.id !== projectId);
     const nextProject = remaining[0];
+    if (workspaceKey) {
+      void fetchAutoProjects(`/api/auto/projects?workspaceKey=${encodeURIComponent(workspaceKey)}&projectId=${encodeURIComponent(projectId)}`, { method: "DELETE" }).catch(() => undefined);
+    }
     setProjects(remaining);
     applyProject(nextProject);
     setNotice("剧本已删除");

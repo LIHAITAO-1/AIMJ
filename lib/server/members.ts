@@ -86,6 +86,9 @@ export function getPool(): Pool {
     pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined,
+      // 数据库暂时不可用时尽快返回，让前端继续使用本地缓存。
+      connectionTimeoutMillis: 5000,
+      idleTimeoutMillis: 30000,
     });
   }
 

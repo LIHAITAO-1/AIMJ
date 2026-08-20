@@ -1,0 +1,202 @@
+import type { Pool } from "pg";
+
+export type AutoProjectInput = {
+  id: string;
+  title: string;
+  script: string;
+  characters: unknown[];
+  scenes: unknown[];
+  shots: unknown[];
+  model: "h3" | "seedance-mini" | "seedance-pro";
+  ratio: string;
+  autoDownload: boolean;
+  inheritPreviousShot: boolean;
+  updatedAt?: string;
+};
+
+export type AutoProjectRecord = AutoProjectInput & {
+  updatedAt: string;
+};
+
+type AutoProjectRow = {
+  id: string;
+  title: string;
+  script: string;
+  characters_json: unknown;
+  scenes_json: unknown;
+  shots_json: unknown;
+  model: AutoProjectInput["model"];
+  ratio: string;
+  auto_download: boolean;
+  inherit_previous_shot: boolean;
+  updated_at: Date | string;
+};
+
+let schemaReady: Promise<void> | null = null;
+
+export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = pool.query(`
+      create table if not exists auto_projects (
+        id text primary key,
+        workspace_key text not null,
+        title text not null default '',
+        script text not null default '',
+        characters_json jsonb not null default '[]'::jsonb,
+        scenes_json jsonb not null default '[]'::jsonb,
+        shots_json jsonb not null default '[]'::jsonb,
+        model text not null default 'h3',
+        ratio text not null default '9:16',
+        auto_download boolean not null default true,
+        inherit_previous_shot boolean not null default false,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      create index if not exists auto_projects_workspace_idx on auto_projects(workspace_key, updated_at desc);
+    `).then(() => undefined).catch((error) => {
+      // 初始化失败时允许下一次请求重新连接数据库并创建表。
+      schemaReady = null;
+      throw error;
+    });
+  }
+  return schemaReady;
+}
+
+function iso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function parseJsonArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function toProject(row: AutoProjectRow): AutoProjectRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    script: row.script,
+    characters: parseJsonArray(row.characters_json),
+    scenes: parseJsonArray(row.scenes_json),
+    shots: parseJsonArray(row.shots_json),
+    model: row.model === "seedance-mini" || row.model === "seedance-pro" ? row.model : "h3",
+    ratio: row.ratio || "9:16",
+    autoDownload: row.auto_download,
+    inheritPreviousShot: row.inherit_previous_shot,
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function normalizeKey(value: unknown): string {
+  const key = String(value || "").trim();
+  if (!/^[A-Za-z0-9_-]{20,160}$/.test(key)) throw new Error("INVALID_WORKSPACE_KEY");
+  return key;
+}
+
+export function normalizeAutoProject(value: unknown): AutoProjectInput {
+  if (!value || typeof value !== "object") throw new Error("INVALID_AUTO_PROJECT");
+  const source = value as Record<string, unknown>;
+  const id = String(source.id || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(id)) throw new Error("INVALID_AUTO_PROJECT_ID");
+
+  const characters = Array.isArray(source.characters) ? source.characters.slice(0, 500) : [];
+  const scenes = Array.isArray(source.scenes) ? source.scenes.slice(0, 500) : [];
+  const shots = Array.isArray(source.shots) ? source.shots.slice(0, 3000) : [];
+  const mediaJsonSize = JSON.stringify({ characters, scenes, shots }).length;
+  if (mediaJsonSize > 30_000_000) throw new Error("AUTO_PROJECT_TOO_LARGE");
+
+  return {
+    id,
+    title: String(source.title || "未命名剧本").slice(0, 200),
+    script: String(source.script || "").slice(0, 5_000_000),
+    characters,
+    scenes,
+    shots,
+    model: source.model === "seedance-mini" || source.model === "seedance-pro" ? source.model : "h3",
+    ratio: String(source.ratio || "9:16").slice(0, 20),
+    autoDownload: source.autoDownload !== false,
+    inheritPreviousShot: source.inheritPreviousShot === true,
+    updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : undefined,
+  };
+}
+
+export async function listAutoProjects(pool: Pool, workspaceKey: string): Promise<AutoProjectRecord[]> {
+  await ensureAutoProjectSchema(pool);
+  const key = normalizeKey(workspaceKey);
+  const result = await pool.query<AutoProjectRow>(
+    "select id, title, script, characters_json, scenes_json, shots_json, model, ratio, auto_download, inherit_previous_shot, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
+    [key],
+  );
+  return result.rows.map(toProject);
+}
+
+export async function saveAutoProject(pool: Pool, workspaceKey: string, input: unknown): Promise<AutoProjectRecord> {
+  await ensureAutoProjectSchema(pool);
+  const key = normalizeKey(workspaceKey);
+  const project = normalizeAutoProject(input);
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const existing = await client.query<{ workspace_key: string }>("select workspace_key from auto_projects where id = $1 for update", [project.id]);
+    if (existing.rows[0] && existing.rows[0].workspace_key !== key) throw new Error("AUTO_PROJECT_ACCESS_DENIED");
+    await client.query(
+      `
+        insert into auto_projects (
+          id, workspace_key, title, script, characters_json, scenes_json, shots_json,
+          model, ratio, auto_download, inherit_previous_shot, updated_at
+        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,now())
+        on conflict (id) do update set
+          title = excluded.title,
+          script = excluded.script,
+          characters_json = excluded.characters_json,
+          scenes_json = excluded.scenes_json,
+          shots_json = excluded.shots_json,
+          model = excluded.model,
+          ratio = excluded.ratio,
+          auto_download = excluded.auto_download,
+          inherit_previous_shot = excluded.inherit_previous_shot,
+          updated_at = now()
+      `,
+      [
+        project.id,
+        key,
+        project.title,
+        project.script,
+        JSON.stringify(project.characters),
+        JSON.stringify(project.scenes),
+        JSON.stringify(project.shots),
+        project.model,
+        project.ratio,
+        project.autoDownload,
+        project.inheritPreviousShot,
+      ],
+    );
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const result = await pool.query<AutoProjectRow>(
+    "select id, title, script, characters_json, scenes_json, shots_json, model, ratio, auto_download, inherit_previous_shot, updated_at from auto_projects where id = $1 and workspace_key = $2",
+    [project.id, key],
+  );
+  if (!result.rows[0]) throw new Error("AUTO_PROJECT_NOT_FOUND");
+  return toProject(result.rows[0]);
+}
+
+export async function deleteAutoProject(pool: Pool, workspaceKey: string, projectId: string): Promise<void> {
+  await ensureAutoProjectSchema(pool);
+  const key = normalizeKey(workspaceKey);
+  await pool.query("delete from auto_projects where id = $1 and workspace_key = $2", [projectId, key]);
+}
