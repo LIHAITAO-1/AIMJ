@@ -272,7 +272,7 @@ export async function submitZealmanH3Video(input: MiniMaxH3Request): Promise<Min
   const imageUrls = input.mode === "image2video-first-last"
     ? [input.startImageUrl, input.endImageUrl]
     : input.mode === "reference2video"
-      ? input.referenceImageUrls || []
+      ? [input.startImageUrl, ...(input.referenceImageUrls || [])]
       : [input.imageUrl || input.startImageUrl];
   const imageNames: string[] = [];
   for (const imageUrl of imageUrls) {

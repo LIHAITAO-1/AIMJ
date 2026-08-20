@@ -133,6 +133,14 @@ type Shot = {
   camera: string;
   status: ShotStatus;
   videoUrl: string;
+  // 保存原始视频、对白音频和最终合成视频，刷新后仍能继续使用。
+  finalVideoUrl?: string;
+  audioUrl?: string;
+  audioStatus?: "processing" | "ready" | "failed";
+  lipSyncStatus?: "processing" | "ready" | "skipped" | "failed";
+  audioError?: string;
+  // 当前镜头完成后提取的尾帧，用于下一镜头承接。
+  lastFrameUrl?: string;
   error: string;
   // 保存外部视频任务信息，等待超时或刷新页面后仍可继续查询结果。
   taskId?: string;
@@ -602,6 +610,69 @@ function compressImageToDataUrl(file: Blob): Promise<string> {
   });
 }
 
+async function persistAutoDataUrl(dataUrl: string, filename: string): Promise<string> {
+  try {
+    const response = await fetch("/api/storage/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataUrl, filename }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && typeof data.url === "string" && data.url) return data.url;
+  } catch {
+    // 云存储暂不可用时返回 data URL，保证本次任务仍能继续传给 H3。
+  }
+  return dataUrl;
+}
+
+async function captureVideoLastFrame(videoUrl: string, filename: string): Promise<string> {
+  const source = videoUrl.trim();
+  if (!source) throw new Error("缺少可提取尾帧的视频地址");
+  const video = document.createElement("video");
+  video.crossOrigin = "anonymous";
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.src = source;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("读取视频尾帧超时")), 30_000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("读取视频尾帧失败，视频地址可能不允许跨域读取"));
+      };
+      video.load();
+    });
+    const target = Math.max(0, Number.isFinite(video.duration) ? video.duration - 0.08 : 0);
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("定位视频尾帧超时")), 30_000);
+      video.onseeked = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("定位视频尾帧失败"));
+      };
+      video.currentTime = target;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth || 768;
+    canvas.height = video.videoHeight || 432;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("视频尾帧画布初始化失败");
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return persistAutoDataUrl(canvas.toDataURL("image/jpeg", 0.9), filename);
+  } finally {
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
 async function resolveReferenceImage(image: string) {
   const source = image.trim();
   if (!source || source.startsWith("data:")) return source;
@@ -783,6 +854,18 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
               ? item.status
               : "idle",
           videoUrl: typeof item.videoUrl === "string" ? item.videoUrl : "",
+          finalVideoUrl: typeof item.finalVideoUrl === "string" ? item.finalVideoUrl : undefined,
+          audioUrl: typeof item.audioUrl === "string" ? item.audioUrl : undefined,
+          audioStatus:
+            item.audioStatus === "processing" || item.audioStatus === "ready" || item.audioStatus === "failed"
+              ? item.audioStatus
+              : undefined,
+          lipSyncStatus:
+            item.lipSyncStatus === "processing" || item.lipSyncStatus === "ready" || item.lipSyncStatus === "skipped" || item.lipSyncStatus === "failed"
+              ? item.lipSyncStatus
+              : undefined,
+          audioError: typeof item.audioError === "string" ? item.audioError : undefined,
+          lastFrameUrl: typeof item.lastFrameUrl === "string" ? item.lastFrameUrl : undefined,
           error: typeof item.error === "string" ? item.error : "",
           taskId: typeof item.taskId === "string" ? item.taskId : undefined,
           provider:
@@ -891,6 +974,11 @@ export default function AutoStudio() {
   const stopped = useRef(new Set<string>());
   const videoPollControllers = useRef(new Map<string, AbortController>());
   const videoGenerationTokens = useRef(new Map<string, string>());
+  const videoEndFrames = useRef(new Map<string, string>());
+  const audioFinalizing = useRef(new Set<string>());
+  const finalizeShotAudioRef = useRef<
+    ((projectId: string, shot: Shot, videoUrl: string) => Promise<string>) | null
+  >(null);
   const imageGeneratingKeys = useRef(new Set<string>());
   const resumeImageTaskRef = useRef<
     ((
@@ -1460,6 +1548,119 @@ export default function AutoStudio() {
     return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景风格：${stylePromptFor(scene?.style)}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。${shot.camera ? `镜头：${shot.camera}。` : ""}${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}人物、服装、空间关系稳定，禁止新增未列出人物。`;
   }
 
+  function extractShotDialogue(story: string): string {
+    const lines = story
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const dialogue: string[] = [];
+    for (const line of lines) {
+      if (/^出场人物\s*[：:]/.test(line)) continue;
+      const colonIndex = Math.max(line.lastIndexOf("："), line.lastIndexOf(":"));
+      if (colonIndex < 0) continue;
+      const text = line.slice(colonIndex + 1).trim();
+      if (text && !/^[/（(]/.test(text)) dialogue.push(text);
+    }
+    return dialogue.join(" ").replace(/[“”「」『』]/g, "").trim();
+  }
+
+  function projectShotsFor(projectId: string): Shot[] {
+    if (isCurrentProject(projectId)) return shots;
+    return projects.find((project) => project.id === projectId)?.shots || [];
+  }
+
+  function previousShotFor(projectId: string, shot: Shot): Shot | undefined {
+    return projectShotsFor(projectId)
+      .filter((item) => item.sceneNo === shot.sceneNo && item.number < shot.number)
+      .sort((a, b) => b.number - a.number)[0];
+  }
+
+  async function ensureShotLastFrame(projectId: string, shot: Shot, videoUrl: string): Promise<string> {
+    const key = videoTaskKey(projectId, shot.id);
+    const cached = videoEndFrames.current.get(key) || shot.lastFrameUrl;
+    if (cached) {
+      videoEndFrames.current.set(key, cached);
+      return cached;
+    }
+    const frame = await captureVideoLastFrame(videoUrl, `auto_${projectId}_${shot.id}_last.jpg`);
+    videoEndFrames.current.set(key, frame);
+    updateProjectShot(projectId, shot.id, { lastFrameUrl: frame });
+    return frame;
+  }
+
+  async function finalizeShotAudio(projectId: string, shot: Shot, videoUrl: string) {
+    const dialogue = extractShotDialogue(shot.story);
+    if (!dialogue) return videoUrl;
+    const key = videoTaskKey(projectId, shot.id);
+    if (audioFinalizing.current.has(key)) return shot.finalVideoUrl || videoUrl;
+    audioFinalizing.current.add(key);
+    updateProjectShot(projectId, shot.id, { audioStatus: "processing", audioError: "" });
+    try {
+      const ttsResponse = await fetch("/api/auto/audio/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: dialogue, language: "zh-CN" }),
+      });
+      const ttsData = await ttsResponse.json().catch(() => ({}));
+      if (!ttsResponse.ok || !ttsData.ok || typeof ttsData.audioUrl !== "string") {
+        throw new Error(ttsData.error || "TTS 配音失败");
+      }
+      const audioUrl = String(ttsData.audioUrl);
+      updateProjectShot(projectId, shot.id, { audioUrl, audioStatus: "ready", audioError: "" });
+
+      const lipSyncResponse = await fetch("/api/auto/video/lipsync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ videoUrl, audioUrl }),
+      });
+      const lipSyncData = await lipSyncResponse.json().catch(() => ({}));
+      let finalVideoUrl = "";
+      if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "ready" && typeof lipSyncData.videoUrl === "string") {
+        finalVideoUrl = lipSyncData.videoUrl;
+        updateProjectShot(projectId, shot.id, { finalVideoUrl, lipSyncStatus: "ready" });
+      } else {
+        // 未配置口型模型时至少把对白音频合成到视频，结果状态会明确标记为跳过口型同步。
+        updateProjectShot(projectId, shot.id, { lipSyncStatus: "skipped" });
+        const mixResponse = await fetch("/api/auto/audio/mix", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ videoUrl, audioUrl }),
+        });
+        const mixData = await mixResponse.json().catch(() => ({}));
+        if (!mixResponse.ok || !mixData.ok || typeof mixData.videoUrl !== "string") {
+          throw new Error(mixData.error || "音频合成失败");
+        }
+        finalVideoUrl = String(mixData.videoUrl);
+        updateProjectShot(projectId, shot.id, { finalVideoUrl });
+      }
+      if (isCurrentProject(projectId)) setNotice(lipSyncData.status === "ready" ? "视频已完成配音和口型同步" : "视频已合成对白音频，口型同步尚未配置");
+      return finalVideoUrl || videoUrl;
+    } catch (audioError) {
+      const message = audioError instanceof Error ? audioError.message : "音频处理失败";
+      updateProjectShot(projectId, shot.id, {
+        audioStatus: "failed",
+        lipSyncStatus: "failed",
+        audioError: message,
+      });
+      if (isCurrentProject(projectId)) setNotice(`视频已生成，但配音处理失败：${message}`);
+      return videoUrl;
+    } finally {
+      audioFinalizing.current.delete(key);
+    }
+  }
+
+  finalizeShotAudioRef.current = finalizeShotAudio;
+
+  useEffect(() => {
+    if (!projectsHydrated || !remoteHydrated) return;
+    // 页面刷新后，已完成视频但尚未完成配音的镜头继续执行音频后处理。
+    shots.forEach((shot) => {
+      if (shot.status !== "ready" || !shot.videoUrl || shot.audioStatus) return;
+      if (!extractShotDialogue(shot.story)) return;
+      void finalizeShotAudioRef.current?.(activeProjectIdRef.current, shot, shot.videoUrl);
+    });
+  }, [projectsHydrated, remoteHydrated, shots]);
+
   function clearVideoQueue(queueKey: string) {
     setVideoQueues((current) => {
       if (!current[queueKey]) return current;
@@ -1583,7 +1784,16 @@ export default function AutoStudio() {
         provider: undefined,
         taskStartedAt: undefined,
       });
-      if (autoDownload) void downloadUrl(videoUrl, getShotFilename(shot));
+      try {
+        await ensureShotLastFrame(projectId, { ...shot, videoUrl }, videoUrl);
+      } catch (frameError) {
+        // 尾帧提取失败不影响当前视频，但连续镜头会提示用户重新生成或手动补帧。
+        if (isCurrentProject(projectId)) {
+          setNotice(`视频已生成，但尾帧提取失败：${frameError instanceof Error ? frameError.message : "未知错误"}`);
+        }
+      }
+      const finalVideoUrl = await finalizeShotAudio(projectId, { ...shot, videoUrl }, videoUrl);
+      if (autoDownload) void downloadUrl(finalVideoUrl, getShotFilename(shot));
     } catch (generationError) {
       if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
       clearVideoQueue(queueKey);
@@ -1658,10 +1868,23 @@ export default function AutoStudio() {
     try {
       const isH3 = model === "h3";
       const scene = sceneMap.get(shot.sceneId);
+      const previousShot = shot.continuity ? previousShotFor(projectId, shot) : undefined;
+      let previousFrameUrl = "";
+      if (previousShot) {
+        // 连续镜头必须先提取上一镜尾帧；失败时停止本镜提交，避免悄悄退化成独立镜头。
+        const cachedFrame = videoEndFrames.current.get(videoTaskKey(projectId, previousShot.id)) || previousShot.lastFrameUrl;
+        previousFrameUrl = cachedFrame || (previousShot.videoUrl
+          ? await ensureShotLastFrame(projectId, previousShot, previousShot.videoUrl)
+          : "");
+        if (!previousFrameUrl) throw new Error("上一镜尚未生成完成，无法提取连续镜头首帧");
+      }
       const cast = shot.characterIds
         .map((id) => characterMap.get(id))
         .filter(Boolean) as Character[];
       const referenceSources = [
+        previousFrameUrl
+          ? { image: previousFrameUrl, label: "上一镜尾帧（本镜首帧）" }
+          : null,
         scene?.image
           ? { image: scene.image, label: `场景参考图：${scene.name}` }
           : null,
@@ -1691,26 +1914,40 @@ export default function AutoStudio() {
               `${isH3 ? `<Picture ${index + 1}> ` : ""}${item.label}。只提取其中对应的${item.label.startsWith("场景") ? "环境与空间关系" : "人物身份、外貌、服装和动作特征"}。`,
             ),
             "角色参考图中的纯色或白色背景只是参考底色，不属于场景，禁止将其复制为视频背景；视频背景必须以场景描述和场景参考图为准。",
+            previousFrameUrl
+              ? "上一镜尾帧是本镜头的严格初始画面，必须从该画面自然开始，保持人物身份、服装、位置和光线连续。"
+              : "如果没有上一镜尾帧，按当前场景参考图和角色参考图建立新的镜头初始画面。",
           ].join("\n")
         : "";
       const videoPrompt = [promptForShot(shot), referenceInstructions]
         .filter(Boolean)
         .join("\n");
+      const h3FirstFrame = videoReferenceImages.find((item) => item.label === "上一镜尾帧（本镜首帧）");
+      const h3ExtraReferences = h3FirstFrame
+        ? videoReferenceImages.filter((item) => item !== h3FirstFrame)
+        : videoReferenceImages;
       const body = isH3
         ? {
-            mode: videoReferenceImages.length ? "reference2video" : "text2video",
+            mode: h3FirstFrame && !h3ExtraReferences.length
+              ? "image2video-first"
+              : h3FirstFrame || h3ExtraReferences.length
+                ? "reference2video"
+                : "text2video",
             prompt: videoPrompt,
             duration: Math.min(15, shot.duration),
             videoAspectRatio: ratio,
-            referenceImageUrls: videoReferenceImages
+            imageUrl: h3FirstFrame?.url,
+            startImageUrl: h3FirstFrame?.url,
+            referenceImageUrls: h3ExtraReferences
               .map((item) => item.url),
           }
         : {
             modelKey: model,
-            mode: "text2video",
+            mode: previousFrameUrl ? "image2video-first" : "text2video",
             prompt: videoPrompt,
             duration: Math.min(15, shot.duration),
             videoAspectRatio: ratio,
+            imageUrl: previousFrameUrl || undefined,
             referenceImages: videoReferenceImages.map((item) => ({
               url: item.url,
               role: "reference_image",
@@ -1807,6 +2044,23 @@ export default function AutoStudio() {
     return `${projectName}-${sceneName}-第${getSceneIndex(shot)}镜.mp4`;
   }
 
+  async function generateInStoryboardOrder(targets: Shot[], projectId: string) {
+    // 同场镜头按顺序生成，保证下一镜可以拿到上一镜尾帧；不同场次仍可并行排队。
+    const groups = new Map<string, Shot[]>();
+    for (const shot of targets) {
+      const group = groups.get(shot.sceneNo) || [];
+      group.push(shot);
+      groups.set(shot.sceneNo, group);
+    }
+    await Promise.all(
+      Array.from(groups.values()).map(async (group) => {
+        for (const shot of group.sort((a, b) => a.number - b.number)) {
+          await generateShot(shot, projectId);
+        }
+      }),
+    );
+  }
+
   async function generateAll() {
     if (batchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
@@ -1823,8 +2077,7 @@ export default function AutoStudio() {
     batchActionRef.current = "generate";
     setBatchAction("generate");
     try {
-      // 同时提交全部待生成镜头，让 5090 服务统一排队处理。
-      await Promise.all(targets.map((shot) => generateShot(shot, projectId)));
+      await generateInStoryboardOrder(targets, projectId);
     } finally {
       batchActionRef.current = null;
       setBatchAction(null);
@@ -1839,6 +2092,12 @@ export default function AutoStudio() {
       ...shot,
       status: "idle" as ShotStatus,
       videoUrl: "",
+      finalVideoUrl: undefined,
+      audioUrl: undefined,
+      audioStatus: undefined,
+      lipSyncStatus: undefined,
+      audioError: undefined,
+      lastFrameUrl: undefined,
       error: "",
       taskId: undefined,
       provider: undefined,
@@ -1849,16 +2108,23 @@ export default function AutoStudio() {
     try {
       targets.forEach((shot) => {
         cancelVideoTask(projectId, shot.id);
+        videoEndFrames.current.delete(videoTaskKey(projectId, shot.id));
         updateProjectShot(projectId, shot.id, {
           status: "idle",
           videoUrl: "",
+          finalVideoUrl: undefined,
+          audioUrl: undefined,
+          audioStatus: undefined,
+          lipSyncStatus: undefined,
+          audioError: undefined,
+          lastFrameUrl: undefined,
           error: "",
           taskId: undefined,
           provider: undefined,
           taskStartedAt: undefined,
         });
       });
-      await Promise.all(targets.map((shot) => generateShot(shot, projectId)));
+      await generateInStoryboardOrder(targets, projectId);
     } finally {
       batchActionRef.current = null;
       setBatchAction(null);
@@ -1868,7 +2134,7 @@ export default function AutoStudio() {
   async function downloadAll() {
     if (downloadAllRunningRef.current) return;
     const targets = shots.filter(
-      (shot) => shot.status === "ready" && shot.videoUrl,
+      (shot) => shot.status === "ready" && (shot.finalVideoUrl || shot.videoUrl),
     );
     if (!targets.length) {
       setNotice("当前没有可下载的视频");
@@ -1879,7 +2145,7 @@ export default function AutoStudio() {
     try {
       // 逐个下载，避免同时读取多个大视频导致浏览器阻止或内存暴涨。
       for (const shot of targets) {
-        await downloadUrl(shot.videoUrl, getShotFilename(shot));
+        await downloadUrl(shot.finalVideoUrl || shot.videoUrl, getShotFilename(shot));
       }
       setNotice(`已开始下载 ${targets.length} 个视频`);
     } finally {
@@ -3036,16 +3302,20 @@ export default function AutoStudio() {
                         </td>
                         <td className="col-result">
                           <div className={`result-box is-${shot.status}`}>
-                            {shot.status === "ready" && shot.videoUrl ? (
+                            {shot.status === "ready" && (shot.finalVideoUrl || shot.videoUrl) ? (
                               <>
                                 <div className="result-media">
-                                  <LoadingVideo src={shot.videoUrl} />
+                                  <LoadingVideo src={shot.finalVideoUrl || shot.videoUrl} />
+                                  {shot.audioStatus === "processing" && <small>对白配音处理中...</small>}
+                                  {shot.audioStatus === "ready" && shot.lipSyncStatus === "ready" && <small>已配音并完成口型同步</small>}
+                                  {shot.audioStatus === "ready" && shot.lipSyncStatus === "skipped" && <small>已合成对白音频，未配置口型同步</small>}
+                                  {shot.audioStatus === "failed" && <small title={shot.audioError}>配音失败：{shot.audioError}</small>}
                                   <div className="result-actions">
                                     <button
                                       type="button"
                                       onClick={() =>
                                         downloadUrl(
-                                          shot.videoUrl,
+                                          shot.finalVideoUrl || shot.videoUrl,
                                           `${title}-${shot.sceneNo}-${getSceneIndex(shot)}.mp4`,
                                         )
                                       }

@@ -291,7 +291,7 @@ export async function submitMiniMaxH3Video(input: MiniMaxH3Request): Promise<Min
   const imageUrls = input.mode === "image2video-first-last"
     ? [input.startImageUrl, input.endImageUrl]
     : input.mode === "reference2video"
-      ? (input.referenceImageUrls || []).map((url) => url.trim()).filter(Boolean)
+      ? [input.startImageUrl, ...(input.referenceImageUrls || [])].map((url) => url?.trim()).filter(Boolean)
       : [input.imageUrl || input.startImageUrl];
   if (input.mode === "reference2video" && imageUrls.length > 9) {
     return { raw: null, taskId: null, error: "H3 多媒体参考模式最多支持 9 张参考图" };

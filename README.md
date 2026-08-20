@@ -71,4 +71,14 @@ npm run dev
 3. **音色与配音**：在「音色」与「视频」步骤中，对接 TTS/克隆音色 API，按人物绑定 voiceId。
 4. **运镜与成片**：根据分镜脚本调用视频生成 API，合成配音、旁白与音效后导出视频；「保存到本地」可打包为 ZIP 或单文件下载。
 
+## Auto 视频配音与口型同步
+
+Auto 分镜生成完成后，会自动提取同场上一镜尾帧作为下一镜参考，并保留当前镜头的场景图和角色图。包含对白的镜头会继续执行 TTS、音频合成和口型同步：
+
+1. 在 `.env.local` 配置 `AUTO_TTS_API_URL`、`AUTO_TTS_MODEL`、`AUTO_TTS_VOICE`。TTS 接口使用 OpenAI `/audio/speech` 兼容请求格式。
+2. 服务器需要安装 `ffmpeg`，用于把对白音频合成到视频；也可以通过 `FFMPEG_PATH` 指定可执行文件路径。
+3. 配置 `AUTO_LIPSYNC_API_URL` 可接入 MuseTalk、Wav2Lip 等 HTTP 口型同步网关。网关接收 `{ video_url, audio_url }`，返回 `video_url`、`videoUrl` 或 `url`。
+
+没有配置 TTS 时，视频仍然可以正常生成，但不会伪造配音结果；没有配置口型同步时，会回退为 FFmpeg 音频合成，并在分镜结果中标记“未配置口型同步”。
+
 首次使用如需管理员：可在注册后于浏览器开发者工具 → Application → IndexedDB → AIMJ_Manju_DB → users 中，将对应用户的 `isAdmin` 改为 `true`。
