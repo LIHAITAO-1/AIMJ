@@ -2000,6 +2000,33 @@ export default function AutoStudio() {
         .filter(Boolean)
         .join("\n");
       const h3FirstFrame = videoReferenceImages.find((item) => item.label === "上一镜尾帧（本镜首帧）");
+      let optimizedH3Prompt = videoPrompt;
+      if (isH3) {
+        // H3 提交前统一经过六段式全参考提示词改写，避免原始分镜描述遗漏身份锁定和对白格式。
+        const promptResponse = await fetch("/api/ai/optimize-h3-video-prompt", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: videoPrompt,
+            durationSec: Math.min(15, shot.duration),
+            hasFirstFrame: Boolean(h3FirstFrame),
+            references: videoReferenceImages.map((item) => ({
+              label: item.label,
+              kind: item.label.startsWith("场景") ? "scene" : item.label.startsWith("上一镜") ? "frame" : "character",
+              description: item.label.startsWith("场景")
+                ? scene?.description || item.label
+                : item.label.startsWith("角色")
+                  ? cast.find((character) => item.label.includes(character.name))?.description || item.label
+                  : "the exact previous-shot composition, identity, clothing, position, and lighting",
+            })),
+          }),
+        });
+        const promptData = await promptResponse.json().catch(() => ({}));
+        if (!promptResponse.ok || !promptData.ok || typeof promptData.prompt !== "string") {
+          throw new Error(promptData.error || "H3 提示词优化失败，未提交视频任务");
+        }
+        optimizedH3Prompt = String(promptData.prompt);
+      }
       const h3ExtraReferences = h3FirstFrame
         ? videoReferenceImages.filter((item) => item !== h3FirstFrame)
         : videoReferenceImages;
@@ -2010,7 +2037,7 @@ export default function AutoStudio() {
               : h3FirstFrame || h3ExtraReferences.length
                 ? "reference2video"
                 : "text2video",
-            prompt: videoPrompt,
+            prompt: optimizedH3Prompt,
             duration: Math.min(15, shot.duration),
             videoAspectRatio: ratio,
             imageUrl: h3FirstFrame?.url,
