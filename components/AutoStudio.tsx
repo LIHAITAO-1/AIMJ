@@ -191,11 +191,15 @@ function persistLegacyAutoImageUrl(imageUrl: string): Promise<string> {
 function LoadingImage({ src, alt, onPersistentUrl }: LoadingImageProps) {
   const normalizedSrc = typeof src === "string" ? src.trim() : "";
   const [settledSrc, setSettledSrc] = useState("");
+  const [imageFailed, setImageFailed] = useState(false);
   const migrationAttempted = useRef("");
-  const loading = Boolean(normalizedSrc) && settledSrc !== normalizedSrc;
+  const isSystemPlaceholder = normalizedSrc.startsWith("/styles/");
+  const showImage = Boolean(normalizedSrc) && !isSystemPlaceholder && !imageFailed;
+  const loading = showImage && settledSrc !== normalizedSrc;
 
   useEffect(() => {
-    if (!normalizedSrc) setSettledSrc("");
+    setSettledSrc("");
+    setImageFailed(false);
   }, [normalizedSrc]);
 
   useEffect(() => {
@@ -217,14 +221,20 @@ function LoadingImage({ src, alt, onPersistentUrl }: LoadingImageProps) {
   return (
     <div className="auto-image-loading" aria-busy={loading}>
       {loading && <span className="result-spinner auto-media-spinner" aria-hidden="true" />}
-      {normalizedSrc ? (
+      {showImage ? (
         <img
           src={normalizedSrc}
           alt={alt}
           onLoad={() => setSettledSrc(normalizedSrc)}
-          onError={() => setSettledSrc(normalizedSrc)}
+          onError={() => {
+            // 图片地址失效时使用统一占位图，不把系统示例图当作真实角色图。
+            setImageFailed(true);
+            setSettledSrc(normalizedSrc);
+          }}
         />
-      ) : null}
+      ) : (
+        <span className="auto-image-fallback" aria-hidden="true" />
+      )}
     </div>
   );
 }
