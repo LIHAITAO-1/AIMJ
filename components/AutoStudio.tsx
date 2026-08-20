@@ -77,6 +77,18 @@ function stylePromptFor(value?: string) {
   );
 }
 
+function isUsableCharacterReference(value?: string): boolean {
+  const source = value?.trim() || "";
+  if (!source) return false;
+  try {
+    const url = new URL(source, "http://auto.local");
+    // /styles/ 下的图片是系统示例图，不能作为用户角色参考图生成四视图。
+    return !url.pathname.startsWith("/styles/");
+  } catch {
+    return false;
+  }
+}
+
 type Shot = {
   id: string;
   number: number;
@@ -607,7 +619,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           referenceImage:
             typeof item.referenceImage === "string"
               ? item.referenceImage
-              : item.image,
+              : undefined,
         } as Character;
       })
     : [];
@@ -710,7 +722,6 @@ export default function AutoStudio() {
     characterSeed.map((item) => ({
       ...item,
       style: DEFAULT_IMAGE_STYLE,
-      referenceImage: item.image,
     })),
   );
   const [scenes, setScenes] = useState<Scene[]>(() =>
@@ -721,7 +732,9 @@ export default function AutoStudio() {
     null,
   );
   const [selectedScene, setSelectedScene] = useState<Scene | null>(null);
-  const [imageGenerating, setImageGenerating] = useState<string | null>(null);
+  const [imageGenerating, setImageGenerating] = useState<Record<string, string>>(
+    {},
+  );
   const [model, setModel] = useState<ModelKey>("h3");
   const [ratio, setRatio] = useState("9:16");
   const [autoDownload, setAutoDownload] = useState(true);
@@ -1383,13 +1396,31 @@ export default function AutoStudio() {
     return pollAutoImage(String(data.taskId));
   }
 
+  function startImageGeneration(key: string, action: string): boolean {
+    if (imageGenerating[key]) return false;
+    setImageGenerating((current) => ({ ...current, [key]: action }));
+    return true;
+  }
+
+  function stopImageGeneration(key: string) {
+    setImageGenerating((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
   async function generateCharacterSheet() {
     const character = selectedCharacter;
-    if (!character || imageGenerating) return;
-    const source = character.referenceImage || character.image;
-    setImageGenerating(`character-sheet:${character.id}`);
+    if (!character) return;
+    const generationKey = `character:${character.id}`;
+    if (!startImageGeneration(generationKey, "character-sheet")) return;
+    const source = [character.referenceImage, character.image].find(
+      isUsableCharacterReference,
+    );
     setError("");
     try {
+      if (!source) throw new Error("请先上传角色图片或使用AI文生图生成角色图片");
       const referenceImageUrl = await resolveReferenceImage(source);
       if (!referenceImageUrl) throw new Error("请先上传角色参考图");
       const image = await requestAutoImage({
@@ -1398,7 +1429,9 @@ export default function AutoStudio() {
         prompt: `${stylePromptFor(character.style)}。角色设定：${character.name}，${character.gender}，${character.age}，${character.role}。外貌与背景：${character.description}。人物经历：${character.backstory}。请严格保持参考图人物身份一致，生成脸部特写、正面全身、侧面全身、背面全身四视图角色设定图。四个视图使用同一人物、同一发型、同一服装和同一比例，白色干净背景，无文字。`,
       });
       setSelectedCharacter((item) =>
-        item && item.id === character.id ? { ...item, image } : item,
+        item && item.id === character.id
+          ? { ...item, image, referenceImage: image }
+          : item,
       );
       setNotice("角色四视图已生成，保存角色后会同步到项目");
     } catch (generationError) {
@@ -1408,14 +1441,15 @@ export default function AutoStudio() {
           : "角色四视图生成失败",
       );
     } finally {
-      setImageGenerating(null);
+      stopImageGeneration(generationKey);
     }
   }
 
   async function generateCharacterTextImage() {
     const character = selectedCharacter;
-    if (!character || imageGenerating) return;
-    setImageGenerating(`character-text:${character.id}`);
+    if (!character) return;
+    const generationKey = `character:${character.id}`;
+    if (!startImageGeneration(generationKey, "character-text")) return;
     setError("");
     try {
       const image = await requestAutoImage({
@@ -1423,7 +1457,9 @@ export default function AutoStudio() {
         prompt: `${stylePromptFor(character.style)}。角色设定图：${character.name}，${character.gender}，${character.age}，${character.role}。${character.description}。${character.backstory}。单人全身正面站立，干净背景，无文字，无水印。`,
       });
       setSelectedCharacter((item) =>
-        item && item.id === character.id ? { ...item, image } : item,
+        item && item.id === character.id
+          ? { ...item, image, referenceImage: image }
+          : item,
       );
       setNotice("角色图片已生成，保存角色后会同步到项目");
     } catch (generationError) {
@@ -1433,14 +1469,15 @@ export default function AutoStudio() {
           : "角色图片生成失败",
       );
     } finally {
-      setImageGenerating(null);
+      stopImageGeneration(generationKey);
     }
   }
 
   async function generateSceneImage() {
     const scene = selectedScene;
-    if (!scene || imageGenerating) return;
-    setImageGenerating(`scene:${scene.id}`);
+    if (!scene) return;
+    const generationKey = `scene:${scene.id}`;
+    if (!startImageGeneration(generationKey, "scene")) return;
     setError("");
     try {
       const image = await requestAutoImage({
@@ -1458,7 +1495,7 @@ export default function AutoStudio() {
           : "场景图片生成失败",
       );
     } finally {
-      setImageGenerating(null);
+      stopImageGeneration(generationKey);
     }
   }
 
@@ -1632,7 +1669,6 @@ export default function AutoStudio() {
                       description: "",
                       backstory: "",
                       image: "/styles/illustration/01.jpg",
-                      referenceImage: "/styles/illustration/01.jpg",
                       style: DEFAULT_IMAGE_STYLE,
                     })
                   }
@@ -2670,10 +2706,17 @@ export default function AutoStudio() {
                 <button
                   type="button"
                   className="auto-primary-button"
-                  disabled={Boolean(imageGenerating)}
+                  disabled={
+                    Boolean(imageGenerating[`character:${selectedCharacter.id}`]) ||
+                    ![
+                      selectedCharacter.referenceImage,
+                      selectedCharacter.image,
+                    ].some(isUsableCharacterReference)
+                  }
                   onClick={() => void generateCharacterSheet()}
                 >
-                  {imageGenerating === `character-sheet:${selectedCharacter.id}` ? (
+                  {imageGenerating[`character:${selectedCharacter.id}`] ===
+                  "character-sheet" ? (
                     <>
                       <span className="auto-button-spinner" aria-hidden="true" />
                       四视图生成中...
@@ -2685,10 +2728,13 @@ export default function AutoStudio() {
                 <button
                   type="button"
                   className="auto-outline-button"
-                  disabled={Boolean(imageGenerating)}
+                  disabled={Boolean(
+                    imageGenerating[`character:${selectedCharacter.id}`],
+                  )}
                   onClick={() => void generateCharacterTextImage()}
                 >
-                  {imageGenerating === `character-text:${selectedCharacter.id}` ? (
+                  {imageGenerating[`character:${selectedCharacter.id}`] ===
+                  "character-text" ? (
                     <>
                       <span className="auto-button-spinner" aria-hidden="true" />
                       文生图中...
@@ -2862,10 +2908,10 @@ export default function AutoStudio() {
                 <button
                   type="button"
                   className="auto-primary-button"
-                  disabled={Boolean(imageGenerating)}
+                  disabled={Boolean(imageGenerating[`scene:${selectedScene.id}`])}
                   onClick={() => void generateSceneImage()}
                 >
-                  {imageGenerating === `scene:${selectedScene.id}` ? (
+                  {imageGenerating[`scene:${selectedScene.id}`] === "scene" ? (
                     <>
                       <span className="auto-button-spinner" aria-hidden="true" />
                       场景生成中...
