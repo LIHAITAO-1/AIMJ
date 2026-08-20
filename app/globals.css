@@ -35,8 +35,12 @@
 .auto-storyboard-table .result-media .result-actions button { width: 100%; flex: none; }
 .auto-storyboard-table .result-video-frame { position: relative; display: flex; width: 100%; max-width: 100%; height: 100%; max-height: 100%; align-items: center; justify-content: center; overflow: hidden; margin: 0 auto; border-radius: 5px; background: #102d3d; }
 .auto-storyboard-table .result-box video { display: block; width: 100%; max-width: 100%; height: 100%; max-height: 100%; object-fit: contain; background: #102d3d; }
-.auto-image-loading { display: contents; }
+.auto-image-loading { position: absolute; inset: 0; display: block; }
+.auto-image-loading > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .auto-image-loading .auto-media-spinner, .result-video-frame .auto-media-spinner { position: absolute; z-index: 3; top: 50%; right: auto; bottom: auto; left: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.table-scene .auto-image-loading { position: relative; inset: auto; width: 34px; height: 34px; flex: none; }
+.cast-chip .auto-image-loading { position: relative; inset: auto; width: 20px; height: 20px; flex: none; }
+.drawer-image-field .auto-image-loading { position: relative; inset: auto; grid-row: 2 / span 2; width: 96px; height: 96px; }
 .auto-button-spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -2px; animation: auto-spin .8s linear infinite; }
 .auto-storyboard-table .result-box.is-failed .result-status > strong { color: #b35569; }
 .result-spinner, .result-placeholder { flex: none; }
@@ -123,12 +127,12 @@
 .table-scene:has(img[src^="/styles/"])::before,
 .cast-chip:has(img[src^="/styles/"])::before,
 .drawer-image-field:has(img[src^="/styles/"])::after { display: none; content: ""; }
-.auto-media-spinner { box-sizing: border-box; width: 54px; height: 54px; border-width: 4px; border-color: rgba(69,164,181,.22); border-top-color: rgba(69,164,181,.64); animation: auto-media-spin .8s linear infinite; }
-/* 媒体加载圈每帧都保留居中位移，避免旋转动画覆盖定位导致圆心漂移。 */
-@keyframes auto-media-spin { to { transform: translate(-50%, -50%) rotate(360deg); } }
+/* 媒体加载圈固定在独立定位层中心，并显式保留中心位移后再旋转。 */
+.auto-media-spinner { box-sizing: border-box; width: 54px; height: 54px; border-width: 4px; border-color: rgba(69,164,181,.22); border-top-color: rgba(69,164,181,.64); transform-origin: center; animation: auto-media-spin .8s linear infinite; }
+@keyframes auto-media-spin { from { transform: translate(-50%, -50%) rotate(0deg); } to { transform: translate(-50%, -50%) rotate(360deg); } }
 /* 系统示例图和失效图片恢复原来的浅色底，由容器底部渐变层完成原效果。 */
 .auto-image-fallback { position: absolute; z-index: 0; inset: 0; display: block; background: #dfeff2; }
-.table-scene .auto-image-fallback { position: static; width: 44px; height: 44px; flex: none; border-radius: 6px; }
+.table-scene .auto-image-fallback { position: static; width: 34px; height: 34px; flex: none; border-radius: 6px; }
 .cast-chip .auto-image-fallback { position: static; width: 20px; height: 20px; flex: none; border-radius: 50%; }
 .drawer-image-field .auto-image-fallback { position: static; grid-row: 2 / span 2; width: 96px; height: 96px; border-radius: 8px; }
 .auto-quick-config label { font-size: 12px; }.auto-queue-summary, .auto-settings-status { font-size: 12px; }.model-option small { font-size: 11px; }.model-option em { font-size: 10px; }.settings-fields p { font-size: 11px; }
