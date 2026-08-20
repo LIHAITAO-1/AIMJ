@@ -1401,23 +1401,38 @@ export default function AutoStudio() {
           })),
         )
       ).filter((item) => Boolean(item.url));
+      const videoReferenceImages = isH3
+        ? referenceImages.slice(0, 9)
+        : referenceImages;
+      // 明确参考图用途，避免模型把角色设定图的纯色底误认为视频场景。
+      const referenceInstructions = videoReferenceImages.length
+        ? [
+            "参考图使用规则：",
+            ...videoReferenceImages.map((item, index) =>
+              `${isH3 ? `<Picture ${index + 1}> ` : ""}${item.label}。只提取其中对应的${item.label.startsWith("场景") ? "环境与空间关系" : "人物身份、外貌、服装和动作特征"}。`,
+            ),
+            "角色参考图中的纯色或白色背景只是参考底色，不属于场景，禁止将其复制为视频背景；视频背景必须以场景描述和场景参考图为准。",
+          ].join("\n")
+        : "";
+      const videoPrompt = [promptForShot(shot), referenceInstructions]
+        .filter(Boolean)
+        .join("\n");
       const body = isH3
         ? {
-            mode: referenceImages.length ? "reference2video" : "text2video",
-            prompt: promptForShot(shot),
+            mode: videoReferenceImages.length ? "reference2video" : "text2video",
+            prompt: videoPrompt,
             duration: Math.min(15, shot.duration),
             videoAspectRatio: ratio,
-            referenceImageUrls: referenceImages
-              .slice(0, 9)
+            referenceImageUrls: videoReferenceImages
               .map((item) => item.url),
           }
         : {
             modelKey: model,
             mode: "text2video",
-            prompt: promptForShot(shot),
+            prompt: videoPrompt,
             duration: Math.min(15, shot.duration),
             videoAspectRatio: ratio,
-            referenceImages: referenceImages.map((item) => ({
+            referenceImages: videoReferenceImages.map((item) => ({
               url: item.url,
               role: "reference_image",
               label: item.label,
