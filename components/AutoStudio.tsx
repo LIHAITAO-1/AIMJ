@@ -736,6 +736,32 @@ async function downloadUrl(url: string, filename: string) {
   }
 }
 
+async function downloadImageUrl(url: string, filename: string) {
+  let sourceUrl = url;
+  try {
+    // 旧版任务代理地址可能已经失效，先尝试迁移到持久化图片地址。
+    const parsed = new URL(url, window.location.origin);
+    if (parsed.pathname === "/api/auto/images/file") {
+      sourceUrl = await persistLegacyAutoImageUrl(url);
+    }
+  } catch {
+    sourceUrl = url;
+  }
+  const normalizedFilename = `${safeFilenamePart(filename, "图片")}.jpg`;
+  try {
+    const response = await fetch(sourceUrl, { credentials: "same-origin" });
+    if (!response.ok) throw new Error("图片下载失败");
+    const contentType = response.headers.get("content-type") || "image/jpeg";
+    const extension = contentType.includes("png") ? "png" : contentType.includes("webp") ? "webp" : "jpg";
+    const blobUrl = URL.createObjectURL(await response.blob());
+    triggerDownload(blobUrl, normalizedFilename.replace(/\.jpg$/i, `.${extension}`));
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  } catch {
+    // 跨域图片无法读取时仍保留浏览器直接打开下载的兜底路径。
+    triggerDownload(sourceUrl, normalizedFilename);
+  }
+}
+
 function fallbackEntities(script: string) {
   const names = [
     "沈默",
@@ -3655,6 +3681,14 @@ export default function AutoStudio() {
                 />
                 <small>点击上传替换图片</small>
               </label>
+              <button
+                type="button"
+                className="auto-outline-button drawer-image-download"
+                disabled={!selectedCharacter.image.trim()}
+                onClick={() => void downloadImageUrl(selectedCharacter.image, `${selectedCharacter.name}-角色图片`)}
+              >
+                下载当前图片
+              </button>
               <label>
                 角色名称
                 <input
@@ -3786,6 +3820,14 @@ export default function AutoStudio() {
                 />
                 <small>点击上传替换图片</small>
               </label>
+              <button
+                type="button"
+                className="auto-outline-button drawer-image-download"
+                disabled={!selectedScene.image.trim()}
+                onClick={() => void downloadImageUrl(selectedScene.image, `${selectedScene.name}-场景图片`)}
+              >
+                下载当前图片
+              </button>
               <label>
                 场景名称
                 <input
@@ -3891,6 +3933,14 @@ export default function AutoStudio() {
                 />
                 <small>点击上传或替换参考图</small>
               </label>
+              <button
+                type="button"
+                className="auto-outline-button drawer-image-download"
+                disabled={!selectedCharacter.image.trim()}
+                onClick={() => void downloadImageUrl(selectedCharacter.image, `${selectedCharacter.name}-角色图片`)}
+              >
+                下载当前图片
+              </button>
               <label>
                 图片风格
                 <select
@@ -4090,6 +4140,14 @@ export default function AutoStudio() {
                 />
                 <small>点击上传或替换场景图</small>
               </label>
+              <button
+                type="button"
+                className="auto-outline-button drawer-image-download"
+                disabled={!selectedScene.image.trim()}
+                onClick={() => void downloadImageUrl(selectedScene.image, `${selectedScene.name}-场景图片`)}
+              >
+                下载当前图片
+              </button>
               <label>
                 图片风格
                 <select

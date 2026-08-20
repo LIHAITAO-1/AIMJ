@@ -183,6 +183,7 @@
 .auto-drawer-head { padding-top: 24px; padding-bottom: 18px; }
 .auto-ai-drawer-layer { z-index: 21; }
 .drawer-ai-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.drawer-image-download { justify-self: start; }
 .drawer-ai-actions button { min-height: 36px; }
 .auto-drawer-head h2 { font-size: 24px; }
 .auto-drawer-head p { font-size: 12px; }
