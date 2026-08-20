@@ -136,6 +136,7 @@ type Shot = {
   // 保存原始视频、对白音频和最终合成视频，刷新后仍能继续使用。
   finalVideoUrl?: string;
   audioUrl?: string;
+  audioTaskId?: string;
   audioStatus?: "processing" | "ready" | "failed";
   lipSyncStatus?: "processing" | "ready" | "skipped" | "failed";
   audioError?: string;
@@ -319,6 +320,8 @@ const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
 const VIDEO_POLL_INTERVAL_MS = 10_000;
 const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const VIDEO_POLL_TIMEOUT = "VIDEO_POLL_TIMEOUT";
+const AUDIO_POLL_INTERVAL_MS = 10_000;
+const AUDIO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 // 图片任务同样由服务器异步执行，刷新后按任务创建时间恢复查询。
 const IMAGE_POLL_INTERVAL_MS = 10_000;
 const IMAGE_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
@@ -856,6 +859,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           videoUrl: typeof item.videoUrl === "string" ? item.videoUrl : "",
           finalVideoUrl: typeof item.finalVideoUrl === "string" ? item.finalVideoUrl : undefined,
           audioUrl: typeof item.audioUrl === "string" ? item.audioUrl : undefined,
+          audioTaskId: typeof item.audioTaskId === "string" ? item.audioTaskId : undefined,
           audioStatus:
             item.audioStatus === "processing" || item.audioStatus === "ready" || item.audioStatus === "failed"
               ? item.audioStatus
@@ -1588,6 +1592,85 @@ export default function AutoStudio() {
     return frame;
   }
 
+  async function pollAutoAudio(taskId: string): Promise<string> {
+    const deadline = Date.now() + AUDIO_POLL_MAX_DURATION_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, AUDIO_POLL_INTERVAL_MS));
+      if (Date.now() >= deadline) break;
+      const response = await fetch("/api/auto/audio/tts/result", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || "TTS 状态查询失败");
+      if (data.status === "failed") throw new Error(data.error || "TTS 生成失败");
+      if (data.status === "ready" && typeof data.audioUrl === "string") return data.audioUrl;
+    }
+    throw new Error("AUDIO_POLL_TIMEOUT");
+  }
+
+  async function pollAutoLipSync(taskId: string): Promise<string> {
+    const deadline = Date.now() + AUDIO_POLL_MAX_DURATION_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, AUDIO_POLL_INTERVAL_MS));
+      if (Date.now() >= deadline) break;
+      const response = await fetch("/api/auto/video/lipsync/result", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || "口型同步状态查询失败");
+      if (data.status === "failed") throw new Error(data.error || "口型同步失败");
+      if (data.status === "ready" && typeof data.videoUrl === "string") return data.videoUrl;
+    }
+    throw new Error("AUDIO_POLL_TIMEOUT");
+  }
+
+  async function finishShotAudio(projectId: string, shot: Shot, videoUrl: string, audioUrl: string): Promise<string> {
+    updateProjectShot(projectId, shot.id, { audioUrl, audioTaskId: undefined, audioStatus: "ready", audioError: "" });
+    const lipSyncResponse = await fetch("/api/auto/video/lipsync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ videoUrl, audioUrl }),
+    });
+    const lipSyncData = await lipSyncResponse.json().catch(() => ({}));
+    let finalVideoUrl = "";
+    let lipSyncReady = false;
+    if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "ready" && typeof lipSyncData.videoUrl === "string") {
+      finalVideoUrl = String(lipSyncData.videoUrl);
+      lipSyncReady = true;
+    } else if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "queued" && typeof lipSyncData.taskId === "string") {
+      updateProjectShot(projectId, shot.id, { lipSyncStatus: "processing" });
+      try {
+        finalVideoUrl = await pollAutoLipSync(String(lipSyncData.taskId));
+        lipSyncReady = true;
+      } catch (error) {
+        if (error instanceof Error && error.message === "AUDIO_POLL_TIMEOUT") {
+          updateProjectShot(projectId, shot.id, { lipSyncStatus: "processing", audioError: "口型同步任务仍在后台处理，可稍后刷新页面继续" });
+          return videoUrl;
+        }
+        updateProjectShot(projectId, shot.id, { lipSyncStatus: "failed", audioError: error instanceof Error ? error.message : "口型同步失败" });
+      }
+    }
+    if (!finalVideoUrl) {
+      // 口型同步不可用时仍合成对白音频，避免视频完全没有声音。
+      updateProjectShot(projectId, shot.id, { lipSyncStatus: "skipped" });
+      const mixResponse = await fetch("/api/auto/audio/mix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ videoUrl, audioUrl }),
+      });
+      const mixData = await mixResponse.json().catch(() => ({}));
+      if (!mixResponse.ok || !mixData.ok || typeof mixData.videoUrl !== "string") throw new Error(mixData.error || "音频合成失败");
+      finalVideoUrl = String(mixData.videoUrl);
+    }
+    updateProjectShot(projectId, shot.id, { finalVideoUrl, lipSyncStatus: lipSyncReady ? "ready" : "skipped" });
+    if (isCurrentProject(projectId)) setNotice(lipSyncReady ? "视频已完成配音和口型同步" : "视频已合成对白音频，口型同步未完成");
+    return finalVideoUrl;
+  }
+
   async function finalizeShotAudio(projectId: string, shot: Shot, videoUrl: string) {
     const dialogue = extractShotDialogue(shot.story);
     if (!dialogue) return videoUrl;
@@ -1602,48 +1685,39 @@ export default function AutoStudio() {
         body: JSON.stringify({ text: dialogue, language: "zh-CN" }),
       });
       const ttsData = await ttsResponse.json().catch(() => ({}));
-      if (!ttsResponse.ok || !ttsData.ok || typeof ttsData.audioUrl !== "string") {
-        throw new Error(ttsData.error || "TTS 配音失败");
+      if (!ttsResponse.ok || !ttsData.ok) throw new Error(ttsData.error || "TTS 配音失败");
+      let audioUrl = typeof ttsData.audioUrl === "string" ? String(ttsData.audioUrl) : "";
+      if (!audioUrl && ttsData.status === "queued" && typeof ttsData.taskId === "string") {
+        updateProjectShot(projectId, shot.id, { audioTaskId: String(ttsData.taskId), audioStatus: "processing" });
+        audioUrl = await pollAutoAudio(String(ttsData.taskId));
       }
-      const audioUrl = String(ttsData.audioUrl);
-      updateProjectShot(projectId, shot.id, { audioUrl, audioStatus: "ready", audioError: "" });
-
-      const lipSyncResponse = await fetch("/api/auto/video/lipsync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl, audioUrl }),
-      });
-      const lipSyncData = await lipSyncResponse.json().catch(() => ({}));
-      let finalVideoUrl = "";
-      if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "ready" && typeof lipSyncData.videoUrl === "string") {
-        finalVideoUrl = lipSyncData.videoUrl;
-        updateProjectShot(projectId, shot.id, { finalVideoUrl, lipSyncStatus: "ready" });
-      } else {
-        // 未配置口型模型时至少把对白音频合成到视频，结果状态会明确标记为跳过口型同步。
-        updateProjectShot(projectId, shot.id, { lipSyncStatus: "skipped" });
-        const mixResponse = await fetch("/api/auto/audio/mix", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ videoUrl, audioUrl }),
-        });
-        const mixData = await mixResponse.json().catch(() => ({}));
-        if (!mixResponse.ok || !mixData.ok || typeof mixData.videoUrl !== "string") {
-          throw new Error(mixData.error || "音频合成失败");
-        }
-        finalVideoUrl = String(mixData.videoUrl);
-        updateProjectShot(projectId, shot.id, { finalVideoUrl });
-      }
-      if (isCurrentProject(projectId)) setNotice(lipSyncData.status === "ready" ? "视频已完成配音和口型同步" : "视频已合成对白音频，口型同步尚未配置");
-      return finalVideoUrl || videoUrl;
+      if (!audioUrl) throw new Error("TTS 未返回音频任务或音频地址");
+      return await finishShotAudio(projectId, shot, videoUrl, audioUrl);
     } catch (audioError) {
       const message = audioError instanceof Error ? audioError.message : "音频处理失败";
-      updateProjectShot(projectId, shot.id, {
-        audioStatus: "failed",
-        lipSyncStatus: "failed",
-        audioError: message,
-      });
-      if (isCurrentProject(projectId)) setNotice(`视频已生成，但配音处理失败：${message}`);
+      if (message === "AUDIO_POLL_TIMEOUT") {
+        updateProjectShot(projectId, shot.id, { audioStatus: "processing", audioError: "TTS 任务仍在后台处理，可稍后刷新页面继续" });
+      } else {
+        updateProjectShot(projectId, shot.id, { audioStatus: "failed", lipSyncStatus: "failed", audioError: message });
+        if (isCurrentProject(projectId)) setNotice(`视频已生成，但配音处理失败：${message}`);
+      }
       return videoUrl;
+    } finally {
+      audioFinalizing.current.delete(key);
+    }
+  }
+
+  async function resumeShotAudio(projectId: string, shot: Shot) {
+    if (!shot.audioTaskId || !shot.videoUrl) return;
+    const key = videoTaskKey(projectId, shot.id);
+    if (audioFinalizing.current.has(key)) return;
+    audioFinalizing.current.add(key);
+    try {
+      const audioUrl = await pollAutoAudio(shot.audioTaskId);
+      await finishShotAudio(projectId, shot, shot.videoUrl, audioUrl);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "TTS 任务查询失败";
+      updateProjectShot(projectId, shot.id, { audioStatus: message === "AUDIO_POLL_TIMEOUT" ? "processing" : "failed", audioError: message });
     } finally {
       audioFinalizing.current.delete(key);
     }
@@ -1653,11 +1727,14 @@ export default function AutoStudio() {
 
   useEffect(() => {
     if (!projectsHydrated || !remoteHydrated) return;
-    // 页面刷新后，已完成视频但尚未完成配音的镜头继续执行音频后处理。
+    // 页面刷新后，已提交的 TTS 任务继续查询；没有任务记录的镜头才重新提交。
     shots.forEach((shot) => {
-      if (shot.status !== "ready" || !shot.videoUrl || shot.audioStatus) return;
-      if (!extractShotDialogue(shot.story)) return;
-      void finalizeShotAudioRef.current?.(activeProjectIdRef.current, shot, shot.videoUrl);
+      if (shot.status !== "ready" || !shot.videoUrl) return;
+      if (shot.audioTaskId && shot.audioStatus === "processing") {
+        void resumeShotAudio(activeProjectIdRef.current, shot);
+      } else if (!shot.audioStatus && extractShotDialogue(shot.story)) {
+        void finalizeShotAudioRef.current?.(activeProjectIdRef.current, shot, shot.videoUrl);
+      }
     });
   }, [projectsHydrated, remoteHydrated, shots]);
 
@@ -2094,6 +2171,7 @@ export default function AutoStudio() {
       videoUrl: "",
       finalVideoUrl: undefined,
       audioUrl: undefined,
+      audioTaskId: undefined,
       audioStatus: undefined,
       lipSyncStatus: undefined,
       audioError: undefined,
@@ -2114,6 +2192,7 @@ export default function AutoStudio() {
           videoUrl: "",
           finalVideoUrl: undefined,
           audioUrl: undefined,
+          audioTaskId: undefined,
           audioStatus: undefined,
           lipSyncStatus: undefined,
           audioError: undefined,

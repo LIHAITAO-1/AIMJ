@@ -112,6 +112,26 @@ async function uploadImage(baseUrl: string, imageUrl: string): Promise<string> {
   return data.name;
 }
 
+async function uploadMedia(baseUrl: string, mediaUrl: string, filename: string): Promise<string> {
+  const parsed = new URL(mediaUrl);
+  const host = parsed.hostname.toLowerCase();
+  if (!/^https?:$/.test(parsed.protocol) || host === "localhost" || host.endsWith(".localhost") || /^127\.|^10\.|^192\.168\.|^169\.254\./.test(host)) {
+    throw new Error("媒体地址必须是公开的 http(s) URL");
+  }
+  const response = await fetch(parsed, { cache: "no-store" });
+  if (!response.ok) throw new Error(`下载媒体失败：HTTP ${response.status}`);
+  const contentType = response.headers.get("content-type") || "application/octet-stream";
+  const form = new FormData();
+  form.append("file", new Blob([await response.arrayBuffer()], { type: contentType }), filename);
+  form.append("overwrite", "true");
+  const uploadResponse = await fetch(`${baseUrl}/api/comfy/upload/file`, { method: "POST", body: form, cache: "no-store" });
+  const data = await parseResponse(uploadResponse);
+  if (!uploadResponse.ok || typeof data.name !== "string") {
+    throw new Error(`上传媒体失败：${readableError(data, `HTTP ${uploadResponse.status}`)}`);
+  }
+  return data.name;
+}
+
 type ApiConfig = {
   enabledParams?: Record<string, unknown>;
   formValues?: Record<string, unknown>;
@@ -254,6 +274,35 @@ async function submitDirectComfyPrompt(
   return { raw: { ...data, direct_prompt: true }, taskId: data.prompt_id };
 }
 
+async function submitZealmanWorkflowById(
+  baseUrl: string,
+  workflowIdValue: string,
+  inputValues: Record<string, unknown>,
+  workflowTemplate: WorkflowTemplate,
+): Promise<MiniMaxH3SubmitResult> {
+  const response = await fetch(`${baseUrl}/api/workflow/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workflow_id: workflowIdValue,
+      input_values: inputValues,
+      client_id: crypto.randomUUID(),
+    }),
+    cache: "no-store",
+  });
+  const data = await parseResponse(response);
+  if (!response.ok || data.success === false || typeof data.prompt_id !== "string") {
+    const directResult = await submitDirectComfyPrompt(baseUrl, workflowTemplate, inputValues);
+    if (directResult.taskId) return directResult;
+    return {
+      raw: { standard: data, direct: directResult.raw },
+      taskId: null,
+      error: `Zealman 工作流提交失败：${readableError(data, `HTTP ${response.status}`)}；${directResult.error}`,
+    };
+  }
+  return { raw: data, taskId: data.prompt_id };
+}
+
 async function freeMemory(baseUrl: string): Promise<void> {
   await fetch(`${baseUrl}/api/comfy/proxy/free`, {
     method: "POST",
@@ -289,27 +338,7 @@ export async function submitZealmanH3Video(input: MiniMaxH3Request): Promise<Min
   }
 
   const { inputValues, workflowTemplate } = await buildInputValues(baseUrl, input, imageNames);
-  const response = await fetch(`${baseUrl}/api/workflow/generate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      workflow_id: workflowId(input.mode),
-      input_values: inputValues,
-      client_id: crypto.randomUUID(),
-    }),
-    cache: "no-store",
-  });
-  const data = await parseResponse(response);
-  if (!response.ok || data.success === false || typeof data.prompt_id !== "string") {
-    const directResult = await submitDirectComfyPrompt(baseUrl, workflowTemplate, inputValues);
-    if (directResult.taskId) return directResult;
-    return {
-      raw: { standard: data, direct: directResult.raw },
-      taskId: null,
-      error: `Zealman H3 任务提交失败：${readableError(data, `HTTP ${response.status}`)}；${directResult.error}`,
-    };
-  }
-  return { raw: data, taskId: data.prompt_id };
+  return submitZealmanWorkflowById(baseUrl, workflowId(input.mode), inputValues, workflowTemplate);
 }
 
 function outputFromResults(data: ZealmanResponse): { filename: string; subfolder: string; type: string } | null {
@@ -339,6 +368,104 @@ export async function queryZealmanH3VideoResult(taskId: string): Promise<MiniMax
   if (!output) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: "Zealman H3 已结束但没有返回视频文件" };
   await freeMemory(baseUrl);
   return { raw: data, ...output };
+}
+
+export type ZealmanAudioPollResult = {
+  raw: unknown;
+  sourceUrl: string | null;
+  failed?: boolean;
+  failMessage?: string;
+};
+
+function outputUrlFromResults(data: ZealmanResponse, kind: "audio" | "video"): string | null {
+  const results = Array.isArray(data.results) ? data.results : [];
+  const suffix = kind === "audio" ? /\.(mp3|wav|m4a|aac|flac|ogg)(?:\?|$)/i : /\.(mp4|webm|mov|mkv)(?:\?|$)/i;
+  const item = results.find((value) => {
+    if (!value || typeof value !== "object" || typeof (value as { url?: unknown }).url !== "string") return false;
+    const candidate = value as { type?: unknown; url: string };
+    return candidate.type === kind || suffix.test(candidate.url);
+  }) as { url: string } | undefined;
+  return item?.url || null;
+}
+
+export async function fetchZealmanOutputUrl(sourceUrl: string): Promise<Response> {
+  return fetch(new URL(sourceUrl, getBaseUrl()), { cache: "no-store" });
+}
+
+const DEFAULT_TTS_WORKFLOW = "N2-单人声音克隆FishAudio S2pro";
+const DEFAULT_LIPSYNC_WORKFLOW = "U11-Minimax-图片音频对口型API";
+
+function workflowValueKeys(config: ApiConfig): string[] {
+  return Array.from(new Set([...enabledKeys(config), ...Object.keys(config.formValues || {})]));
+}
+
+function firstWorkflowKey(keys: string[], suffixes: string[]): string | null {
+  return keys.find((key) => suffixes.some((suffix) => key.endsWith(suffix))) || null;
+}
+
+export async function submitZealmanTtsWorkflow(text: string): Promise<ZealmanAudioPollResult & { taskId: string | null; error?: string }> {
+  const baseUrl = getBaseUrl();
+  const workflow = process.env.AUTO_ZEALMAN_TTS_WORKFLOW?.trim() || DEFAULT_TTS_WORKFLOW;
+  const config = await readWorkflowConfig(baseUrl, workflow);
+  const keys = workflowValueKeys(config.apiConfig);
+  const inputValues: Record<string, unknown> = { ...(config.apiConfig.formValues || {}) };
+  const textKey = firstWorkflowKey(enabledKeys(config.apiConfig), [":text", ":prompt"])
+    || firstWorkflowKey(keys, [":text", ":prompt"]);
+  if (!textKey) throw new Error("5090 TTS 工作流缺少文本输入参数");
+  inputValues[textKey] = text.trim().slice(0, 5000);
+  keys.filter((key) => key.endsWith(":filename_prefix")).forEach((key) => { inputValues[key] = "aimj_tts"; });
+  const result = await submitZealmanWorkflowById(baseUrl, workflow, inputValues, config.workflowTemplate);
+  return { raw: result.raw, sourceUrl: null, taskId: result.taskId, ...(result.error ? { error: result.error } : {}) };
+}
+
+export async function submitZealmanLipSyncWorkflow(input: {
+  imageUrl: string;
+  audioUrl: string;
+  width?: number;
+  height?: number;
+}): Promise<{ raw: unknown; taskId: string | null; error?: string }> {
+  const baseUrl = getBaseUrl();
+  const workflow = process.env.AUTO_ZEALMAN_LIPSYNC_WORKFLOW?.trim() || DEFAULT_LIPSYNC_WORKFLOW;
+  const config = await readWorkflowConfig(baseUrl, workflow);
+  const keys = workflowValueKeys(config.apiConfig);
+  const inputValues: Record<string, unknown> = { ...(config.apiConfig.formValues || {}) };
+  const imageKeys = keys.filter((key) => key.endsWith(":image"));
+  const audioKey = firstWorkflowKey(enabledKeys(config.apiConfig), [":audio"]) || firstWorkflowKey(keys, [":audio"]);
+  if (!imageKeys.length || !audioKey) throw new Error("5090 口型同步工作流缺少图片或音频输入参数");
+  const imageName = await uploadImage(baseUrl, input.imageUrl);
+  const audioName = await uploadMedia(baseUrl, input.audioUrl, `aimj-lipsync-${Date.now()}.mp3`);
+  imageKeys.forEach((key) => { inputValues[key] = imageName; });
+  inputValues[audioKey] = audioName;
+  const durationKey = firstWorkflowKey(keys, [":duration"]);
+  if (durationKey) inputValues[durationKey] = 0;
+  const widthKey = firstWorkflowKey(keys, [":自定义宽", ":width"]);
+  const heightKey = firstWorkflowKey(keys, [":自定义高", ":height"]);
+  if (widthKey && input.width) inputValues[widthKey] = Math.max(64, Math.round(input.width));
+  if (heightKey && input.height) inputValues[heightKey] = Math.max(64, Math.round(input.height));
+  keys.filter((key) => key.endsWith(":filename_prefix")).forEach((key) => { inputValues[key] = "aimj_lipsync"; });
+  return submitZealmanWorkflowById(baseUrl, workflow, inputValues, config.workflowTemplate);
+}
+
+export async function queryZealmanAudioResult(taskId: string): Promise<ZealmanAudioPollResult> {
+  const response = await fetch(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const data = await parseResponse(response);
+  if (!response.ok) return { raw: data, sourceUrl: null, failed: true, failMessage: `音频工作流查询失败：HTTP ${response.status}` };
+  if (data.error) return { raw: data, sourceUrl: null, failed: true, failMessage: readableError(data, "音频工作流执行失败") };
+  const sourceUrl = outputUrlFromResults(data, "audio");
+  if (sourceUrl) return { raw: data, sourceUrl };
+  if (data.pending !== false) return { raw: data, sourceUrl: null };
+  return { raw: data, sourceUrl: null, failed: true, failMessage: "TTS 工作流已结束但没有返回音频文件" };
+}
+
+export async function queryZealmanLipSyncResult(taskId: string): Promise<{ raw: unknown; sourceUrl: string | null; failed?: boolean; failMessage?: string }> {
+  const response = await fetch(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const data = await parseResponse(response);
+  if (!response.ok) return { raw: data, sourceUrl: null, failed: true, failMessage: `口型同步查询失败：HTTP ${response.status}` };
+  if (data.error) return { raw: data, sourceUrl: null, failed: true, failMessage: readableError(data, "口型同步工作流执行失败") };
+  const sourceUrl = outputUrlFromResults(data, "video");
+  if (sourceUrl) return { raw: data, sourceUrl };
+  if (data.pending !== false) return { raw: data, sourceUrl: null };
+  return { raw: data, sourceUrl: null, failed: true, failMessage: "口型同步工作流已结束但没有返回视频文件" };
 }
 
 export async function queryZealmanH3Queue(taskId: string): Promise<MiniMaxH3QueueResult> {

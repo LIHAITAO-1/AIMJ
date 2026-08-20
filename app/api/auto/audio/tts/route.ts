@@ -1,5 +1,6 @@
 import { put } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
+import { isZealmanConfigured, submitZealmanTtsWorkflow } from "@/lib/minimax-h3-zealman";
 
 export const dynamic = "force-dynamic";
 
@@ -43,10 +44,29 @@ async function readAudioResponse(response: Response): Promise<{ body: Buffer; co
 }
 
 export async function POST(request: NextRequest) {
+  const body = (await request.json().catch(() => ({}))) as {
+    text?: string;
+    voice?: string;
+    language?: string;
+  };
+  const text = body.text?.trim() || "";
+  if (!text) return NextResponse.json({ ok: false, error: "缺少配音文本" }, { status: 400 });
+  if (text.length > 5000) return NextResponse.json({ ok: false, error: "配音文本不能超过 5000 字" }, { status: 413 });
+
   const endpoint = configured("AUTO_TTS_API_URL");
   const apiKey = configured("AUTO_TTS_API_KEY");
   const model = configured("AUTO_TTS_MODEL");
   const defaultVoice = configured("AUTO_TTS_VOICE");
+  if (!endpoint && isZealmanConfigured()) {
+    try {
+      // 直接提交 5090 上的 FishAudio S2 TTS 工作流，任务 ID 交给前端持久化并轮询。
+      const result = await submitZealmanTtsWorkflow(text);
+      if (!result.taskId) throw new Error(result.error || "5090 TTS 工作流未返回任务 ID");
+      return NextResponse.json({ ok: true, status: "queued", taskId: result.taskId });
+    } catch (error) {
+      return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "5090 TTS 工作流提交失败" }, { status: 502 });
+    }
+  }
   if (!endpoint || !model || !defaultVoice) {
     return NextResponse.json(
       {
@@ -57,15 +77,6 @@ export async function POST(request: NextRequest) {
       { status: 503 },
     );
   }
-
-  const body = (await request.json().catch(() => ({}))) as {
-    text?: string;
-    voice?: string;
-    language?: string;
-  };
-  const text = body.text?.trim() || "";
-  if (!text) return NextResponse.json({ ok: false, error: "缺少配音文本" }, { status: 400 });
-  if (text.length > 5000) return NextResponse.json({ ok: false, error: "配音文本不能超过 5000 字" }, { status: 413 });
 
   try {
     // 采用 OpenAI /audio/speech 兼容格式，MiniMax、CosyVoice 网关等服务可通过适配层接入。
