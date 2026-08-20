@@ -12,6 +12,14 @@ type ShotStatus =
   | "failed"
   | "stopped";
 
+type ImageTaskAction = "character-sheet" | "character-text" | "scene";
+
+type PendingImageTask = {
+  taskId: string;
+  action: ImageTaskAction;
+  startedAt: number;
+};
+
 type Character = {
   id: string;
   name: string;
@@ -23,6 +31,7 @@ type Character = {
   image: string;
   referenceImage?: string;
   style?: string;
+  imageTask?: PendingImageTask;
 };
 
 type Scene = {
@@ -32,6 +41,7 @@ type Scene = {
   description: string;
   image: string;
   style?: string;
+  imageTask?: PendingImageTask;
 };
 
 const IMAGE_STYLE_PRESETS = [
@@ -77,6 +87,27 @@ function stylePromptFor(value?: string) {
   );
 }
 
+function normalizeImageTask(value: unknown): PendingImageTask | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const item = value as Partial<PendingImageTask>;
+  if (
+    typeof item.taskId !== "string" ||
+    !item.taskId ||
+    (item.action !== "character-sheet" &&
+      item.action !== "character-text" &&
+      item.action !== "scene") ||
+    typeof item.startedAt !== "number" ||
+    !Number.isFinite(item.startedAt)
+  ) {
+    return undefined;
+  }
+  return {
+    taskId: item.taskId,
+    action: item.action,
+    startedAt: item.startedAt,
+  };
+}
+
 function isUsableCharacterReference(value?: string): boolean {
   const source = value?.trim() || "";
   if (!source) return false;
@@ -106,6 +137,7 @@ type Shot = {
   // 保存外部视频任务信息，等待超时或刷新页面后仍可继续查询结果。
   taskId?: string;
   provider?: ModelKey;
+  taskStartedAt?: number;
 };
 
 type VideoQueueInfo = {
@@ -275,8 +307,14 @@ function LoadingVideo({ src }: LoadingVideoProps) {
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
-const VIDEO_POLL_MAX_ATTEMPTS = 300;
+// 视频任务每 10 秒查询一次，最长按任务创建时间等待 24 小时。
+const VIDEO_POLL_INTERVAL_MS = 10_000;
+const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const VIDEO_POLL_TIMEOUT = "VIDEO_POLL_TIMEOUT";
+// 图片任务同样由服务器异步执行，刷新后按任务创建时间恢复查询。
+const IMAGE_POLL_INTERVAL_MS = 10_000;
+const IMAGE_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+const IMAGE_POLL_TIMEOUT = "IMAGE_POLL_TIMEOUT";
 const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
   const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
   return /^[A-Za-z0-9_-]{20,160}$/.test(configured)
@@ -692,6 +730,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
             typeof item.referenceImage === "string"
               ? item.referenceImage
               : undefined,
+          imageTask: normalizeImageTask(item.imageTask),
         } as Character;
       })
     : [];
@@ -702,6 +741,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           ...item,
           style:
             typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE,
+          imageTask: normalizeImageTask(item.imageTask),
         } as Scene;
       })
     : [];
@@ -746,6 +786,11 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
             item.provider === "seedance-mini" ||
             item.provider === "seedance-pro"
               ? item.provider
+              : undefined,
+          taskStartedAt:
+            typeof item.taskStartedAt === "number" &&
+            Number.isFinite(item.taskStartedAt)
+              ? item.taskStartedAt
               : undefined,
         } as Shot;
       })
@@ -838,6 +883,8 @@ export default function AutoStudio() {
   const analysisRequestIds = useRef(new Map<string, string>());
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
+  const videoPollControllers = useRef(new Map<string, AbortController>());
+  const imageGeneratingKeys = useRef(new Set<string>());
   const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [workspaceKey, setWorkspaceKey] = useState("");
   const [remoteHydrated, setRemoteHydrated] = useState(false);
@@ -1413,33 +1460,47 @@ export default function AutoStudio() {
     taskId: string,
     provider: ModelKey,
     queueKey: string,
+    taskStartedAt: number,
   ): Promise<string> {
     const endpoint =
       provider === "h3"
         ? "/api/public/h3/video/result"
         : "/api/seedance/video/result";
-    for (let attempt = 0; attempt < VIDEO_POLL_MAX_ATTEMPTS; attempt += 1) {
-      if (stopped.current.has(shotId)) throw new Error("TASK_STOPPED");
-      await new Promise((resolve) => setTimeout(resolve, 3500));
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ taskId }),
-      });
-      const data = await response.json();
-      if (!response.ok || !data.ok)
-        throw new Error(data.error || "查询生成状态失败");
-      // 视频结果轮询同时刷新队列信息，让前端显示任务当前排位。
-      if (provider === "h3" && data.queue) updateVideoQueue(queueKey, data.queue);
-      if (data.status === "failed")
-        throw new Error(data.error || "视频生成失败");
-      if (data.status === "ready" && data.videoUrl) {
-        clearVideoQueue(queueKey);
-        return String(data.videoUrl);
+    const deadline = taskStartedAt + VIDEO_POLL_MAX_DURATION_MS;
+    const controller = new AbortController();
+    videoPollControllers.current.set(shotId, controller);
+    try {
+      while (Date.now() < deadline) {
+        if (stopped.current.has(shotId)) throw new Error("TASK_STOPPED");
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, VIDEO_POLL_INTERVAL_MS),
+        );
+        if (stopped.current.has(shotId)) throw new Error("TASK_STOPPED");
+        if (Date.now() >= deadline) break;
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskId }),
+          signal: controller.signal,
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok)
+          throw new Error(data.error || "查询生成状态失败");
+        // 视频结果轮询同时刷新队列信息，让前端显示任务当前排位。
+        if (provider === "h3" && data.queue) updateVideoQueue(queueKey, data.queue);
+        if (data.status === "failed")
+          throw new Error(data.error || "视频生成失败");
+        if (data.status === "ready" && data.videoUrl) {
+          clearVideoQueue(queueKey);
+          return String(data.videoUrl);
+        }
+        updateShot(shotId, { status: "processing" });
       }
-      updateShot(shotId, { status: "processing" });
+      throw new Error(VIDEO_POLL_TIMEOUT);
+    } finally {
+      if (videoPollControllers.current.get(shotId) === controller)
+        videoPollControllers.current.delete(shotId);
     }
-    throw new Error(VIDEO_POLL_TIMEOUT);
   }
 
   async function applyVideoTaskResult(
@@ -1447,9 +1508,16 @@ export default function AutoStudio() {
     taskId: string,
     provider: ModelKey,
     queueKey: string,
+    taskStartedAt: number,
   ) {
     try {
-      const videoUrl = await pollVideo(shot.id, taskId, provider, queueKey);
+      const videoUrl = await pollVideo(
+        shot.id,
+        taskId,
+        provider,
+        queueKey,
+        taskStartedAt,
+      );
       if (stopped.current.has(shot.id)) return;
       clearVideoQueue(queueKey);
       updateShot(shot.id, {
@@ -1458,13 +1526,16 @@ export default function AutoStudio() {
         error: "",
         taskId: undefined,
         provider: undefined,
+        taskStartedAt: undefined,
       });
       if (autoDownload) void downloadUrl(videoUrl, getShotFilename(shot));
     } catch (generationError) {
       clearVideoQueue(queueKey);
       if (
-        generationError instanceof Error &&
-        generationError.message === "TASK_STOPPED"
+        stopped.current.has(shot.id) ||
+        (generationError instanceof Error &&
+          (generationError.message === "TASK_STOPPED" ||
+            generationError.name === "AbortError"))
       ) {
         updateShot(shot.id, { status: "stopped", error: "" });
       } else if (
@@ -1572,13 +1643,21 @@ export default function AutoStudio() {
       if (!response.ok || !data.ok || !data.taskId)
         throw new Error(data.error || "视频任务提交失败");
       const taskId = String(data.taskId);
+      const taskStartedAt = Date.now();
       updateShot(shot.id, {
         status: "processing",
         error: "",
         taskId,
         provider: model,
+        taskStartedAt,
       });
-      await applyVideoTaskResult(shot, taskId, model, queueKey);
+      await applyVideoTaskResult(
+        shot,
+        taskId,
+        model,
+        queueKey,
+        taskStartedAt,
+      );
     } catch (generationError) {
       clearVideoQueue(queueKey);
       updateShot(shot.id, {
@@ -1597,11 +1676,18 @@ export default function AutoStudio() {
     if (!shot.taskId || generating.current.has(shot.id)) return;
     const provider = shot.provider || model;
     const queueKey = `${activeProjectId}:${shot.id}`;
+    const taskStartedAt = shot.taskStartedAt || Date.now();
     stopped.current.delete(shot.id);
     generating.current.add(shot.id);
     updateShot(shot.id, { status: "processing", error: "" });
     try {
-      await applyVideoTaskResult(shot, shot.taskId, provider, queueKey);
+      await applyVideoTaskResult(
+        shot,
+        shot.taskId,
+        provider,
+        queueKey,
+        taskStartedAt,
+      );
     } finally {
       generating.current.delete(shot.id);
     }
@@ -1678,7 +1764,9 @@ export default function AutoStudio() {
           ? {
               ...project,
               characters: project.characters.map((item) =>
-                item.id === id ? { ...item, image, referenceImage } : item,
+                item.id === id
+                  ? { ...item, image, referenceImage, imageTask: undefined }
+                  : item,
               ),
               updatedAt: new Date().toISOString(),
             }
@@ -1688,7 +1776,9 @@ export default function AutoStudio() {
     if (!isCurrentProject(projectId)) return;
     setCharacters((current) =>
       current.map((item) =>
-        item.id === id ? { ...item, image, referenceImage } : item,
+        item.id === id
+          ? { ...item, image, referenceImage, imageTask: undefined }
+          : item,
       ),
     );
     setCharacterDrafts((current) => {
@@ -1696,11 +1786,13 @@ export default function AutoStudio() {
       if (!base) return current;
       return {
         ...current,
-        [id]: { ...base, image, referenceImage },
+        [id]: { ...base, image, referenceImage, imageTask: undefined },
       };
     });
     setSelectedCharacter((item) =>
-      item && item.id === id ? { ...item, image, referenceImage } : item,
+      item && item.id === id
+        ? { ...item, image, referenceImage, imageTask: undefined }
+        : item,
     );
   }
 
@@ -1711,7 +1803,7 @@ export default function AutoStudio() {
           ? {
               ...project,
               scenes: project.scenes.map((item) =>
-                item.id === id ? { ...item, image } : item,
+                item.id === id ? { ...item, image, imageTask: undefined } : item,
               ),
               updatedAt: new Date().toISOString(),
             }
@@ -1720,15 +1812,87 @@ export default function AutoStudio() {
     );
     if (!isCurrentProject(projectId)) return;
     setScenes((current) =>
-      current.map((item) => (item.id === id ? { ...item, image } : item)),
+      current.map((item) =>
+        item.id === id ? { ...item, image, imageTask: undefined } : item,
+      ),
     );
     setSceneDrafts((current) => {
       const base = current[id] || scenes.find((item) => item.id === id);
       if (!base) return current;
-      return { ...current, [id]: { ...base, image } };
+      return {
+        ...current,
+        [id]: { ...base, image, imageTask: undefined },
+      };
     });
     setSelectedScene((item) =>
-      item && item.id === id ? { ...item, image } : item,
+      item && item.id === id
+        ? { ...item, image, imageTask: undefined }
+        : item,
+    );
+  }
+
+  // 图片任务创建后立即写入对应剧本，刷新页面或切换剧本都不会丢失任务关联。
+  function updateCharacterImageTask(
+    projectId: string,
+    id: string,
+    imageTask: PendingImageTask | undefined,
+  ) {
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              characters: project.characters.map((item) =>
+                item.id === id ? { ...item, imageTask } : item,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    if (!isCurrentProject(projectId)) return;
+    setCharacters((current) =>
+      current.map((item) => (item.id === id ? { ...item, imageTask } : item)),
+    );
+    setCharacterDrafts((current) => {
+      const base = current[id] || characters.find((item) => item.id === id);
+      if (!base) return current;
+      return { ...current, [id]: { ...base, imageTask } };
+    });
+    setSelectedCharacter((item) =>
+      item && item.id === id ? { ...item, imageTask } : item,
+    );
+  }
+
+  function updateSceneImageTask(
+    projectId: string,
+    id: string,
+    imageTask: PendingImageTask | undefined,
+  ) {
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              scenes: project.scenes.map((item) =>
+                item.id === id ? { ...item, imageTask } : item,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    if (!isCurrentProject(projectId)) return;
+    setScenes((current) =>
+      current.map((item) => (item.id === id ? { ...item, imageTask } : item)),
+    );
+    setSceneDrafts((current) => {
+      const base = current[id] || scenes.find((item) => item.id === id);
+      if (!base) return current;
+      return { ...current, [id]: { ...base, imageTask } };
+    });
+    setSelectedScene((item) =>
+      item && item.id === id ? { ...item, imageTask } : item,
     );
   }
 
@@ -1768,9 +1932,16 @@ export default function AutoStudio() {
     setSelectedScene(null);
   }
 
-  async function pollAutoImage(taskId: string): Promise<string> {
-    for (let attempt = 0; attempt < 120; attempt += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2500));
+  async function pollAutoImage(
+    taskId: string,
+    taskStartedAt: number,
+  ): Promise<string> {
+    const deadline = taskStartedAt + IMAGE_POLL_MAX_DURATION_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) =>
+        window.setTimeout(resolve, IMAGE_POLL_INTERVAL_MS),
+      );
+      if (Date.now() >= deadline) break;
       const response = await fetch("/api/auto/images/result", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1784,14 +1955,14 @@ export default function AutoStudio() {
       if (data.status === "ready" && data.imageUrl)
         return String(data.imageUrl);
     }
-    throw new Error("图片生成等待超时，请稍后重试");
+    throw new Error(IMAGE_POLL_TIMEOUT);
   }
 
   async function requestAutoImage(body: {
     mode: "character-sheet" | "text2image";
     prompt: string;
     referenceImageUrl?: string;
-  }) {
+  }, onTaskCreated?: (taskId: string, startedAt: number) => void) {
     const response = await fetch("/api/auto/images", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1800,21 +1971,61 @@ export default function AutoStudio() {
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok || !data.taskId)
       throw new Error(data.error || "图片任务提交失败");
-    return pollAutoImage(String(data.taskId));
+    const taskId = String(data.taskId);
+    const taskStartedAt = Date.now();
+    onTaskCreated?.(taskId, taskStartedAt);
+    return pollAutoImage(taskId, taskStartedAt);
   }
 
-  function startImageGeneration(key: string, action: string): boolean {
-    if (imageGenerating[key]) return false;
+  function startImageGeneration(key: string, action: ImageTaskAction): boolean {
+    if (imageGeneratingKeys.current.has(key) || imageGenerating[key]) return false;
+    imageGeneratingKeys.current.add(key);
     setImageGenerating((current) => ({ ...current, [key]: action }));
     return true;
   }
 
   function stopImageGeneration(key: string) {
+    imageGeneratingKeys.current.delete(key);
     setImageGenerating((current) => {
       const next = { ...current };
       delete next[key];
       return next;
     });
+  }
+
+  async function resumeImageTask(
+    projectId: string,
+    kind: "character" | "scene",
+    id: string,
+    task: PendingImageTask,
+  ) {
+    const generationKey = `${projectId}:${kind}:${id}`;
+    if (!startImageGeneration(generationKey, task.action)) return;
+    try {
+      const image = await pollAutoImage(task.taskId, task.startedAt);
+      if (kind === "character") {
+        updateCharacterImage(projectId, id, image, image);
+      } else {
+        updateSceneImage(projectId, id, image);
+      }
+      if (isCurrentProject(projectId))
+        setNotice(kind === "character" ? "角色图片已生成，总览图已更新" : "场景图片已生成，总览图已更新");
+    } catch (generationError) {
+      if (kind === "character") {
+        updateCharacterImageTask(projectId, id, undefined);
+      } else {
+        updateSceneImageTask(projectId, id, undefined);
+      }
+      if (isCurrentProject(projectId))
+        setError(
+          generationError instanceof Error &&
+            generationError.message !== IMAGE_POLL_TIMEOUT
+            ? generationError.message
+            : "图片任务仍未完成，请重新发起生成",
+        );
+    } finally {
+      stopImageGeneration(generationKey);
+    }
   }
 
   async function generateCharacterSheet() {
@@ -1835,7 +2046,13 @@ export default function AutoStudio() {
         mode: "character-sheet",
         referenceImageUrl,
         prompt: `${stylePromptFor(character.style)}。角色设定：${character.name}，${character.gender}，${character.age}，${character.role}。外貌与背景：${character.description}。人物经历：${character.backstory}。请严格保持参考图人物身份一致，生成脸部特写、正面全身、侧面全身、背面全身四视图角色设定图。四个视图使用同一人物、同一发型、同一服装和同一比例，白色干净背景，无文字。`,
-      });
+      }, (taskId, startedAt) =>
+        updateCharacterImageTask(projectId, character.id, {
+          taskId,
+          action: "character-sheet",
+          startedAt,
+        }),
+      );
       updateCharacterImage(projectId, character.id, image, image);
       if (isCurrentProject(projectId))
         setNotice("角色四视图已生成，总览图已更新");
@@ -1862,7 +2079,13 @@ export default function AutoStudio() {
       const image = await requestAutoImage({
         mode: "text2image",
         prompt: `${stylePromptFor(character.style)}。角色设定图：${character.name}，${character.gender}，${character.age}，${character.role}。${character.description}。${character.backstory}。单人全身正面站立，干净背景，无文字，无水印。`,
-      });
+      }, (taskId, startedAt) =>
+        updateCharacterImageTask(projectId, character.id, {
+          taskId,
+          action: "character-text",
+          startedAt,
+        }),
+      );
       updateCharacterImage(projectId, character.id, image, image);
       if (isCurrentProject(projectId)) setNotice("角色图片已生成，总览图已更新");
     } catch (generationError) {
@@ -1888,7 +2111,13 @@ export default function AutoStudio() {
       const image = await requestAutoImage({
         mode: "text2image",
         prompt: `${stylePromptFor(scene.style)}。场景名称：${scene.name}。时间与内外：${scene.time}。场景设定：${scene.description}。只生成空场景环境，不出现人物、脸、人体或文字，保持可用于分镜的稳定空间关系。`,
-      });
+      }, (taskId, startedAt) =>
+        updateSceneImageTask(projectId, scene.id, {
+          taskId,
+          action: "scene",
+          startedAt,
+        }),
+      );
       updateSceneImage(projectId, scene.id, image);
       if (isCurrentProject(projectId)) setNotice("场景图片已生成，总览图已更新");
     } catch (generationError) {
@@ -1902,6 +2131,21 @@ export default function AutoStudio() {
       stopImageGeneration(generationKey);
     }
   }
+
+  // 页面刷新后自动恢复所有剧本中尚未完成的图片任务，结果只回写任务所属剧本。
+  useEffect(() => {
+    if (!projectsHydrated || !remoteHydrated) return;
+    projects.forEach((project) => {
+      project.characters.forEach((character) => {
+        if (character.imageTask)
+          void resumeImageTask(project.id, "character", character.id, character.imageTask);
+      });
+      project.scenes.forEach((scene) => {
+        if (scene.imageTask)
+          void resumeImageTask(project.id, "scene", scene.id, scene.imageTask);
+      });
+    });
+  }, [projectsHydrated, remoteHydrated, projects, resumeImageTask]);
 
   function applyProject(project: StudioProject) {
     activateProject(project.id);
@@ -2668,6 +2912,9 @@ export default function AutoStudio() {
                                     type="button"
                                     onClick={() => {
                                       stopped.current.add(shot.id);
+                                      videoPollControllers.current
+                                        .get(shot.id)
+                                        ?.abort();
                                       updateShot(shot.id, {
                                         status: "stopped",
                                       });
