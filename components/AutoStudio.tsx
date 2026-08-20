@@ -103,6 +103,9 @@ type Shot = {
   status: ShotStatus;
   videoUrl: string;
   error: string;
+  // 保存外部视频任务信息，等待超时或刷新页面后仍可继续查询结果。
+  taskId?: string;
+  provider?: ModelKey;
 };
 
 type VideoQueueInfo = {
@@ -272,6 +275,8 @@ function LoadingVideo({ src }: LoadingVideoProps) {
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
+const VIDEO_POLL_MAX_ATTEMPTS = 300;
+const VIDEO_POLL_TIMEOUT = "VIDEO_POLL_TIMEOUT";
 const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
   const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
   return /^[A-Za-z0-9_-]{20,160}$/.test(configured)
@@ -735,6 +740,13 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
               : "idle",
           videoUrl: typeof item.videoUrl === "string" ? item.videoUrl : "",
           error: typeof item.error === "string" ? item.error : "",
+          taskId: typeof item.taskId === "string" ? item.taskId : undefined,
+          provider:
+            item.provider === "h3" ||
+            item.provider === "seedance-mini" ||
+            item.provider === "seedance-pro"
+              ? item.provider
+              : undefined,
         } as Shot;
       })
     : [];
@@ -1397,7 +1409,8 @@ export default function AutoStudio() {
   }
 
   async function pollVideo(
-    id: string,
+    shotId: string,
+    taskId: string,
     provider: ModelKey,
     queueKey: string,
   ): Promise<string> {
@@ -1405,13 +1418,13 @@ export default function AutoStudio() {
       provider === "h3"
         ? "/api/public/h3/video/result"
         : "/api/seedance/video/result";
-    for (let attempt = 0; attempt < 90; attempt += 1) {
-      if (stopped.current.has(id)) throw new Error("TASK_STOPPED");
+    for (let attempt = 0; attempt < VIDEO_POLL_MAX_ATTEMPTS; attempt += 1) {
+      if (stopped.current.has(shotId)) throw new Error("TASK_STOPPED");
       await new Promise((resolve) => setTimeout(resolve, 3500));
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ taskId: id }),
+        body: JSON.stringify({ taskId }),
       });
       const data = await response.json();
       if (!response.ok || !data.ok)
@@ -1424,9 +1437,57 @@ export default function AutoStudio() {
         clearVideoQueue(queueKey);
         return String(data.videoUrl);
       }
-      updateShot(id, { status: "processing" });
+      updateShot(shotId, { status: "processing" });
     }
-    throw new Error("生成等待超时，请稍后在 H3 或 Seedance 页面查看任务");
+    throw new Error(VIDEO_POLL_TIMEOUT);
+  }
+
+  async function applyVideoTaskResult(
+    shot: Shot,
+    taskId: string,
+    provider: ModelKey,
+    queueKey: string,
+  ) {
+    try {
+      const videoUrl = await pollVideo(shot.id, taskId, provider, queueKey);
+      if (stopped.current.has(shot.id)) return;
+      clearVideoQueue(queueKey);
+      updateShot(shot.id, {
+        status: "ready",
+        videoUrl,
+        error: "",
+        taskId: undefined,
+        provider: undefined,
+      });
+      if (autoDownload) void downloadUrl(videoUrl, getShotFilename(shot));
+    } catch (generationError) {
+      clearVideoQueue(queueKey);
+      if (
+        generationError instanceof Error &&
+        generationError.message === "TASK_STOPPED"
+      ) {
+        updateShot(shot.id, { status: "stopped", error: "" });
+      } else if (
+        generationError instanceof Error &&
+        generationError.message === VIDEO_POLL_TIMEOUT
+      ) {
+        // 外部任务可能仍在排队，超时只停止前端等待，不把真实任务标记为失败。
+        updateShot(shot.id, {
+          status: "processing",
+          error: "任务仍在后台生成，可点击“继续查询”获取结果",
+        });
+        if (isCurrentProject(activeProjectId))
+          setNotice("视频任务仍在后台生成，已保留任务，可稍后继续查询");
+      } else {
+        updateShot(shot.id, {
+          status: "failed",
+          error:
+            generationError instanceof Error
+              ? generationError.message
+              : "视频生成失败",
+        });
+      }
+    }
   }
 
   async function generateShot(shot: Shot) {
@@ -1510,27 +1571,37 @@ export default function AutoStudio() {
       const data = await response.json();
       if (!response.ok || !data.ok || !data.taskId)
         throw new Error(data.error || "视频任务提交失败");
-      updateShot(shot.id, { status: "processing" });
-      const videoUrl = await pollVideo(String(data.taskId), model, queueKey);
-      if (stopped.current.has(shot.id)) return;
-      clearVideoQueue(queueKey);
-      updateShot(shot.id, { status: "ready", videoUrl });
-      if (autoDownload) void downloadUrl(videoUrl, getShotFilename(shot));
+      const taskId = String(data.taskId);
+      updateShot(shot.id, {
+        status: "processing",
+        error: "",
+        taskId,
+        provider: model,
+      });
+      await applyVideoTaskResult(shot, taskId, model, queueKey);
     } catch (generationError) {
       clearVideoQueue(queueKey);
-      if (
-        generationError instanceof Error &&
-        generationError.message === "TASK_STOPPED"
-      )
-        updateShot(shot.id, { status: "stopped", error: "" });
-      else
-        updateShot(shot.id, {
-          status: "failed",
-          error:
-            generationError instanceof Error
-              ? generationError.message
-              : "视频生成失败",
-        });
+      updateShot(shot.id, {
+        status: "failed",
+        error:
+          generationError instanceof Error
+            ? generationError.message
+            : "视频生成失败",
+      });
+    } finally {
+      generating.current.delete(shot.id);
+    }
+  }
+
+  async function continueVideoTask(shot: Shot) {
+    if (!shot.taskId || generating.current.has(shot.id)) return;
+    const provider = shot.provider || model;
+    const queueKey = `${activeProjectId}:${shot.id}`;
+    stopped.current.delete(shot.id);
+    generating.current.add(shot.id);
+    updateShot(shot.id, { status: "processing", error: "" });
+    try {
+      await applyVideoTaskResult(shot, shot.taskId, provider, queueKey);
     } finally {
       generating.current.delete(shot.id);
     }
@@ -2580,11 +2651,19 @@ export default function AutoStudio() {
                                         : "生成中"}
                                     </strong>
                                     <small>
-                                      {videoQueueText(queueInfo)}
+                                      {shot.error || videoQueueText(queueInfo)}
                                     </small>
                                   </div>
                                 </div>
                                 <div className="result-actions">
+                                  {shot.taskId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void continueVideoTask(shot)}
+                                    >
+                                      继续查询
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {
