@@ -312,6 +312,11 @@ async function freeMemory(baseUrl: string): Promise<void> {
   }).catch(() => undefined);
 }
 
+// 图片复制到永久存储后再释放工作流资源，避免释放动作删除尚未复制的输出文件。
+export async function releaseZealmanMemory(): Promise<void> {
+  await freeMemory(getBaseUrl());
+}
+
 export async function submitZealmanH3Video(input: MiniMaxH3Request): Promise<MiniMaxH3SubmitResult> {
   const baseUrl = getBaseUrl();
   if ((input.referenceVideoUrls?.length || 0) > 0 || (input.referenceAudioUrls?.length || 0) > 0) {
@@ -645,7 +650,6 @@ export async function queryZealmanImageResult(taskId: string): Promise<ZealmanIm
   if (data.error) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: readableError(data, "图片工作流执行失败") };
   const output = imageOutputFromResults(data);
   if (!output) return { raw: data, filename: null, subfolder: "", type: "output" };
-  await freeMemory(getBaseUrl());
   return { raw: data, ...output };
 }
 

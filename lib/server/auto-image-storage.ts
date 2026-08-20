@@ -6,6 +6,7 @@ type AutoImageOutputInput = {
   filename: string;
   subfolder: string;
   type: string;
+  sourceUrl?: string;
 };
 
 function safeFilename(value: string): string {
@@ -17,12 +18,17 @@ export async function persistAutoImageOutput(input: AutoImageOutputInput): Promi
     throw new Error("缺少 BLOB_READ_WRITE_TOKEN，无法持久化图片");
   }
 
-  const upstream = await fetchZealmanImageOutput(
-    input.taskId,
-    input.filename,
-    input.subfolder,
-    input.type,
-  );
+  // 结果接口已拿到源地址时直接读取，避免再次查询工作流导致输出状态不一致。
+  const upstream = input.sourceUrl
+    ? await fetch(new URL(input.sourceUrl, process.env.MINIMAX_H3_ZEALMAN_URL), {
+        cache: "no-store",
+      })
+    : await fetchZealmanImageOutput(
+        input.taskId,
+        input.filename,
+        input.subfolder,
+        input.type,
+      );
   if (!upstream.ok || !upstream.body) {
     throw new Error("图片输出文件暂不可用，无法持久化");
   }
