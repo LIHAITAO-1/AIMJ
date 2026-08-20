@@ -241,7 +241,12 @@ async function resolveReferenceImage(image: string) {
   return absoluteUrl;
 }
 
-function downloadUrl(url: string, filename: string) {
+function safeFilenamePart(value: string, fallback: string) {
+  const cleaned = value.trim().replace(/[\\/?:*|"<>]/g, "_").replace(/[. ]+$/g, "");
+  return cleaned || fallback;
+}
+
+function triggerDownload(url: string, filename: string) {
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
@@ -250,6 +255,24 @@ function downloadUrl(url: string, filename: string) {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+async function downloadUrl(url: string, filename: string) {
+  const withShotLabel = filename.match(/^(.*)-(\d+)\.mp4$/i) && !filename.includes("第")
+    ? filename.replace(/-(\d+)\.mp4$/i, "-第$1镜.mp4")
+    : filename;
+  const normalizedFilename = `${safeFilenamePart(withShotLabel.replace(/\.mp4$/i, ""), "视频")}.mp4`;
+  try {
+    // 先转成 Blob，避免浏览器采用视频服务返回的原始文件名。
+    const response = await fetch(url, { credentials: "same-origin" });
+    if (!response.ok) throw new Error("视频下载失败");
+    const blobUrl = URL.createObjectURL(await response.blob());
+    triggerDownload(blobUrl, normalizedFilename);
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  } catch {
+    // 外部视频地址可能不允许跨域读取，此时保留直接下载兜底。
+    triggerDownload(url, normalizedFilename);
+  }
 }
 
 function fallbackEntities(script: string) {
@@ -681,7 +704,7 @@ export default function AutoStudio() {
       const videoUrl = await pollVideo(String(data.taskId), model);
       if (stopped.current.has(shot.id)) return;
       updateShot(shot.id, { status: "ready", videoUrl });
-      if (autoDownload) downloadUrl(videoUrl, `${title}-${shot.sceneNo}-${getSceneIndex(shot)}.mp4`);
+      if (autoDownload) void downloadUrl(videoUrl, getShotFilename(shot));
     } catch (generationError) {
       if (generationError instanceof Error && generationError.message === "TASK_STOPPED") updateShot(shot.id, { status: "stopped", error: "" });
       else updateShot(shot.id, { status: "failed", error: generationError instanceof Error ? generationError.message : "视频生成失败" });
@@ -694,6 +717,12 @@ export default function AutoStudio() {
     return shots.filter((item) => item.sceneNo === shot.sceneNo && item.number <= shot.number).length;
   }
 
+  function getShotFilename(shot: Shot) {
+    const projectName = safeFilenamePart(title, "未命名剧本");
+    const sceneName = safeFilenamePart(shot.sceneNo, "未分场");
+    return `${projectName}-${sceneName}-第${getSceneIndex(shot)}镜.mp4`;
+  }
+
   async function generateAll() {
     for (const shot of shots) {
       if (shot.status !== "ready") await generateShot(shot);
@@ -701,7 +730,7 @@ export default function AutoStudio() {
   }
 
   function downloadAll() {
-    shots.filter((shot) => shot.status === "ready" && shot.videoUrl).forEach((shot) => downloadUrl(shot.videoUrl, `${title}-${shot.sceneNo}-${getSceneIndex(shot)}.mp4`));
+    shots.filter((shot) => shot.status === "ready" && shot.videoUrl).forEach((shot) => void downloadUrl(shot.videoUrl, getShotFilename(shot)));
   }
 
   async function uploadImage(kind: "character" | "scene", id: string, file: File) {
