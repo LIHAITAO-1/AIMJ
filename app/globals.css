@@ -78,6 +78,7 @@
 .auto-primary-button { color: #fff; background: #277b58; box-shadow: 0 6px 14px rgba(39,123,88,.12); }
 .auto-primary-button:disabled { cursor: not-allowed; opacity: .45; }
 .auto-outline-button { border-color: #d5e5eb; color: #39718b; background: #fff; }
+.auto-outline-button:disabled { cursor: not-allowed; opacity: .45; }
 .auto-outline-button:hover { border-color: #a7cddb; background: #f1fbfd; }
 .auto-outline-button span { margin-left: 6px; color: #88a0ad; }
 .auto-content { min-width: 980px; padding: 31px 37px 58px; }

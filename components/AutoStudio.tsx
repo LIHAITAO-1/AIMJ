@@ -628,6 +628,10 @@ function safeFilenamePart(value: string, fallback: string) {
   return cleaned || fallback;
 }
 
+function videoTaskKey(projectId: string, shotId: string) {
+  return `${projectId}:${shotId}`;
+}
+
 function triggerDownload(url: string, filename: string) {
   const link = document.createElement("a");
   link.href = url;
@@ -878,13 +882,26 @@ export default function AutoStudio() {
   >({});
   const [notice, setNotice] = useState("已载入示例剧本，可直接调整后生成");
   const [error, setError] = useState("");
+  const [batchAction, setBatchAction] = useState<"generate" | "regenerate" | null>(null);
+  const [downloadAllRunning, setDownloadAllRunning] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef(activeProjectId);
   const analysisRequestIds = useRef(new Map<string, string>());
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
   const videoPollControllers = useRef(new Map<string, AbortController>());
+  const videoGenerationTokens = useRef(new Map<string, string>());
   const imageGeneratingKeys = useRef(new Set<string>());
+  const resumeImageTaskRef = useRef<
+    ((
+      projectId: string,
+      kind: "character" | "scene",
+      id: string,
+      task: PendingImageTask,
+    ) => Promise<void>) | null
+  >(null);
+  const batchActionRef = useRef<"generate" | "regenerate" | null>(null);
+  const downloadAllRunningRef = useRef(false);
   const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [workspaceKey, setWorkspaceKey] = useState("");
   const [remoteHydrated, setRemoteHydrated] = useState(false);
@@ -1359,10 +1376,32 @@ export default function AutoStudio() {
     }
   }
 
-  function updateShot(id: string, patch: Partial<Shot>) {
+  function updateProjectShot(
+    projectId: string,
+    id: string,
+    patch: Partial<Shot>,
+  ) {
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              shots: project.shots.map((shot) =>
+                shot.id === id ? { ...shot, ...patch } : shot,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    if (!isCurrentProject(projectId)) return;
     setShots((current) =>
       current.map((shot) => (shot.id === id ? { ...shot, ...patch } : shot)),
     );
+  }
+
+  function updateShot(id: string, patch: Partial<Shot>) {
+    updateProjectShot(activeProjectIdRef.current, id, patch);
   }
 
   function hasPreviousShot(shot: Shot, shotList = shots) {
@@ -1456,26 +1495,33 @@ export default function AutoStudio() {
   }
 
   async function pollVideo(
+    projectId: string,
     shotId: string,
     taskId: string,
     provider: ModelKey,
     queueKey: string,
     taskStartedAt: number,
+    generationToken: string,
   ): Promise<string> {
     const endpoint =
       provider === "h3"
         ? "/api/public/h3/video/result"
         : "/api/seedance/video/result";
     const deadline = taskStartedAt + VIDEO_POLL_MAX_DURATION_MS;
+    const taskKey = videoTaskKey(projectId, shotId);
     const controller = new AbortController();
-    videoPollControllers.current.set(shotId, controller);
+    videoPollControllers.current.set(taskKey, controller);
     try {
       while (Date.now() < deadline) {
-        if (stopped.current.has(shotId)) throw new Error("TASK_STOPPED");
+        if (videoGenerationTokens.current.get(taskKey) !== generationToken)
+          throw new Error("STALE_VIDEO_TASK");
+        if (stopped.current.has(taskKey)) throw new Error("TASK_STOPPED");
         await new Promise((resolve) =>
           window.setTimeout(resolve, VIDEO_POLL_INTERVAL_MS),
         );
-        if (stopped.current.has(shotId)) throw new Error("TASK_STOPPED");
+        if (videoGenerationTokens.current.get(taskKey) !== generationToken)
+          throw new Error("STALE_VIDEO_TASK");
+        if (stopped.current.has(taskKey)) throw new Error("TASK_STOPPED");
         if (Date.now() >= deadline) break;
         const response = await fetch(endpoint, {
           method: "POST",
@@ -1494,33 +1540,42 @@ export default function AutoStudio() {
           clearVideoQueue(queueKey);
           return String(data.videoUrl);
         }
-        updateShot(shotId, { status: "processing" });
+        updateProjectShot(projectId, shotId, { status: "processing" });
       }
       throw new Error(VIDEO_POLL_TIMEOUT);
     } finally {
-      if (videoPollControllers.current.get(shotId) === controller)
-        videoPollControllers.current.delete(shotId);
+      if (videoPollControllers.current.get(taskKey) === controller)
+        videoPollControllers.current.delete(taskKey);
     }
   }
 
   async function applyVideoTaskResult(
+    projectId: string,
     shot: Shot,
     taskId: string,
     provider: ModelKey,
     queueKey: string,
     taskStartedAt: number,
+    generationToken: string,
   ) {
+    const taskKey = videoTaskKey(projectId, shot.id);
     try {
       const videoUrl = await pollVideo(
+        projectId,
         shot.id,
         taskId,
         provider,
         queueKey,
         taskStartedAt,
+        generationToken,
       );
-      if (stopped.current.has(shot.id)) return;
+      if (
+        videoGenerationTokens.current.get(taskKey) !== generationToken ||
+        stopped.current.has(taskKey)
+      )
+        return;
       clearVideoQueue(queueKey);
-      updateShot(shot.id, {
+      updateProjectShot(projectId, shot.id, {
         status: "ready",
         videoUrl,
         error: "",
@@ -1530,27 +1585,34 @@ export default function AutoStudio() {
       });
       if (autoDownload) void downloadUrl(videoUrl, getShotFilename(shot));
     } catch (generationError) {
+      if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
       clearVideoQueue(queueKey);
       if (
-        stopped.current.has(shot.id) ||
+        stopped.current.has(taskKey) ||
         (generationError instanceof Error &&
           (generationError.message === "TASK_STOPPED" ||
             generationError.name === "AbortError"))
       ) {
-        updateShot(shot.id, { status: "stopped", error: "" });
+        updateProjectShot(projectId, shot.id, {
+          status: "stopped",
+          error: "",
+          taskId: undefined,
+          provider: undefined,
+          taskStartedAt: undefined,
+        });
       } else if (
         generationError instanceof Error &&
         generationError.message === VIDEO_POLL_TIMEOUT
       ) {
         // 外部任务可能仍在排队，超时只停止前端等待，不把真实任务标记为失败。
-        updateShot(shot.id, {
+        updateProjectShot(projectId, shot.id, {
           status: "processing",
           error: "任务仍在后台生成，可点击“继续查询”获取结果",
         });
-        if (isCurrentProject(activeProjectId))
+        if (isCurrentProject(projectId))
           setNotice("视频任务仍在后台生成，已保留任务，可稍后继续查询");
       } else {
-        updateShot(shot.id, {
+        updateProjectShot(projectId, shot.id, {
           status: "failed",
           error:
             generationError instanceof Error
@@ -1561,13 +1623,38 @@ export default function AutoStudio() {
     }
   }
 
-  async function generateShot(shot: Shot) {
-    if (generating.current.has(shot.id)) return;
-    const queueKey = `${activeProjectId}:${shot.id}`;
-    stopped.current.delete(shot.id);
-    generating.current.add(shot.id);
+  function cancelVideoTask(projectId: string, shotId: string) {
+    const taskKey = videoTaskKey(projectId, shotId);
+    stopped.current.add(taskKey);
+    videoPollControllers.current.get(taskKey)?.abort();
+    videoGenerationTokens.current.delete(taskKey);
+    generating.current.delete(taskKey);
+  }
+
+  async function generateShot(
+    shot: Shot,
+    projectId = activeProjectIdRef.current,
+  ) {
+    const taskKey = videoTaskKey(projectId, shot.id);
+    if (
+      generating.current.has(taskKey) ||
+      shot.status === "processing" ||
+      shot.status === "queued"
+    )
+      return;
+    const queueKey = taskKey;
+    const generationToken = `${Date.now()}-${Math.random()}`;
+    videoGenerationTokens.current.set(taskKey, generationToken);
+    stopped.current.delete(taskKey);
+    generating.current.add(taskKey);
     clearVideoQueue(queueKey);
-    updateShot(shot.id, { status: "queued", error: "" });
+    updateProjectShot(projectId, shot.id, {
+      status: "queued",
+      error: "",
+      taskId: undefined,
+      provider: undefined,
+      taskStartedAt: undefined,
+    });
     try {
       const isH3 = model === "h3";
       const scene = sceneMap.get(shot.sceneId);
@@ -1644,7 +1731,7 @@ export default function AutoStudio() {
         throw new Error(data.error || "视频任务提交失败");
       const taskId = String(data.taskId);
       const taskStartedAt = Date.now();
-      updateShot(shot.id, {
+      updateProjectShot(projectId, shot.id, {
         status: "processing",
         error: "",
         taskId,
@@ -1652,15 +1739,18 @@ export default function AutoStudio() {
         taskStartedAt,
       });
       await applyVideoTaskResult(
+        projectId,
         shot,
         taskId,
         model,
         queueKey,
         taskStartedAt,
+        generationToken,
       );
     } catch (generationError) {
+      if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
       clearVideoQueue(queueKey);
-      updateShot(shot.id, {
+      updateProjectShot(projectId, shot.id, {
         status: "failed",
         error:
           generationError instanceof Error
@@ -1668,28 +1758,40 @@ export default function AutoStudio() {
             : "视频生成失败",
       });
     } finally {
-      generating.current.delete(shot.id);
+      if (videoGenerationTokens.current.get(taskKey) === generationToken) {
+        generating.current.delete(taskKey);
+        videoGenerationTokens.current.delete(taskKey);
+      }
     }
   }
 
   async function continueVideoTask(shot: Shot) {
-    if (!shot.taskId || generating.current.has(shot.id)) return;
+    const projectId = activeProjectIdRef.current;
+    const taskKey = videoTaskKey(projectId, shot.id);
+    if (!shot.taskId || generating.current.has(taskKey)) return;
     const provider = shot.provider || model;
-    const queueKey = `${activeProjectId}:${shot.id}`;
+    const queueKey = taskKey;
     const taskStartedAt = shot.taskStartedAt || Date.now();
-    stopped.current.delete(shot.id);
-    generating.current.add(shot.id);
-    updateShot(shot.id, { status: "processing", error: "" });
+    const generationToken = `${Date.now()}-${Math.random()}`;
+    videoGenerationTokens.current.set(taskKey, generationToken);
+    stopped.current.delete(taskKey);
+    generating.current.add(taskKey);
+    updateProjectShot(projectId, shot.id, { status: "processing", error: "" });
     try {
       await applyVideoTaskResult(
+        projectId,
         shot,
         shot.taskId,
         provider,
         queueKey,
         taskStartedAt,
+        generationToken,
       );
     } finally {
-      generating.current.delete(shot.id);
+      if (videoGenerationTokens.current.get(taskKey) === generationToken) {
+        generating.current.delete(taskKey);
+        videoGenerationTokens.current.delete(taskKey);
+      }
     }
   }
 
@@ -1706,25 +1808,84 @@ export default function AutoStudio() {
   }
 
   async function generateAll() {
-    for (const shot of shots) {
-      if (shot.status !== "ready") await generateShot(shot);
+    if (batchActionRef.current) return;
+    const projectId = activeProjectIdRef.current;
+    const targets = shots.filter(
+      (shot) =>
+        shot.status === "idle" ||
+        shot.status === "failed" ||
+        shot.status === "stopped",
+    );
+    if (!targets.length) {
+      setNotice("没有需要生成的新分镜");
+      return;
+    }
+    batchActionRef.current = "generate";
+    setBatchAction("generate");
+    try {
+      // 同时提交全部待生成镜头，让 5090 服务统一排队处理。
+      await Promise.all(targets.map((shot) => generateShot(shot, projectId)));
+    } finally {
+      batchActionRef.current = null;
+      setBatchAction(null);
     }
   }
 
   // 重新生成时清除旧结果，确保每个镜头都重新提交任务。
   async function regenerateAll() {
-    for (const shot of shots) {
-      updateShot(shot.id, { status: "idle", videoUrl: "", error: "" });
-      await generateShot({ ...shot, status: "idle", videoUrl: "", error: "" });
+    if (batchActionRef.current) return;
+    const projectId = activeProjectIdRef.current;
+    const targets = shots.map((shot) => ({
+      ...shot,
+      status: "idle" as ShotStatus,
+      videoUrl: "",
+      error: "",
+      taskId: undefined,
+      provider: undefined,
+      taskStartedAt: undefined,
+    }));
+    batchActionRef.current = "regenerate";
+    setBatchAction("regenerate");
+    try {
+      targets.forEach((shot) => {
+        cancelVideoTask(projectId, shot.id);
+        updateProjectShot(projectId, shot.id, {
+          status: "idle",
+          videoUrl: "",
+          error: "",
+          taskId: undefined,
+          provider: undefined,
+          taskStartedAt: undefined,
+        });
+      });
+      await Promise.all(targets.map((shot) => generateShot(shot, projectId)));
+    } finally {
+      batchActionRef.current = null;
+      setBatchAction(null);
     }
   }
 
-  function downloadAll() {
-    shots
-      .filter((shot) => shot.status === "ready" && shot.videoUrl)
-      .forEach(
-        (shot) => void downloadUrl(shot.videoUrl, getShotFilename(shot)),
-      );
+  async function downloadAll() {
+    if (downloadAllRunningRef.current) return;
+    const targets = shots.filter(
+      (shot) => shot.status === "ready" && shot.videoUrl,
+    );
+    if (!targets.length) {
+      setNotice("当前没有可下载的视频");
+      return;
+    }
+    downloadAllRunningRef.current = true;
+    setDownloadAllRunning(true);
+    try {
+      // 逐个下载，避免同时读取多个大视频导致浏览器阻止或内存暴涨。
+      for (const shot of targets) {
+        await downloadUrl(shot.videoUrl, getShotFilename(shot));
+      }
+      setNotice(`已开始下载 ${targets.length} 个视频`);
+    } finally {
+      downloadAllRunningRef.current = false;
+      setDownloadAllRunning(false);
+    }
   }
 
   async function uploadImage(
@@ -2028,6 +2189,8 @@ export default function AutoStudio() {
     }
   }
 
+  resumeImageTaskRef.current = resumeImageTask;
+
   async function generateCharacterSheet() {
     const character = selectedCharacter;
     if (!character) return;
@@ -2138,14 +2301,24 @@ export default function AutoStudio() {
     projects.forEach((project) => {
       project.characters.forEach((character) => {
         if (character.imageTask)
-          void resumeImageTask(project.id, "character", character.id, character.imageTask);
+          void resumeImageTaskRef.current?.(
+            project.id,
+            "character",
+            character.id,
+            character.imageTask,
+          );
       });
       project.scenes.forEach((scene) => {
         if (scene.imageTask)
-          void resumeImageTask(project.id, "scene", scene.id, scene.imageTask);
+          void resumeImageTaskRef.current?.(
+            project.id,
+            "scene",
+            scene.id,
+            scene.imageTask,
+          );
       });
     });
-  }, [projectsHydrated, remoteHydrated, projects, resumeImageTask]);
+  }, [projectsHydrated, remoteHydrated, projects]);
 
   function applyProject(project: StudioProject) {
     activateProject(project.id);
@@ -2356,23 +2529,28 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    onClick={downloadAll}
+                    disabled={downloadAllRunning || Boolean(batchAction)}
+                    onClick={() => void downloadAll()}
                   >
-                    全部下载 <span>{readyCount}</span>
+                    {downloadAllRunning ? "下载中..." : "全部下载"} <span>{readyCount}</span>
                   </button>
                   <button
                     type="button"
                     className="auto-primary-button"
+                    disabled={Boolean(batchAction || downloadAllRunning)}
                     onClick={() => void generateAll()}
                   >
-                    ▶ 全部生成
+                    {batchAction === "generate" ? "生成中..." : "▶ 全部生成"}
                   </button>
                   <button
                     type="button"
                     className="auto-outline-button"
+                    disabled={Boolean(batchAction || downloadAllRunning)}
                     onClick={() => void regenerateAll()}
                   >
-                    ↻ 全部重新生成
+                    {batchAction === "regenerate"
+                      ? "重新生成中..."
+                      : "↻ 全部重新生成"}
                   </button>
                 </>
               )}
@@ -2911,12 +3089,14 @@ export default function AutoStudio() {
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      stopped.current.add(shot.id);
-                                      videoPollControllers.current
-                                        .get(shot.id)
-                                        ?.abort();
-                                      updateShot(shot.id, {
+                                      const projectId = activeProjectIdRef.current;
+                                      cancelVideoTask(projectId, shot.id);
+                                      updateProjectShot(projectId, shot.id, {
                                         status: "stopped",
+                                        error: "",
+                                        taskId: undefined,
+                                        provider: undefined,
+                                        taskStartedAt: undefined,
                                       });
                                     }}
                                   >
