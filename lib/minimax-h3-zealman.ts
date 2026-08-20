@@ -345,8 +345,34 @@ export async function queryZealmanH3Queue(taskId: string): Promise<MiniMaxH3Queu
   const response = await fetch(`${getBaseUrl()}/api/comfy/queue-status`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok) throw new Error(`Zealman H3 队列查询失败：HTTP ${response.status}`);
-  const busy = data.busy === true;
-  return { running: busy ? 1 : 0, pending: 0, total: busy ? 1 : 0, position: busy ? 1 : null, ahead: busy ? 0 : null, isRunning: busy };
+  const asCount = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : null;
+  const asItems = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+  const taskIdFromItem = (value: unknown): string | null => {
+    if (Array.isArray(value)) return typeof value[1] === "string" ? value[1] : null;
+    if (!value || typeof value !== "object") return null;
+    const item = value as Record<string, unknown>;
+    const candidate = item.prompt_id ?? item.task_id ?? item.id;
+    return typeof candidate === "string" ? candidate : null;
+  };
+  const runningItems = asItems(data.queue_running ?? data.running_queue);
+  const pendingItems = asItems(data.queue_pending ?? data.pending_queue);
+  const running = asCount(data.running) ?? runningItems.length;
+  const pending = asCount(data.pending) ?? pendingItems.length;
+  const total = asCount(data.total) ?? running + pending;
+  const runningIndex = runningItems.findIndex((item) => taskIdFromItem(item) === taskId);
+  const pendingIndex = pendingItems.findIndex((item) => taskIdFromItem(item) === taskId);
+  const isRunning = data.is_running === true || data.busy === true || runningIndex >= 0;
+  const explicitPosition = asCount(data.position ?? data.queue_position);
+  const position = explicitPosition !== null
+    ? explicitPosition
+    : runningIndex >= 0
+      ? 1
+      : pendingIndex >= 0
+        ? running + pendingIndex + 1
+        : null;
+  const ahead = asCount(data.ahead ?? data.queue_ahead) ?? (position === null ? null : position - 1);
+  return { running, pending, total, position, ahead, isRunning };
 }
 
 export async function fetchZealmanH3Output(taskId: string, filename: string, subfolder: string, type: string, range?: string | null): Promise<Response> {

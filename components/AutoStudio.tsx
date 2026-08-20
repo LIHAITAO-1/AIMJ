@@ -105,6 +105,13 @@ type Shot = {
   error: string;
 };
 
+type VideoQueueInfo = {
+  position: number | null;
+  ahead: number | null;
+  total: number;
+  isRunning: boolean;
+};
+
 type GeneratedStoryboardShot = {
   scriptLine?: string;
   cameraNote?: string;
@@ -728,6 +735,9 @@ export default function AutoStudio() {
     sceneSeed.map((item) => ({ ...item, style: DEFAULT_IMAGE_STYLE })),
   );
   const [shots, setShots] = useState(makeSeedShots);
+  const [videoQueues, setVideoQueues] = useState<Record<string, VideoQueueInfo>>(
+    {},
+  );
   const [selectedCharacter, setSelectedCharacter] = useState<Character | null>(
     null,
   );
@@ -1292,7 +1302,45 @@ export default function AutoStudio() {
     return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景风格：${stylePromptFor(scene?.style)}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。${shot.camera ? `镜头：${shot.camera}。` : ""}${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}人物、服装、空间关系稳定，禁止新增未列出人物。`;
   }
 
-  async function pollVideo(id: string, provider: ModelKey): Promise<string> {
+  function clearVideoQueue(queueKey: string) {
+    setVideoQueues((current) => {
+      if (!current[queueKey]) return current;
+      const next = { ...current };
+      delete next[queueKey];
+      return next;
+    });
+  }
+
+  function updateVideoQueue(queueKey: string, value: unknown) {
+    if (!value || typeof value !== "object") return;
+    const queue = value as Record<string, unknown>;
+    const toNumber = (item: unknown): number | null =>
+      typeof item === "number" && Number.isFinite(item) ? item : null;
+    const position = toNumber(queue.position);
+    const ahead = toNumber(queue.ahead);
+    const total = toNumber(queue.total) || 0;
+    setVideoQueues((current) => ({
+      ...current,
+      [queueKey]: {
+        position,
+        ahead,
+        total,
+        isRunning: queue.isRunning === true,
+      },
+    }));
+  }
+
+  function videoQueueText(queue: VideoQueueInfo | undefined): string {
+    if (!queue || queue.position === null) return "队列位置暂不可用";
+    const ahead = queue.ahead ?? Math.max(0, queue.position - 1);
+    return `当前第 ${queue.position} 位，前面还有 ${ahead} 个${queue.total ? `，共 ${queue.total} 个` : ""}`;
+  }
+
+  async function pollVideo(
+    id: string,
+    provider: ModelKey,
+    queueKey: string,
+  ): Promise<string> {
     const endpoint =
       provider === "h3"
         ? "/api/public/h3/video/result"
@@ -1308,10 +1356,13 @@ export default function AutoStudio() {
       const data = await response.json();
       if (!response.ok || !data.ok)
         throw new Error(data.error || "查询生成状态失败");
+      if (provider === "h3" && data.queue) updateVideoQueue(queueKey, data.queue);
       if (data.status === "failed")
         throw new Error(data.error || "视频生成失败");
-      if (data.status === "ready" && data.videoUrl)
+      if (data.status === "ready" && data.videoUrl) {
+        clearVideoQueue(queueKey);
         return String(data.videoUrl);
+      }
       updateShot(id, { status: "processing" });
     }
     throw new Error("生成等待超时，请稍后在 H3 或 Seedance 页面查看任务");
@@ -1319,8 +1370,10 @@ export default function AutoStudio() {
 
   async function generateShot(shot: Shot) {
     if (generating.current.has(shot.id)) return;
+    const queueKey = `${activeProjectId}:${shot.id}`;
     stopped.current.delete(shot.id);
     generating.current.add(shot.id);
+    clearVideoQueue(queueKey);
     updateShot(shot.id, { status: "queued", error: "" });
     try {
       const isH3 = model === "h3";
@@ -1382,11 +1435,13 @@ export default function AutoStudio() {
       if (!response.ok || !data.ok || !data.taskId)
         throw new Error(data.error || "视频任务提交失败");
       updateShot(shot.id, { status: "processing" });
-      const videoUrl = await pollVideo(String(data.taskId), model);
+      const videoUrl = await pollVideo(String(data.taskId), model, queueKey);
       if (stopped.current.has(shot.id)) return;
+      clearVideoQueue(queueKey);
       updateShot(shot.id, { status: "ready", videoUrl });
       if (autoDownload) void downloadUrl(videoUrl, getShotFilename(shot));
     } catch (generationError) {
+      clearVideoQueue(queueKey);
       if (
         generationError instanceof Error &&
         generationError.message === "TASK_STOPPED"
@@ -2305,6 +2360,7 @@ export default function AutoStudio() {
                 <tbody>
                   {shots.map((shot) => {
                     const scene = sceneMap.get(shot.sceneId);
+                    const queueInfo = videoQueues[`${activeProjectId}:${shot.id}`];
                     const cast = shot.characterIds
                       .map((id) => characterMap.get(id))
                       .filter(Boolean) as Character[];
@@ -2440,7 +2496,9 @@ export default function AutoStudio() {
                                         ? "排队中"
                                         : "生成中"}
                                     </strong>
-                                    <small>任务将按顺序处理</small>
+                                    <small>
+                                      {videoQueueText(queueInfo)}
+                                    </small>
                                   </div>
                                 </div>
                                 <div className="result-actions">
