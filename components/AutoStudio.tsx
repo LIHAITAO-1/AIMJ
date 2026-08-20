@@ -1291,6 +1291,14 @@ export default function AutoStudio() {
     }
   }
 
+  // 重新生成时清除旧结果，确保每个镜头都重新提交任务。
+  async function regenerateAll() {
+    for (const shot of shots) {
+      updateShot(shot.id, { status: "idle", videoUrl: "", error: "" });
+      await generateShot({ ...shot, status: "idle", videoUrl: "", error: "" });
+    }
+  }
+
   function downloadAll() {
     shots
       .filter((shot) => shot.status === "ready" && shot.videoUrl)
@@ -1669,9 +1677,16 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-primary-button"
-                    onClick={() => void generateAll}
+                    onClick={() => void generateAll()}
                   >
                     ▶ 全部生成
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-outline-button"
+                    onClick={() => void regenerateAll()}
+                  >
+                    ↻ 全部重新生成
                   </button>
                 </>
               )}
