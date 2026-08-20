@@ -743,11 +743,17 @@ export default function AutoStudio() {
   const [ratio, setRatio] = useState("9:16");
   const [autoDownload, setAutoDownload] = useState(true);
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [analyzing, setAnalyzing] = useState(false);
+  const [uploadingProjects, setUploadingProjects] = useState<
+    Record<string, boolean>
+  >({});
+  const [analyzingProjects, setAnalyzingProjects] = useState<
+    Record<string, boolean>
+  >({});
   const [notice, setNotice] = useState("已载入示例剧本，可直接调整后生成");
   const [error, setError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const activeProjectIdRef = useRef(activeProjectId);
+  const analysisRequestIds = useRef(new Map<string, string>());
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
   const [projectsHydrated, setProjectsHydrated] = useState(false);
@@ -755,6 +761,15 @@ export default function AutoStudio() {
   const [remoteHydrated, setRemoteHydrated] = useState(false);
   const remoteSaveWarning = useRef(false);
   const storageError = useRef(false);
+
+  function activateProject(projectId: string) {
+    activeProjectIdRef.current = projectId;
+    setActiveProjectId(projectId);
+  }
+
+  function isCurrentProject(projectId: string): boolean {
+    return activeProjectIdRef.current === projectId;
+  }
 
   useEffect(() => {
     if (!selectedCharacter) return;
@@ -789,7 +804,7 @@ export default function AutoStudio() {
           savedProjects.find((project) => project.id === savedActiveId) ||
           savedProjects[0];
         setProjects(savedProjects);
-        setActiveProjectId(activeProject.id);
+        activateProject(activeProject.id);
         setTitle(activeProject.title);
         setScript(activeProject.script);
         setCharacters(activeProject.characters);
@@ -858,7 +873,7 @@ export default function AutoStudio() {
             remoteProjects.find((project) => project.id === savedActiveId) ||
             remoteProjects[0];
           setProjects(remoteProjects);
-          setActiveProjectId(activeProject.id);
+          activateProject(activeProject.id);
           setTitle(activeProject.title);
           setScript(activeProject.script);
           setCharacters(activeProject.characters);
@@ -978,9 +993,55 @@ export default function AutoStudio() {
     (shot) => shot.status === "processing" || shot.status === "queued",
   ).length;
 
+  // 解析请求绑定发起它的剧本，切换剧本后结果仍写回原项目，避免串项目覆盖。
+  function commitProjectScript(projectId: string, nextScript: string, nextTitle: string) {
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              script: nextScript,
+              title: nextTitle,
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    if (!isCurrentProject(projectId)) return;
+    setScript(nextScript);
+    setTitle(nextTitle);
+  }
+
+  function commitProjectAnalysis(
+    projectId: string,
+    nextCharacters: Character[],
+    nextScenes: Scene[],
+    nextShots: Shot[],
+  ) {
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              characters: nextCharacters,
+              scenes: nextScenes,
+              shots: nextShots,
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    if (!isCurrentProject(projectId)) return;
+    setCharacters(nextCharacters);
+    setScenes(nextScenes);
+    setShots(nextShots);
+  }
+
   async function readScriptFile(file: File) {
-    setUploading(true);
-    setError("");
+    const projectId = activeProjectId;
+    const titleAtStart = title;
+    setUploadingProjects((current) => ({ ...current, [projectId]: true }));
+    if (isCurrentProject(projectId)) setError("");
     try {
       const form = new FormData();
       form.append("file", file);
@@ -990,35 +1051,51 @@ export default function AutoStudio() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "剧本解析失败");
-      setScript(String(data.text || ""));
-      if (!title || title === "超人记忆")
-        setTitle(file.name.replace(/\.[^.]+$/, ""));
-      setNotice(`已解析 ${file.name}，点击“识别角色与场景”继续`);
+      const nextScript = String(data.text || "");
+      const nextTitle =
+        !titleAtStart || titleAtStart === "超人记忆"
+          ? file.name.replace(/\.[^.]+$/, "")
+          : titleAtStart;
+      commitProjectScript(projectId, nextScript, nextTitle);
+      if (isCurrentProject(projectId))
+        setNotice(`已解析 ${file.name}，点击“识别角色与场景”继续`);
     } catch (fileError) {
-      setError(fileError instanceof Error ? fileError.message : "剧本解析失败");
+      if (isCurrentProject(projectId))
+        setError(
+          fileError instanceof Error ? fileError.message : "剧本解析失败",
+        );
     } finally {
-      setUploading(false);
+      setUploadingProjects((current) => {
+        const next = { ...current };
+        delete next[projectId];
+        return next;
+      });
       if (inputRef.current) inputRef.current.value = "";
     }
   }
 
   async function analyzeScript() {
-    if (!script.trim()) {
+    const projectId = activeProjectId;
+    const scriptSnapshot = script.trim();
+    if (!scriptSnapshot) {
       setError("请先上传或粘贴剧本");
       return;
     }
-    setAnalyzing(true);
+    const requestId = `${projectId}:${Date.now()}:${Math.random()}`;
+    analysisRequestIds.current.set(projectId, requestId);
+    setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
     setError("");
     try {
       const entityResponse = await fetch("/api/ai/extract-character-scenes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ script }),
+        body: JSON.stringify({ script: scriptSnapshot }),
       });
       const entityData = await entityResponse.json();
       if (!entityResponse.ok)
         throw new Error(entityData.error || "角色场景识别失败");
-      const fallback = fallbackEntities(script);
+      if (analysisRequestIds.current.get(projectId) !== requestId) return;
+      const fallback = fallbackEntities(scriptSnapshot);
       const nextCharacters: Character[] = (entityData.characters || []).map(
         (item: Partial<Character> & { ageGroup?: string }, index: number) => ({
           id:
@@ -1046,16 +1123,12 @@ export default function AutoStudio() {
           image: sceneSeed[index % sceneSeed.length].image,
         }),
       );
-      setCharacters(
-        nextCharacters.length ? nextCharacters : fallback.characters,
-      );
-      setScenes(nextScenes.length ? nextScenes : fallback.scenes);
       const sourceCharacters = nextCharacters.length
         ? nextCharacters
         : fallback.characters;
       const sourceScenes = nextScenes.length ? nextScenes : fallback.scenes;
       const nextShots = scriptShotsFromText(
-        script,
+        scriptSnapshot,
         sourceCharacters,
         sourceScenes,
       );
@@ -1069,7 +1142,7 @@ export default function AutoStudio() {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                script,
+                script: scriptSnapshot,
                 sceneNames: sourceScenes.map((scene) => scene.name),
                 sceneCatalog: sourceScenes.map((scene) => ({
                   name: scene.name,
@@ -1112,22 +1185,48 @@ export default function AutoStudio() {
           // 镜头补充失败时保留本地分镜，用户仍可手动填写镜头描述。
         }
       }
-      if (enrichedShots.length) setShots(enrichedShots);
+      if (analysisRequestIds.current.get(projectId) !== requestId) return;
+      const resultShots = enrichedShots.length ? enrichedShots : nextShots;
+      commitProjectAnalysis(
+        projectId,
+        sourceCharacters,
+        sourceScenes,
+        resultShots,
+      );
+      if (!isCurrentProject(projectId)) return;
       setNotice(
-        `识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${enrichedShots.length || shots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由 DeepSeek 补充" : ""}`,
+        `识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${resultShots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由 DeepSeek 补充" : ""}`,
       );
       setTab("storyboard");
     } catch (analyzeError) {
-      const fallback = fallbackEntities(script);
-      setCharacters(fallback.characters);
-      setScenes(fallback.scenes);
-      setShots(fallbackShots(script, fallback.characters, fallback.scenes));
-      setNotice("AI 服务暂不可用，已用本地规则完成基础识别，可继续编辑");
-      setError(
-        analyzeError instanceof Error ? analyzeError.message : "AI 识别失败",
+      if (analysisRequestIds.current.get(projectId) !== requestId) return;
+      const fallback = fallbackEntities(scriptSnapshot);
+      const fallbackShotsResult = fallbackShots(
+        scriptSnapshot,
+        fallback.characters,
+        fallback.scenes,
       );
+      commitProjectAnalysis(
+        projectId,
+        fallback.characters,
+        fallback.scenes,
+        fallbackShotsResult,
+      );
+      if (isCurrentProject(projectId)) {
+        setNotice("AI 服务暂不可用，已用本地规则完成基础识别，可继续编辑");
+        setError(
+          analyzeError instanceof Error ? analyzeError.message : "AI 识别失败",
+        );
+      }
     } finally {
-      setAnalyzing(false);
+      if (analysisRequestIds.current.get(projectId) === requestId) {
+        analysisRequestIds.current.delete(projectId);
+        setAnalyzingProjects((current) => {
+          const next = { ...current };
+          delete next[projectId];
+          return next;
+        });
+      }
     }
   }
 
@@ -1577,7 +1676,7 @@ export default function AutoStudio() {
   }
 
   function applyProject(project: StudioProject) {
-    setActiveProjectId(project.id);
+    activateProject(project.id);
     setTitle(project.title);
     setScript(project.script);
     setCharacters(project.characters);
@@ -1896,7 +1995,7 @@ export default function AutoStudio() {
                 >
                   <div className="auto-upload-icon">↥</div>
                   <strong>
-                    {uploading ? (
+                    {uploadingProjects[activeProjectId] ? (
                       <>
                         <span className="auto-button-spinner" aria-hidden="true" />
                         正在解析剧本...
@@ -1918,10 +2017,10 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-primary-button"
-                    disabled={analyzing || !script.trim()}
+                    disabled={Boolean(analyzingProjects[activeProjectId]) || !script.trim()}
                     onClick={() => void analyzeScript()}
                   >
-                    {analyzing ? (
+                    {analyzingProjects[activeProjectId] ? (
                       <>
                         <span className="auto-button-spinner" aria-hidden="true" />
                         AI 识别中...
