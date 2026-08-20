@@ -131,6 +131,65 @@ type StudioProject = {
   updatedAt: string;
 };
 
+type LoadingImageProps = {
+  src?: string;
+  alt: string;
+};
+
+function LoadingImage({ src, alt }: LoadingImageProps) {
+  const normalizedSrc = typeof src === "string" ? src.trim() : "";
+  const [settledSrc, setSettledSrc] = useState("");
+  const loading = Boolean(normalizedSrc) && settledSrc !== normalizedSrc;
+
+  useEffect(() => {
+    if (!normalizedSrc) setSettledSrc("");
+  }, [normalizedSrc]);
+
+  return (
+    <div className="auto-image-loading" aria-busy={loading}>
+      {loading && <span className="result-spinner auto-media-spinner" aria-hidden="true" />}
+      {normalizedSrc ? (
+        <img
+          src={normalizedSrc}
+          alt={alt}
+          onLoad={() => setSettledSrc(normalizedSrc)}
+          onError={() => setSettledSrc(normalizedSrc)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+type LoadingVideoProps = {
+  src: string;
+};
+
+function LoadingVideo({ src }: LoadingVideoProps) {
+  const normalizedSrc = src.trim();
+  const [settledSrc, setSettledSrc] = useState("");
+  const loading = Boolean(normalizedSrc) && settledSrc !== normalizedSrc;
+
+  useEffect(() => {
+    if (!normalizedSrc) setSettledSrc("");
+  }, [normalizedSrc]);
+
+  return (
+    <div className={`result-video-frame ${loading ? "is-loading" : ""}`}>
+      {loading && <span className="result-spinner auto-media-spinner" aria-hidden="true" />}
+      {normalizedSrc ? (
+        <video
+          src={normalizedSrc}
+          controls
+          playsInline
+          onLoadedData={() => setSettledSrc(normalizedSrc)}
+          onCanPlay={() => setSettledSrc(normalizedSrc)}
+          onError={() => setSettledSrc(normalizedSrc)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
@@ -1707,7 +1766,14 @@ export default function AutoStudio() {
                 >
                   <div className="auto-upload-icon">↥</div>
                   <strong>
-                    {uploading ? "正在解析剧本..." : "点击上传剧本文件"}
+                    {uploading ? (
+                      <>
+                        <span className="auto-button-spinner" aria-hidden="true" />
+                        正在解析剧本...
+                      </>
+                    ) : (
+                      "点击上传剧本文件"
+                    )}
                   </strong>
                   <span>也可以直接把剧本拖进这里</span>
                 </div>
@@ -1725,7 +1791,14 @@ export default function AutoStudio() {
                     disabled={analyzing || !script.trim()}
                     onClick={() => void analyzeScript()}
                   >
-                    {analyzing ? "AI 识别中..." : "✦ 识别角色与场景"}
+                    {analyzing ? (
+                      <>
+                        <span className="auto-button-spinner" aria-hidden="true" />
+                        AI 识别中...
+                      </>
+                    ) : (
+                      "✦ 识别角色与场景"
+                    )}
                   </button>
                 </div>
               </div>
@@ -1802,7 +1875,7 @@ export default function AutoStudio() {
                   onClick={() => setSelectedCharacter(character)}
                 >
                   <div className="auto-character-image">
-                    <img src={character.image} alt={character.name} />
+                    <LoadingImage src={character.image} alt={character.name} />
                     <span>{character.role}</span>
                     <button
                       type="button"
@@ -1857,7 +1930,7 @@ export default function AutoStudio() {
                   onClick={() => setSelectedScene(scene)}
                 >
                   <div className="auto-scene-image">
-                    <img src={scene.image} alt={scene.name} />
+                    <LoadingImage src={scene.image} alt={scene.name} />
                     <span>{scene.time}</span>
                   </div>
                   <div className="auto-card-copy">
@@ -2000,7 +2073,7 @@ export default function AutoStudio() {
                             className="table-scene"
                             onClick={() => scene && setSelectedScene(scene)}
                           >
-                            <img src={scene?.image} alt="" />
+                            <LoadingImage src={scene?.image} alt="" />
                             <span>{scene?.name || "未命名"}</span>
                           </button>
                         </td>
@@ -2014,7 +2087,7 @@ export default function AutoStudio() {
                                 onClick={() => setSelectedCharacter(character)}
                                 title={character.name}
                               >
-                                <img src={character.image} alt="" />
+                                <LoadingImage src={character.image} alt="" />
                                 <span>{character.name}</span>
                               </button>
                             ))}
@@ -2079,13 +2152,7 @@ export default function AutoStudio() {
                             {shot.status === "ready" && shot.videoUrl ? (
                               <>
                                 <div className="result-media">
-                                  <div className="result-video-frame">
-                                    <video
-                                      src={shot.videoUrl}
-                                      controls
-                                      playsInline
-                                    />
-                                  </div>
+                                  <LoadingVideo src={shot.videoUrl} />
                                   <div className="result-actions">
                                     <button
                                       type="button"
@@ -2298,7 +2365,7 @@ export default function AutoStudio() {
             <div className="auto-drawer-body">
               <label className="drawer-image-field">
                 <span>角色形象</span>
-                <img src={selectedCharacter.image} alt="" />
+                <LoadingImage src={selectedCharacter.image} alt="" />
                 <input
                   type="file"
                   accept="image/*"
@@ -2441,7 +2508,7 @@ export default function AutoStudio() {
             <div className="auto-drawer-body">
               <label className="drawer-image-field">
                 <span>场景基准图</span>
-                <img src={selectedScene.image} alt="" />
+                <LoadingImage src={selectedScene.image} alt="" />
                 <input
                   type="file"
                   accept="image/*"
@@ -2554,7 +2621,7 @@ export default function AutoStudio() {
             <div className="auto-drawer-body">
               <label className="drawer-image-field">
                 <span>角色形象</span>
-                <img src={selectedCharacter.image} alt="" />
+                <LoadingImage src={selectedCharacter.image} alt="" />
                 <input
                   type="file"
                   accept="image/*"
@@ -2591,9 +2658,14 @@ export default function AutoStudio() {
                   disabled={Boolean(imageGenerating)}
                   onClick={() => void generateCharacterSheet()}
                 >
-                  {imageGenerating === `character-sheet:${selectedCharacter.id}`
-                    ? "四视图生成中..."
-                    : "AI生成四视图"}
+                  {imageGenerating === `character-sheet:${selectedCharacter.id}` ? (
+                    <>
+                      <span className="auto-button-spinner" aria-hidden="true" />
+                      四视图生成中...
+                    </>
+                  ) : (
+                    "AI生成四视图"
+                  )}
                 </button>
                 <button
                   type="button"
@@ -2601,9 +2673,14 @@ export default function AutoStudio() {
                   disabled={Boolean(imageGenerating)}
                   onClick={() => void generateCharacterTextImage()}
                 >
-                  {imageGenerating === `character-text:${selectedCharacter.id}`
-                    ? "文生图中..."
-                    : "AI文生图"}
+                  {imageGenerating === `character-text:${selectedCharacter.id}` ? (
+                    <>
+                      <span className="auto-button-spinner" aria-hidden="true" />
+                      文生图中...
+                    </>
+                  ) : (
+                    "AI文生图"
+                  )}
                 </button>
               </div>
               <label>
@@ -2737,7 +2814,7 @@ export default function AutoStudio() {
             <div className="auto-drawer-body">
               <label className="drawer-image-field">
                 <span>场景基准图</span>
-                <img src={selectedScene.image} alt="" />
+                <LoadingImage src={selectedScene.image} alt="" />
                 <input
                   type="file"
                   accept="image/*"
@@ -2773,9 +2850,14 @@ export default function AutoStudio() {
                   disabled={Boolean(imageGenerating)}
                   onClick={() => void generateSceneImage()}
                 >
-                  {imageGenerating === `scene:${selectedScene.id}`
-                    ? "场景生成中..."
-                    : "AI生成场景"}
+                  {imageGenerating === `scene:${selectedScene.id}` ? (
+                    <>
+                      <span className="auto-button-spinner" aria-hidden="true" />
+                      场景生成中...
+                    </>
+                  ) : (
+                    "AI生成场景"
+                  )}
                 </button>
               </div>
               <label>
