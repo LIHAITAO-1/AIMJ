@@ -123,7 +123,9 @@
 .table-scene:has(img[src^="/styles/"])::before,
 .cast-chip:has(img[src^="/styles/"])::before,
 .drawer-image-field:has(img[src^="/styles/"])::after { display: none; content: ""; }
-.auto-media-spinner { box-sizing: border-box; width: 54px; height: 54px; border-width: 4px; border-color: rgba(69,164,181,.22); border-top-color: rgba(69,164,181,.64); }
+.auto-media-spinner { box-sizing: border-box; width: 54px; height: 54px; border-width: 4px; border-color: rgba(69,164,181,.22); border-top-color: rgba(69,164,181,.64); animation: auto-media-spin .8s linear infinite; }
+/* 媒体加载圈每帧都保留居中位移，避免旋转动画覆盖定位导致圆心漂移。 */
+@keyframes auto-media-spin { to { transform: translate(-50%, -50%) rotate(360deg); } }
 .auto-quick-config label { font-size: 12px; }.auto-queue-summary, .auto-settings-status { font-size: 12px; }.model-option small { font-size: 11px; }.model-option em { font-size: 10px; }.settings-fields p { font-size: 11px; }
 .auto-page-context { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 18px; }.auto-page-context .auto-eyebrow { margin-bottom: 0; }.auto-page-context p { margin: 0; color: #8ba0ac; font-size: 12px; }
 .auto-top-actions { flex-wrap: wrap; }
