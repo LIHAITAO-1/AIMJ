@@ -134,6 +134,12 @@ type StudioProject = {
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
+const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
+  const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
+  return /^[A-Za-z0-9_-]{20,160}$/.test(configured)
+    ? configured
+    : "ws-40c6094c-18a3-4d67-b66e-22380723efbe";
+})();
 
 // 数据库连接异常时及时结束请求，避免阻塞本地项目的加载和保存。
 async function fetchAutoProjects(
@@ -154,25 +160,19 @@ async function fetchAutoProjects(
 
 function getAutoWorkspaceKey(): string {
   const url = new URL(window.location.href);
-  const urlKey = url.searchParams.get("workspace")?.trim() || "";
-  let storedKey = "";
   try {
-    storedKey =
-      window.localStorage.getItem(WORKSPACE_STORAGE_KEY)?.trim() || "";
+    window.localStorage.setItem(
+      WORKSPACE_STORAGE_KEY,
+      AUTO_PUBLIC_WORKSPACE_KEY,
+    );
   } catch {
-    // 本地存储不可用时仍使用 URL 中的工作区令牌。
+    // 本地存储不可用时仍使用固定的公开工作区令牌。
   }
-  const key = urlKey || storedKey || `ws-${window.crypto.randomUUID()}`;
-  try {
-    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, key);
-  } catch {
-    // URL 中保留令牌，确保清理本地缓存后仍可恢复服务器项目。
-  }
-  if (urlKey !== key) {
-    url.searchParams.set("workspace", key);
+  if (url.searchParams.get("workspace") !== AUTO_PUBLIC_WORKSPACE_KEY) {
+    url.searchParams.set("workspace", AUTO_PUBLIC_WORKSPACE_KEY);
     window.history.replaceState(null, "", url.toString());
   }
-  return key;
+  return AUTO_PUBLIC_WORKSPACE_KEY;
 }
 
 const SAMPLE_SCRIPT = `# 第一季分镜剧本（第1-20集）
