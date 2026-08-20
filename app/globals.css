@@ -21,7 +21,7 @@
 }
 
 /* 分镜生成结果使用独立的横向操作区，并按视频自身比例展示预览。 */
-.auto-storyboard-table .result-box { display: flex; min-height: 80px; flex-direction: column; align-items: stretch; gap: 5px; padding: 6px; }
+.auto-storyboard-table .result-box { display: flex; min-height: 130px; height: 130px; flex-direction: column; align-items: stretch; gap: 5px; padding: 6px; box-sizing: border-box; }
 .auto-storyboard-table .result-status { display: flex; align-items: center; min-width: 0; gap: 7px; }
 .result-status > div { min-width: 0; }
 .result-status > strong, .result-status > div > strong { display: block; color: #5a7b88; font-size: 12px; }
@@ -29,12 +29,12 @@
 .auto-storyboard-table .result-actions { display: flex; gap: 4px; margin-top: auto; }
 .auto-storyboard-table .result-actions button { min-width: 0; min-height: 22px; flex: 1 1 auto; padding: 0 5px; border: 1px solid #d5e5eb; border-radius: 5px; color: #4d8a9d; background: white; cursor: pointer; font-size: 11px; white-space: nowrap; }
 .auto-storyboard-table .result-actions button:hover { border-color: #8bc1cd; background: #eef9fa; }
-.auto-storyboard-table .result-media { display: flex; min-width: 0; align-items: center; gap: 6px; }
+.auto-storyboard-table .result-media { display: flex; min-width: 0; height: 100%; align-items: center; gap: 6px; }
 .auto-storyboard-table .result-media .result-video-frame { min-width: 0; flex: 1 1 auto; margin: 0; }
 .auto-storyboard-table .result-media .result-actions { width: 68px; flex: 0 0 68px; flex-direction: column; margin-top: 0; }
 .auto-storyboard-table .result-media .result-actions button { width: 100%; flex: none; }
-.auto-storyboard-table .result-video-frame { position: relative; display: flex; width: 100%; max-width: 100%; height: 91px; max-height: 91px; align-items: center; justify-content: center; overflow: hidden; margin: 0 auto; border-radius: 5px; background: #102d3d; }
-.auto-storyboard-table .result-box video { display: block; width: 100%; max-width: 100%; height: 91px; max-height: 91px; object-fit: contain; background: #102d3d; }
+.auto-storyboard-table .result-video-frame { position: relative; display: flex; width: 100%; max-width: 100%; height: 100%; max-height: 100%; align-items: center; justify-content: center; overflow: hidden; margin: 0 auto; border-radius: 5px; background: #102d3d; }
+.auto-storyboard-table .result-box video { display: block; width: 100%; max-width: 100%; height: 100%; max-height: 100%; object-fit: contain; background: #102d3d; }
 .auto-image-loading { display: contents; }
 .auto-image-loading .auto-media-spinner, .result-video-frame .auto-media-spinner { position: absolute; z-index: 3; top: 50%; right: auto; bottom: auto; left: 50%; transform: translate(-50%, -50%); pointer-events: none; }
 .auto-button-spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -2px; animation: auto-spin .8s linear infinite; }
@@ -125,7 +125,8 @@
 .auto-quick-config { display: flex; align-items: center; gap: 19px; margin-bottom: 15px; padding: 12px 15px; border: 1px solid #dbe7ec; border-radius: 9px; background: #fff; }.auto-quick-config label { display: flex; align-items: center; gap: 7px; color: #8aa0ac; font-size: 10px; white-space: nowrap; }.auto-quick-config select { min-height: 31px; padding: 0 9px; color: #3f697b; font-size: 11px; }.auto-toggle-label { margin-left: auto; }.auto-toggle { position: relative; width: 34px; height: 19px; border: 0; border-radius: 999px; background: #ccd9de; cursor: pointer; }.auto-toggle i { position: absolute; top: 3px; left: 3px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: transform .15s; }.auto-toggle.is-on { background: #48a481; }.auto-toggle.is-on i { transform: translateX(15px); }.auto-queue-summary { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: #709184; font-size: 10px; }
 .auto-table-shell { max-height: calc(100vh - 277px); min-height: 460px; overflow: auto; border: 1px solid #d6e4ea; border-radius: 11px; background: #fff; box-shadow: 0 9px 23px rgba(48,92,115,.05); scrollbar-color: #9dc4d1 #eef5f7; scrollbar-width: thin; }.auto-table-shell::-webkit-scrollbar { width: 10px; height: 10px; }.auto-table-shell::-webkit-scrollbar-track { background: #eef5f7; }.auto-table-shell::-webkit-scrollbar-thumb { border: 2px solid #eef5f7; border-radius: 8px; background: #9dc4d1; }.auto-storyboard-table { width: 1760px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 11px; }.auto-storyboard-table th { position: sticky; top: 0; z-index: 2; height: 43px; padding: 0 12px; border-bottom: 1px solid #dbe7ec; color: #7894a2; background: #f7fbfc; font-size: 10px; font-weight: 700; text-align: left; white-space: nowrap; }.auto-storyboard-table td { height: 144px; padding: 12px; border-bottom: 1px solid #e8eff2; vertical-align: top; color: #638090; background: #fff; }.auto-storyboard-table tbody tr:hover td { background: #fbfeff; }.col-number { width: 65px; text-align: center!important; }.col-scene-no { width: 92px; }.col-time { width: 105px; }.col-scene { width: 158px; }.col-cast { width: 194px; }.col-story { width: 360px; }.col-duration { width: 85px; }.col-continuity { width: 100px; }.col-result { width: 300px; }.shot-number { display: inline-grid; width: 31px; height: 31px; place-items: center; border-radius: 8px; color: #377d98; background: #eaf6f8; font-family: Georgia, serif; font-size: 13px; }.col-scene-no strong { display: block; color: #315c70; font-size: 12px; }.col-scene-no small, .col-continuity small { display: block; margin-top: 6px; color: #a0b0b8; font-size: 9px; }.time-badge { color: #5f8b9c; background: #f0f7f8; white-space: nowrap; }.table-scene { display: flex; align-items: center; gap: 8px; border: 0; color: #426d7e; background: none; cursor: pointer; font-size: 11px; font-weight: 650; }.table-scene img { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; }.cast-list { display: flex; flex-wrap: wrap; gap: 6px; }.cast-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 5px 3px 3px; border: 1px solid #dfebef; border-radius: 999px; color: #5e8190; background: #fbfdfe; cursor: pointer; font-size: 9px; }.cast-chip:hover { border-color: #8dbecb; }.cast-chip img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }.col-story textarea { width: 100%; height: 48px; padding: 0; border: 0; outline: 0; resize: none; color: #547180; background: transparent; font: inherit; line-height: 1.55; }.camera-line { overflow: hidden; margin-top: 7px; color: #9aaeb8; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }.col-duration select, .col-continuity select { min-height: 29px; padding: 0 6px; border: 1px solid #d9e7ec; border-radius: 6px; color: #608191; background: #fbfdfe; font-size: 10px; }.col-continuity select:disabled { color: #a9b9c0; background: #f5f8f9; }.result-box { display: grid; grid-template-columns: 30px 1fr auto; align-items: center; gap: 5px 8px; min-height: 93px; padding: 8px; border: 1px solid #e1ebef; border-radius: 8px; background: #fbfdfe; }.result-box > strong { color: #5a7b88; font-size: 10px; }.result-box > small { grid-column: 2 / -1; overflow: hidden; color: #9baeb7; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }.result-box > button { min-height: 24px; padding: 0 7px; border: 1px solid #d5e5eb; border-radius: 5px; color: #4d8a9d; background: white; cursor: pointer; font-size: 9px; }.result-box > button:hover { border-color: #8bc1cd; background: #eef9fa; }.result-box video { grid-column: 1 / -1; width: 100%; max-height: 92px; border-radius: 5px; background: #102d3d; }.result-box.is-ready { border-color: #bfe3d4; background: #f5fcf8; }.result-box.is-failed { border-color: #f0ced5; background: #fff7f8; }.result-box.is-failed > strong { color: #b35569; }.result-spinner { display: inline-block; width: 18px; height: 18px; border: 2px solid #cce4e8; border-top-color: #45a4b5; border-radius: 50%; animation: auto-spin .8s linear infinite; }.result-placeholder { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 6px; color: #7cabb6; background: #edf7f8; font-size: 11px; }@keyframes auto-spin { to { transform: rotate(360deg); } }
 /* 分镜表采用紧凑列宽，镜头列固定为剧情列的 40%。 */
-.auto-storyboard-table { width: 1400px; font-size: 12px; }
+/* 可编辑区域和生成结果填满行高，避免单元格底部出现无法使用的空白。 */
+.auto-storyboard-table { width: 1540px; min-height: 100%; font-size: 12px; }
 .auto-storyboard-table th { height: 38px; padding: 0 5px; font-size: 12px; }
 .auto-storyboard-table td { height: 142px; padding: 6px 5px; font-size: 13px; }
 .col-number { width: 52px; }
@@ -137,7 +138,7 @@
 .col-story { width: 360px; }
 .col-duration { width: 68px; }
 .col-continuity { width: 82px; }
-.col-result { width: 240px; }
+.col-result { width: 312px; }
 .col-scene-no strong { font-size: 13px; }
 .col-scene-no small, .col-continuity small { margin-top: 4px; font-size: 10px; }
 .table-scene { width: 100%; gap: 4px; font-size: 12px; text-align: left; }
@@ -147,10 +148,10 @@
 .cast-chip { width: 100%; min-width: 0; gap: 3px; padding: 1px 3px 1px 1px; font-size: 12px; }
 .cast-chip img { flex: none; width: 20px; height: 20px; }
 .cast-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.col-camera textarea, .col-story textarea { width: 100%; height: 96px; padding: 0; border: 0; outline: 0; resize: none; color: #547180; background: transparent; font: inherit; line-height: 1.45; font-size: 13px; }
+.col-camera textarea, .col-story textarea { width: 100%; height: 130px; padding: 0; border: 0; outline: 0; resize: none; color: #547180; background: transparent; font: inherit; line-height: 1.45; font-size: 13px; }
 .col-camera textarea::placeholder { color: #a6b7be; }
 .col-duration select, .col-continuity select { min-height: 28px; padding: 0 4px; font-size: 12px; }
-.result-box { gap: 4px 6px; min-height: 80px; padding: 6px; }
+.result-box { gap: 4px 6px; min-height: 130px; height: 130px; padding: 6px; box-sizing: border-box; }
 .result-box > strong { font-size: 12px; }
 .result-box > small { font-size: 11px; }
 .result-box > button { min-height: 22px; padding: 0 5px; font-size: 11px; }
