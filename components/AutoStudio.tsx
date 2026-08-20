@@ -15,6 +15,8 @@ type Character = {
   description: string;
   backstory: string;
   image: string;
+  referenceImage?: string;
+  style?: string;
 };
 
 type Scene = {
@@ -23,7 +25,23 @@ type Scene = {
   time: string;
   description: string;
   image: string;
+  style?: string;
 };
+
+const IMAGE_STYLE_PRESETS = [
+  { value: "cinematic-realistic", label: "电影写实", prompt: "电影级写实风格，真实人物与真实材质，电影布光，细腻皮肤纹理，统一的视觉连续性" },
+  { value: "pixel-art", label: "像素风", prompt: "精致像素艺术风格，清晰像素边缘，复古游戏色彩，统一像素比例" },
+  { value: "miyazaki-anime", label: "宫崎骏动漫风", prompt: "温暖手绘动画风格，柔和自然光，细腻背景，富有想象力的日式动画质感" },
+  { value: "ink-wash", label: "国风水墨", prompt: "中国水墨画风格，留白构图，墨色层次，东方审美，简洁而有意境" },
+  { value: "3d-animation", label: "3D动画", prompt: "高质量3D动画风格，立体建模，柔和材质，清晰轮廓，统一角色比例" },
+  { value: "comic-illustration", label: "漫画插画", prompt: "精致漫画插画风格，清晰线稿，丰富色彩，戏剧化构图，统一角色设定" },
+] as const;
+
+const DEFAULT_IMAGE_STYLE = IMAGE_STYLE_PRESETS[0].value;
+
+function stylePromptFor(value?: string) {
+  return IMAGE_STYLE_PRESETS.find((item) => item.value === value)?.prompt || IMAGE_STYLE_PRESETS[0].prompt;
+}
 
 type Shot = {
   id: string;
@@ -310,8 +328,18 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
   if (!value || typeof value !== "object") return null;
   const source = value as Partial<StudioProject>;
   const fallback = makeEmptyProject(typeof source.id === "string" ? source.id : `project-${Date.now()}-${index}`);
-  const characters = Array.isArray(source.characters) ? source.characters.filter(Boolean) as Character[] : [];
-  const scenes = Array.isArray(source.scenes) ? source.scenes.filter(Boolean) as Scene[] : [];
+  const characters = Array.isArray(source.characters) ? source.characters.filter(Boolean).map((value) => {
+    const item = value as Partial<Character>;
+    return {
+      ...item,
+      style: typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE,
+      referenceImage: typeof item.referenceImage === "string" ? item.referenceImage : item.image,
+    } as Character;
+  }) : [];
+  const scenes = Array.isArray(source.scenes) ? source.scenes.filter(Boolean).map((value) => {
+    const item = value as Partial<Scene>;
+    return { ...item, style: typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE } as Scene;
+  }) : [];
   const shots = Array.isArray(source.shots) ? source.shots.filter(Boolean).map((shot) => {
     const item = shot as Partial<Shot>;
     return {
@@ -365,11 +393,12 @@ export default function AutoStudio() {
   const [activeProjectId, setActiveProjectId] = useState("project-super-memory");
   const [title, setTitle] = useState("超人记忆");
   const [script, setScript] = useState(SAMPLE_SCRIPT);
-  const [characters, setCharacters] = useState(characterSeed);
-  const [scenes, setScenes] = useState(sceneSeed);
+  const [characters, setCharacters] = useState<Character[]>(() => characterSeed.map((item) => ({ ...item, style: DEFAULT_IMAGE_STYLE, referenceImage: item.image })));
+  const [scenes, setScenes] = useState<Scene[]>(() => sceneSeed.map((item) => ({ ...item, style: DEFAULT_IMAGE_STYLE })));
   const [shots, setShots] = useState(makeSeedShots);
   const [selectedCharacter, setSelectedCharacter] = useState<Character | null>(null);
   const [selectedScene, setSelectedScene] = useState<Scene | null>(null);
+  const [imageGenerating, setImageGenerating] = useState<string | null>(null);
   const [model, setModel] = useState<ModelKey>("h3");
   const [ratio, setRatio] = useState("9:16");
   const [autoDownload, setAutoDownload] = useState(true);
@@ -480,7 +509,7 @@ export default function AutoStudio() {
       }
       return next;
     });
-  }, [projectsHydrated, activeProjectId, title, script, characters, scenes, shots, model, ratio, autoDownload, inheritPreviousShot]);
+  }, [projectsHydrated, remoteHydrated, activeProjectId, title, script, characters, scenes, shots, model, ratio, autoDownload, inheritPreviousShot]);
 
   useEffect(() => {
     if (!storageError.current) return;
@@ -644,8 +673,8 @@ export default function AutoStudio() {
   function promptForShot(shot: Shot) {
     const scene = sceneMap.get(shot.sceneId);
     const cast = shot.characterIds.map((id) => characterMap.get(id)).filter(Boolean) as Character[];
-    const characterPrompt = cast.map((item) => `${item.name}：${item.description}`).join("；");
-    return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。${shot.camera ? `镜头：${shot.camera}。` : ""}${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}写实电影感，人物、服装、空间关系稳定，禁止新增未列出人物。`;
+    const characterPrompt = cast.map((item) => `${item.name}：${item.description}。视觉风格：${stylePromptFor(item.style)}`).join("；");
+    return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景风格：${stylePromptFor(scene?.style)}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。${shot.camera ? `镜头：${shot.camera}。` : ""}${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}人物、服装、空间关系稳定，禁止新增未列出人物。`;
   }
 
   async function pollVideo(id: string, provider: ModelKey): Promise<string> {
@@ -738,8 +767,8 @@ export default function AutoStudio() {
     try {
       const url = await compressImageToDataUrl(file);
       if (kind === "character") {
-        setCharacters((items) => items.map((item) => item.id === id ? { ...item, image: url } : item));
-        setSelectedCharacter((item) => item && item.id === id ? { ...item, image: url } : item);
+        setCharacters((items) => items.map((item) => item.id === id ? { ...item, image: url, referenceImage: url } : item));
+        setSelectedCharacter((item) => item && item.id === id ? { ...item, image: url, referenceImage: url } : item);
       } else {
         setScenes((items) => items.map((item) => item.id === id ? { ...item, image: url } : item));
         setSelectedScene((item) => item && item.id === id ? { ...item, image: url } : item);
@@ -747,6 +776,94 @@ export default function AutoStudio() {
       setNotice("图片已压缩并更新");
     } catch (imageError) {
       setError(imageError instanceof Error ? `图片上传失败：${imageError.message}` : "图片上传失败");
+    }
+  }
+
+  async function pollAutoImage(taskId: string): Promise<string> {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 2500));
+      const response = await fetch("/api/auto/images/result", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || "图片结果查询失败");
+      if (data.status === "failed") throw new Error(data.error || "图片生成失败");
+      if (data.status === "ready" && data.imageUrl) return String(data.imageUrl);
+    }
+    throw new Error("图片生成等待超时，请稍后重试");
+  }
+
+  async function requestAutoImage(body: { mode: "character-sheet" | "text2image"; prompt: string; referenceImageUrl?: string }) {
+    const response = await fetch("/api/auto/images", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok || !data.taskId) throw new Error(data.error || "图片任务提交失败");
+    return pollAutoImage(String(data.taskId));
+  }
+
+  async function generateCharacterSheet() {
+    const character = selectedCharacter;
+    if (!character || imageGenerating) return;
+    const source = character.referenceImage || character.image;
+    setImageGenerating(`character-sheet:${character.id}`);
+    setError("");
+    try {
+      const referenceImageUrl = await resolveReferenceImage(source);
+      if (!referenceImageUrl) throw new Error("请先上传角色参考图");
+      const image = await requestAutoImage({
+        mode: "character-sheet",
+        referenceImageUrl,
+        prompt: `${stylePromptFor(character.style)}。角色设定：${character.name}，${character.gender}，${character.age}，${character.role}。外貌与背景：${character.description}。人物经历：${character.backstory}。请严格保持参考图人物身份一致，生成脸部特写、正面全身、侧面全身、背面全身四视图角色设定图。四个视图使用同一人物、同一发型、同一服装和同一比例，白色干净背景，无文字。`,
+      });
+      setSelectedCharacter((item) => item && item.id === character.id ? { ...item, image } : item);
+      setNotice("角色四视图已生成，保存角色后会同步到项目");
+    } catch (generationError) {
+      setError(generationError instanceof Error ? generationError.message : "角色四视图生成失败");
+    } finally {
+      setImageGenerating(null);
+    }
+  }
+
+  async function generateCharacterTextImage() {
+    const character = selectedCharacter;
+    if (!character || imageGenerating) return;
+    setImageGenerating(`character-text:${character.id}`);
+    setError("");
+    try {
+      const image = await requestAutoImage({
+        mode: "text2image",
+        prompt: `${stylePromptFor(character.style)}。角色设定图：${character.name}，${character.gender}，${character.age}，${character.role}。${character.description}。${character.backstory}。单人全身正面站立，干净背景，无文字，无水印。`,
+      });
+      setSelectedCharacter((item) => item && item.id === character.id ? { ...item, image } : item);
+      setNotice("角色图片已生成，保存角色后会同步到项目");
+    } catch (generationError) {
+      setError(generationError instanceof Error ? generationError.message : "角色图片生成失败");
+    } finally {
+      setImageGenerating(null);
+    }
+  }
+
+  async function generateSceneImage() {
+    const scene = selectedScene;
+    if (!scene || imageGenerating) return;
+    setImageGenerating(`scene:${scene.id}`);
+    setError("");
+    try {
+      const image = await requestAutoImage({
+        mode: "text2image",
+        prompt: `${stylePromptFor(scene.style)}。场景名称：${scene.name}。时间与内外：${scene.time}。场景设定：${scene.description}。只生成空场景环境，不出现人物、脸、人体或文字，保持可用于分镜的稳定空间关系。`,
+      });
+      setSelectedScene((item) => item && item.id === scene.id ? { ...item, image } : item);
+      setNotice("场景图片已生成，保存场景后会同步到项目");
+    } catch (generationError) {
+      setError(generationError instanceof Error ? generationError.message : "场景图片生成失败");
+    } finally {
+      setImageGenerating(null);
     }
   }
 
@@ -824,8 +941,8 @@ export default function AutoStudio() {
           <div><div className="auto-breadcrumb">项目 / {title || "未命名剧本"}</div><h1>{tab === "script" ? "剧本" : tab === "characters" ? "角色" : tab === "scenes" ? "场景" : tab === "storyboard" ? "分镜" : "配置"}</h1></div>
           {(tab === "script" && projects.length > 1) || tab !== "script" ? <div className="auto-top-actions">
             {tab === "script" && <button type="button" className="auto-project-delete" onClick={() => deleteProject(activeProjectId)}>删除当前剧本</button>}
-            {tab === "characters" && <button type="button" className="auto-primary-button" onClick={() => setSelectedCharacter({ id: `character-${Date.now()}`, name: "新角色", gender: "未知", age: "未知", role: "剧本角色", description: "", backstory: "", image: "/styles/illustration/01.jpg" })}>＋ 新建角色</button>}
-            {tab === "scenes" && <button type="button" className="auto-primary-button" onClick={() => setSelectedScene({ id: `scene-${Date.now()}`, name: "新场景", time: "日 / 内", description: "", image: "/styles/illustration/02.jpg" })}>＋ 新建场景</button>}
+            {tab === "characters" && <button type="button" className="auto-primary-button" onClick={() => setSelectedCharacter({ id: `character-${Date.now()}`, name: "新角色", gender: "未知", age: "未知", role: "剧本角色", description: "", backstory: "", image: "/styles/illustration/01.jpg", referenceImage: "/styles/illustration/01.jpg", style: DEFAULT_IMAGE_STYLE })}>＋ 新建角色</button>}
+            {tab === "scenes" && <button type="button" className="auto-primary-button" onClick={() => setSelectedScene({ id: `scene-${Date.now()}`, name: "新场景", time: "日 / 内", description: "", image: "/styles/illustration/02.jpg", style: DEFAULT_IMAGE_STYLE })}>＋ 新建场景</button>}
             {tab === "storyboard" && <><button type="button" className="auto-outline-button" onClick={addShot}>＋ 新增镜头</button><button type="button" className="auto-outline-button" onClick={downloadAll}>全部下载 <span>{readyCount}</span></button><button type="button" className="auto-primary-button" onClick={() => void generateAll}>▶ 全部生成</button></>}
             {tab === "settings" && <span className="auto-settings-status"><span className="status-dot" /> 配置自动保存</span>}
           </div> : null}
@@ -846,6 +963,8 @@ export default function AutoStudio() {
 
       {selectedCharacter && <div className="auto-modal-backdrop" onClick={() => setSelectedCharacter(null)}><aside className="auto-drawer" onClick={(event) => event.stopPropagation()}><div className="auto-drawer-head"><div><span className="auto-eyebrow">CHARACTER PROFILE</span><h2>编辑角色</h2><p>修改角色信息，设定会同步到所有分镜</p></div><button type="button" onClick={() => setSelectedCharacter(null)}>×</button></div><div className="auto-drawer-body"><label className="drawer-image-field"><span>角色形象</span><img src={selectedCharacter.image} alt="" /><input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("character", selectedCharacter.id, file); }} /><small>点击上传替换图片</small></label><label>角色名称<input value={selectedCharacter.name} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, name: event.target.value })} /></label><div className="drawer-two-col"><label>性别<select value={selectedCharacter.gender} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, gender: event.target.value })}><option>男</option><option>女</option><option>未知</option></select></label><label>年龄<input value={selectedCharacter.age} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, age: event.target.value })} /></label></div><label>职业 / 身份<input value={selectedCharacter.role} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, role: event.target.value })} /></label><label>形象设定<textarea value={selectedCharacter.description} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, description: event.target.value })} /></label><label>人物小传<textarea value={selectedCharacter.backstory} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, backstory: event.target.value })} /></label></div><div className="auto-drawer-foot"><button type="button" className="auto-outline-button" onClick={() => setSelectedCharacter(null)}>取消</button><button type="button" className="auto-primary-button" onClick={() => { setCharacters((items) => items.some((item) => item.id === selectedCharacter.id) ? items.map((item) => item.id === selectedCharacter.id ? selectedCharacter : item) : [...items, selectedCharacter]); setSelectedCharacter(null); }}>保存角色</button></div></aside></div>}
       {selectedScene && <div className="auto-modal-backdrop" onClick={() => setSelectedScene(null)}><aside className="auto-drawer" onClick={(event) => event.stopPropagation()}><div className="auto-drawer-head"><div><span className="auto-eyebrow">SCENE PROFILE</span><h2>编辑场景</h2><p>保持多个镜头中的空间和光线一致</p></div><button type="button" onClick={() => setSelectedScene(null)}>×</button></div><div className="auto-drawer-body"><label className="drawer-image-field"><span>场景基准图</span><img src={selectedScene.image} alt="" /><input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("scene", selectedScene.id, file); }} /><small>点击上传替换图片</small></label><label>场景名称<input value={selectedScene.name} onChange={(event) => setSelectedScene({ ...selectedScene, name: event.target.value })} /></label><label>时间 / 内外<select value={selectedScene.time} onChange={(event) => setSelectedScene({ ...selectedScene, time: event.target.value })}><option>日 / 内</option><option>日 / 外</option><option>夜 / 内</option><option>夜 / 外</option><option>黄昏 / 外</option></select></label><label>场景设定<textarea className="drawer-large-textarea" value={selectedScene.description} onChange={(event) => setSelectedScene({ ...selectedScene, description: event.target.value })} /></label><div className="auto-note-box"><span>⌁</span><p>该设定会作为场景提示词，随每个关联分镜一起发送给视频模型。</p></div></div><div className="auto-drawer-foot"><button type="button" className="auto-outline-button" onClick={() => setSelectedScene(null)}>取消</button><button type="button" className="auto-primary-button" onClick={() => { setScenes((items) => items.some((item) => item.id === selectedScene.id) ? items.map((item) => item.id === selectedScene.id ? selectedScene : item) : [...items, selectedScene]); setSelectedScene(null); }}>保存场景</button></div></aside></div>}
+      {selectedCharacter && <div className="auto-modal-backdrop auto-ai-drawer-layer" onClick={() => setSelectedCharacter(null)}><aside className="auto-drawer" onClick={(event) => event.stopPropagation()}><div className="auto-drawer-head"><div><span className="auto-eyebrow">CHARACTER PROFILE</span><h2>编辑角色</h2><p>上传参考图后可生成角色四视图，也可以直接使用文生图工作流。</p></div><button type="button" onClick={() => setSelectedCharacter(null)}>×</button></div><div className="auto-drawer-body"><label className="drawer-image-field"><span>角色形象</span><img src={selectedCharacter.image} alt="" /><input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("character", selectedCharacter.id, file); }} /><small>点击上传或替换参考图</small></label><label>图片风格<select value={selectedCharacter.style || DEFAULT_IMAGE_STYLE} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, style: event.target.value })}>{IMAGE_STYLE_PRESETS.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select></label><div className="drawer-ai-actions"><button type="button" className="auto-primary-button" disabled={Boolean(imageGenerating)} onClick={() => void generateCharacterSheet()}>{imageGenerating === `character-sheet:${selectedCharacter.id}` ? "四视图生成中..." : "AI生成四视图"}</button><button type="button" className="auto-outline-button" disabled={Boolean(imageGenerating)} onClick={() => void generateCharacterTextImage()}>{imageGenerating === `character-text:${selectedCharacter.id}` ? "文生图中..." : "AI文生图"}</button></div><label>角色名称<input value={selectedCharacter.name} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, name: event.target.value })} /></label><div className="drawer-two-col"><label>性别<select value={selectedCharacter.gender} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, gender: event.target.value })}><option>男</option><option>女</option><option>未知</option></select></label><label>年龄<input value={selectedCharacter.age} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, age: event.target.value })} /></label></div><label>职业 / 身份<input value={selectedCharacter.role} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, role: event.target.value })} /></label><label>形象设定<textarea value={selectedCharacter.description} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, description: event.target.value })} /></label><label>人物小传<textarea value={selectedCharacter.backstory} onChange={(event) => setSelectedCharacter({ ...selectedCharacter, backstory: event.target.value })} /></label></div><div className="auto-drawer-foot"><button type="button" className="auto-outline-button" onClick={() => setSelectedCharacter(null)}>取消</button><button type="button" className="auto-primary-button" onClick={() => { setCharacters((items) => items.some((item) => item.id === selectedCharacter.id) ? items.map((item) => item.id === selectedCharacter.id ? selectedCharacter : item) : [...items, selectedCharacter]); setSelectedCharacter(null); }}>保存角色</button></div></aside></div>}
+      {selectedScene && <div className="auto-modal-backdrop auto-ai-drawer-layer" onClick={() => setSelectedScene(null)}><aside className="auto-drawer" onClick={(event) => event.stopPropagation()}><div className="auto-drawer-head"><div><span className="auto-eyebrow">SCENE PROFILE</span><h2>编辑场景</h2><p>生成场景图后会同步到所有关联分镜，保持空间和光线一致。</p></div><button type="button" onClick={() => setSelectedScene(null)}>×</button></div><div className="auto-drawer-body"><label className="drawer-image-field"><span>场景基准图</span><img src={selectedScene.image} alt="" /><input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("scene", selectedScene.id, file); }} /><small>点击上传或替换场景图</small></label><label>图片风格<select value={selectedScene.style || DEFAULT_IMAGE_STYLE} onChange={(event) => setSelectedScene({ ...selectedScene, style: event.target.value })}>{IMAGE_STYLE_PRESETS.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select></label><div className="drawer-ai-actions"><button type="button" className="auto-primary-button" disabled={Boolean(imageGenerating)} onClick={() => void generateSceneImage()}>{imageGenerating === `scene:${selectedScene.id}` ? "场景生成中..." : "AI生成场景"}</button></div><label>场景名称<input value={selectedScene.name} onChange={(event) => setSelectedScene({ ...selectedScene, name: event.target.value })} /></label><label>时间 / 内外<select value={selectedScene.time} onChange={(event) => setSelectedScene({ ...selectedScene, time: event.target.value })}><option>日 / 内</option><option>日 / 外</option><option>夜 / 内</option><option>夜 / 外</option><option>黄昏 / 外</option></select></label><label>场景设定<textarea className="drawer-large-textarea" value={selectedScene.description} onChange={(event) => setSelectedScene({ ...selectedScene, description: event.target.value })} /></label><div className="auto-note-box"><span>ⓘ</span><p>生成的场景图会作为关联分镜的参考图发送给视频工作流。</p></div></div><div className="auto-drawer-foot"><button type="button" className="auto-outline-button" onClick={() => setSelectedScene(null)}>取消</button><button type="button" className="auto-primary-button" onClick={() => { setScenes((items) => items.some((item) => item.id === selectedScene.id) ? items.map((item) => item.id === selectedScene.id ? selectedScene : item) : [...items, selectedScene]); setSelectedScene(null); }}>保存场景</button></div></aside></div>}
     </div>
   );
 }

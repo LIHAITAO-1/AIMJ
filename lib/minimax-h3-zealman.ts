@@ -365,3 +365,135 @@ export async function fetchZealmanH3Output(taskId: string, filename: string, sub
   const url = new URL(video.url, getBaseUrl());
   return fetch(url, { cache: "no-store", headers: range ? { Range: range } : undefined });
 }
+
+export type ZealmanImageWorkflowMode = "character-sheet" | "text2image";
+
+export type ZealmanImageSubmitResult = {
+  raw: unknown;
+  taskId: string | null;
+  error?: string;
+};
+
+export type ZealmanImagePollResult = {
+  raw: unknown;
+  filename: string | null;
+  subfolder: string;
+  type: string;
+  sourceUrl?: string;
+  failed?: boolean;
+  failMessage?: string;
+};
+
+const DEFAULT_IMAGE_WORKFLOWS: Record<ZealmanImageWorkflowMode, string> = {
+  "character-sheet": "T10-Krea2做剧图像4视图",
+  text2image: "A01-文生图-Qwen2512高清放大",
+};
+
+const IMAGE_WORKFLOW_ENV_NAMES: Record<ZealmanImageWorkflowMode, string> = {
+  "character-sheet": "MINIMAX_H3_ZEALMAN_WORKFLOW_CHARACTER_SHEET",
+  text2image: "MINIMAX_H3_ZEALMAN_WORKFLOW_TEXT2IMAGE",
+};
+
+function imageWorkflowId(mode: ZealmanImageWorkflowMode): string {
+  return process.env[IMAGE_WORKFLOW_ENV_NAMES[mode]]?.trim() || DEFAULT_IMAGE_WORKFLOWS[mode];
+}
+
+function inputKeys(config: ApiConfig): string[] {
+  return Array.from(new Set([...enabledKeys(config), ...Object.keys(config.formValues || {})]));
+}
+
+function chooseImagePromptKey(keys: string[], mode: ZealmanImageWorkflowMode): string | null {
+  const promptKeys = keys.filter((key) => key.endsWith(":prompt") || key.endsWith(":text"));
+  if (mode === "character-sheet") {
+    return promptKeys.filter((key) => key.endsWith(":prompt")).at(-1) || promptKeys.at(-1) || null;
+  }
+  return promptKeys.find((key) => key.endsWith(":text")) || promptKeys.at(0) || null;
+}
+
+function setImageSize(values: Record<string, unknown>, keys: string[], width: number, height: number): void {
+  const widthKeys = keys.filter((key) => key.endsWith(":width"));
+  const heightKeys = keys.filter((key) => key.endsWith(":height"));
+  if (widthKeys.length) values[widthKeys.at(-1)!] = width;
+  if (heightKeys.length) values[heightKeys.at(-1)!] = height;
+}
+
+export async function submitZealmanImageWorkflow(input: {
+  mode: ZealmanImageWorkflowMode;
+  prompt: string;
+  referenceImageUrl?: string;
+}): Promise<ZealmanImageSubmitResult> {
+  const baseUrl = getBaseUrl();
+  const config = await readWorkflowConfig(baseUrl, imageWorkflowId(input.mode));
+  const keys = inputKeys(config.apiConfig);
+  const inputValues: Record<string, unknown> = { ...(config.apiConfig.formValues || {}) };
+  const promptKey = chooseImagePromptKey(keys, input.mode);
+  if (!promptKey) throw new Error("图片工作流缺少正向提示词参数");
+  inputValues[promptKey] = input.prompt.trim().slice(0, 6000);
+
+  if (input.referenceImageUrl?.trim()) {
+    const imageName = await uploadImage(baseUrl, input.referenceImageUrl.trim());
+    const imageKeys = keys.filter((key) => key.endsWith(":image"));
+    if (!imageKeys.length) throw new Error("角色四视图工作流缺少参考图参数");
+    imageKeys.forEach((key) => { inputValues[key] = imageName; });
+  }
+
+  keys.filter((key) => key.endsWith(":seed")).forEach((key) => {
+    if (typeof inputValues[key] === "number") inputValues[key] = Date.now();
+  });
+  keys.filter((key) => key.endsWith(":filename_prefix")).forEach((key) => {
+    inputValues[key] = input.mode === "character-sheet" ? "auto_character_sheet" : "auto_text_to_image";
+  });
+  if (input.mode === "character-sheet") setImageSize(inputValues, keys, 1536, 1024);
+
+  const response = await fetch(`${baseUrl}/api/workflow/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workflow_id: imageWorkflowId(input.mode),
+      input_values: inputValues,
+      client_id: crypto.randomUUID(),
+    }),
+    cache: "no-store",
+  });
+  const data = await parseResponse(response);
+  if (!response.ok || data.success === false || typeof data.prompt_id !== "string") {
+    const directResult = await submitDirectComfyPrompt(baseUrl, config.workflowTemplate, inputValues);
+    if (directResult.taskId) return directResult;
+    return { raw: { standard: data, direct: directResult.raw }, taskId: null, error: directResult.error };
+  }
+  return { raw: data, taskId: data.prompt_id };
+}
+
+function imageOutputFromResults(data: ZealmanResponse): { filename: string; subfolder: string; type: string; sourceUrl: string } | null {
+  const results = Array.isArray(data.results) ? data.results : [];
+  const image = results.find((item) => {
+    if (!item || typeof item !== "object" || typeof (item as { url?: unknown }).url !== "string") return false;
+    const candidate = item as { type?: unknown; url: string };
+    return candidate.type === "image" || /\.(png|jpe?g|webp|gif)(?:\?|$)/i.test(candidate.url);
+  }) as { url: string; type?: string } | undefined;
+  if (!image) return null;
+  const url = new URL(image.url, getBaseUrl());
+  const filename = url.searchParams.get("filename") || url.pathname.split("/").filter(Boolean).pop() || "";
+  const subfolder = url.searchParams.get("subfolder") || "";
+  const type = url.searchParams.get("type") || "output";
+  return filename ? { filename, subfolder, type, sourceUrl: image.url } : null;
+}
+
+export async function queryZealmanImageResult(taskId: string): Promise<ZealmanImagePollResult> {
+  const response = await fetch(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const data = await parseResponse(response);
+  if (!response.ok) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: `图片工作流查询失败：HTTP ${response.status}` };
+  if (data.error) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: readableError(data, "图片工作流执行失败") };
+  const output = imageOutputFromResults(data);
+  if (!output) return { raw: data, filename: null, subfolder: "", type: "output" };
+  await freeMemory(getBaseUrl());
+  return { raw: data, ...output };
+}
+
+export async function fetchZealmanImageOutput(taskId: string, filename: string, subfolder: string, type: string): Promise<Response> {
+  const result = await queryZealmanImageResult(taskId);
+  if (!result.filename || result.filename !== filename || result.subfolder !== subfolder || result.type !== type || !result.sourceUrl) {
+    return new Response("图片输出文件不存在", { status: 404 });
+  }
+  return fetch(new URL(result.sourceUrl, getBaseUrl()), { cache: "no-store" });
+}
