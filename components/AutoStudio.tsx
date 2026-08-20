@@ -732,6 +732,10 @@ export default function AutoStudio() {
     null,
   );
   const [selectedScene, setSelectedScene] = useState<Scene | null>(null);
+  const [characterDrafts, setCharacterDrafts] = useState<
+    Record<string, Character>
+  >({});
+  const [sceneDrafts, setSceneDrafts] = useState<Record<string, Scene>>({});
   const [imageGenerating, setImageGenerating] = useState<Record<string, string>>(
     {},
   );
@@ -751,6 +755,22 @@ export default function AutoStudio() {
   const [remoteHydrated, setRemoteHydrated] = useState(false);
   const remoteSaveWarning = useRef(false);
   const storageError = useRef(false);
+
+  useEffect(() => {
+    if (!selectedCharacter) return;
+    setCharacterDrafts((current) => ({
+      ...current,
+      [selectedCharacter.id]: selectedCharacter,
+    }));
+  }, [selectedCharacter]);
+
+  useEffect(() => {
+    if (!selectedScene) return;
+    setSceneDrafts((current) => ({
+      ...current,
+      [selectedScene.id]: selectedScene,
+    }));
+  }, [selectedScene]);
 
   useEffect(() => {
     try {
@@ -1329,24 +1349,25 @@ export default function AutoStudio() {
     try {
       const url = await compressImageToDataUrl(file);
       if (kind === "character") {
-        setCharacters((items) =>
-          items.map((item) =>
-            item.id === id
-              ? { ...item, image: url, referenceImage: url }
-              : item,
-          ),
-        );
+        setCharacterDrafts((current) => {
+          const base = current[id] || characters.find((item) => item.id === id);
+          if (!base) return current;
+          return {
+            ...current,
+            [id]: { ...base, image: url, referenceImage: url },
+          };
+        });
         setSelectedCharacter((item) =>
           item && item.id === id
             ? { ...item, image: url, referenceImage: url }
             : item,
         );
       } else {
-        setScenes((items) =>
-          items.map((item) =>
-            item.id === id ? { ...item, image: url } : item,
-          ),
-        );
+        setSceneDrafts((current) => {
+          const base = current[id] || scenes.find((item) => item.id === id);
+          if (!base) return current;
+          return { ...current, [id]: { ...base, image: url } };
+        });
         setSelectedScene((item) =>
           item && item.id === id ? { ...item, image: url } : item,
         );
@@ -1359,6 +1380,42 @@ export default function AutoStudio() {
           : "图片上传失败",
       );
     }
+  }
+
+  function openCharacter(character: Character) {
+    setSelectedCharacter(characterDrafts[character.id] || character);
+  }
+
+  function openScene(scene: Scene) {
+    setSelectedScene(sceneDrafts[scene.id] || scene);
+  }
+
+  function saveCharacter(character: Character) {
+    setCharacters((items) =>
+      items.some((item) => item.id === character.id)
+        ? items.map((item) => (item.id === character.id ? character : item))
+        : [...items, character],
+    );
+    setCharacterDrafts((current) => {
+      const next = { ...current };
+      delete next[character.id];
+      return next;
+    });
+    setSelectedCharacter(null);
+  }
+
+  function saveScene(scene: Scene) {
+    setScenes((items) =>
+      items.some((item) => item.id === scene.id)
+        ? items.map((item) => (item.id === scene.id ? scene : item))
+        : [...items, scene],
+    );
+    setSceneDrafts((current) => {
+      const next = { ...current };
+      delete next[scene.id];
+      return next;
+    });
+    setSelectedScene(null);
   }
 
   async function pollAutoImage(taskId: string): Promise<string> {
@@ -1428,6 +1485,14 @@ export default function AutoStudio() {
         referenceImageUrl,
         prompt: `${stylePromptFor(character.style)}。角色设定：${character.name}，${character.gender}，${character.age}，${character.role}。外貌与背景：${character.description}。人物经历：${character.backstory}。请严格保持参考图人物身份一致，生成脸部特写、正面全身、侧面全身、背面全身四视图角色设定图。四个视图使用同一人物、同一发型、同一服装和同一比例，白色干净背景，无文字。`,
       });
+      setCharacterDrafts((current) => ({
+        ...current,
+        [character.id]: {
+          ...(current[character.id] || character),
+          image,
+          referenceImage: image,
+        },
+      }));
       setSelectedCharacter((item) =>
         item && item.id === character.id
           ? { ...item, image, referenceImage: image }
@@ -1456,6 +1521,14 @@ export default function AutoStudio() {
         mode: "text2image",
         prompt: `${stylePromptFor(character.style)}。角色设定图：${character.name}，${character.gender}，${character.age}，${character.role}。${character.description}。${character.backstory}。单人全身正面站立，干净背景，无文字，无水印。`,
       });
+      setCharacterDrafts((current) => ({
+        ...current,
+        [character.id]: {
+          ...(current[character.id] || character),
+          image,
+          referenceImage: image,
+        },
+      }));
       setSelectedCharacter((item) =>
         item && item.id === character.id
           ? { ...item, image, referenceImage: image }
@@ -1484,6 +1557,10 @@ export default function AutoStudio() {
         mode: "text2image",
         prompt: `${stylePromptFor(scene.style)}。场景名称：${scene.name}。时间与内外：${scene.time}。场景设定：${scene.description}。只生成空场景环境，不出现人物、脸、人体或文字，保持可用于分镜的稳定空间关系。`,
       });
+      setSceneDrafts((current) => ({
+        ...current,
+        [scene.id]: { ...(current[scene.id] || scene), image },
+      }));
       setSelectedScene((item) =>
         item && item.id === scene.id ? { ...item, image } : item,
       );
@@ -1512,6 +1589,8 @@ export default function AutoStudio() {
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
     setSelectedCharacter(null);
     setSelectedScene(null);
+    setCharacterDrafts({});
+    setSceneDrafts({});
     setError("");
   }
 
@@ -1923,7 +2002,7 @@ export default function AutoStudio() {
                 <article
                   className="auto-character-card"
                   key={character.id}
-                  onClick={() => setSelectedCharacter(character)}
+                  onClick={() => openCharacter(character)}
                 >
                   <div className="auto-character-image">
                     <LoadingImage src={character.image} alt={character.name} />
@@ -1932,7 +2011,7 @@ export default function AutoStudio() {
                       type="button"
                       onClick={(event) => {
                         event.stopPropagation();
-                        setSelectedCharacter(character);
+                        openCharacter(character);
                       }}
                     >
                       编辑
@@ -1978,7 +2057,7 @@ export default function AutoStudio() {
                 <article
                   className="auto-scene-card"
                   key={scene.id}
-                  onClick={() => setSelectedScene(scene)}
+                  onClick={() => openScene(scene)}
                 >
                   <div className="auto-scene-image">
                     <LoadingImage src={scene.image} alt={scene.name} />
@@ -1991,7 +2070,7 @@ export default function AutoStudio() {
                         type="button"
                         onClick={(event) => {
                           event.stopPropagation();
-                          setSelectedScene(scene);
+                          openScene(scene);
                         }}
                       >
                         ↗
@@ -2122,7 +2201,7 @@ export default function AutoStudio() {
                           <button
                             type="button"
                             className="table-scene"
-                            onClick={() => scene && setSelectedScene(scene)}
+                            onClick={() => scene && openScene(scene)}
                           >
                             <LoadingImage src={scene?.image} alt="" />
                             <span>{scene?.name || "未命名"}</span>
@@ -2135,7 +2214,7 @@ export default function AutoStudio() {
                                 type="button"
                                 className="cast-chip"
                                 key={character.id}
-                                onClick={() => setSelectedCharacter(character)}
+                                onClick={() => openCharacter(character)}
                                 title={character.name}
                               >
                                 <LoadingImage src={character.image} alt="" />
@@ -2513,23 +2592,12 @@ export default function AutoStudio() {
                 className="auto-outline-button"
                 onClick={() => setSelectedCharacter(null)}
               >
-                取消
+                暂存退出
               </button>
               <button
                 type="button"
                 className="auto-primary-button"
-                onClick={() => {
-                  setCharacters((items) =>
-                    items.some((item) => item.id === selectedCharacter.id)
-                      ? items.map((item) =>
-                          item.id === selectedCharacter.id
-                            ? selectedCharacter
-                            : item,
-                        )
-                      : [...items, selectedCharacter],
-                  );
-                  setSelectedCharacter(null);
-                }}
+                onClick={() => saveCharacter(selectedCharacter)}
               >
                 保存角色
               </button>
@@ -2626,21 +2694,12 @@ export default function AutoStudio() {
                 className="auto-outline-button"
                 onClick={() => setSelectedScene(null)}
               >
-                取消
+                暂存退出
               </button>
               <button
                 type="button"
                 className="auto-primary-button"
-                onClick={() => {
-                  setScenes((items) =>
-                    items.some((item) => item.id === selectedScene.id)
-                      ? items.map((item) =>
-                          item.id === selectedScene.id ? selectedScene : item,
-                        )
-                      : [...items, selectedScene],
-                  );
-                  setSelectedScene(null);
-                }}
+                onClick={() => saveScene(selectedScene)}
               >
                 保存场景
               </button>
@@ -2829,23 +2888,12 @@ export default function AutoStudio() {
                 className="auto-outline-button"
                 onClick={() => setSelectedCharacter(null)}
               >
-                取消
+                暂存退出
               </button>
               <button
                 type="button"
                 className="auto-primary-button"
-                onClick={() => {
-                  setCharacters((items) =>
-                    items.some((item) => item.id === selectedCharacter.id)
-                      ? items.map((item) =>
-                          item.id === selectedCharacter.id
-                            ? selectedCharacter
-                            : item,
-                        )
-                      : [...items, selectedCharacter],
-                  );
-                  setSelectedCharacter(null);
-                }}
+                onClick={() => saveCharacter(selectedCharacter)}
               >
                 保存角色
               </button>
@@ -2975,21 +3023,12 @@ export default function AutoStudio() {
                 className="auto-outline-button"
                 onClick={() => setSelectedScene(null)}
               >
-                取消
+                暂存退出
               </button>
               <button
                 type="button"
                 className="auto-primary-button"
-                onClick={() => {
-                  setScenes((items) =>
-                    items.some((item) => item.id === selectedScene.id)
-                      ? items.map((item) =>
-                          item.id === selectedScene.id ? selectedScene : item,
-                        )
-                      : [...items, selectedScene],
-                  );
-                  setSelectedScene(null);
-                }}
+                onClick={() => saveScene(selectedScene)}
               >
                 保存场景
               </button>
