@@ -1444,41 +1444,90 @@ export default function AutoStudio() {
     id: string,
     file: File,
   ) {
-    setError("");
+    const projectId = activeProjectId;
+    if (isCurrentProject(projectId)) setError("");
     try {
       const url = await compressImageToDataUrl(file);
       if (kind === "character") {
-        setCharacterDrafts((current) => {
-          const base = current[id] || characters.find((item) => item.id === id);
-          if (!base) return current;
-          return {
-            ...current,
-            [id]: { ...base, image: url, referenceImage: url },
-          };
-        });
-        setSelectedCharacter((item) =>
-          item && item.id === id
-            ? { ...item, image: url, referenceImage: url }
-            : item,
-        );
+        updateCharacterImage(projectId, id, url, url);
       } else {
-        setSceneDrafts((current) => {
-          const base = current[id] || scenes.find((item) => item.id === id);
-          if (!base) return current;
-          return { ...current, [id]: { ...base, image: url } };
-        });
-        setSelectedScene((item) =>
-          item && item.id === id ? { ...item, image: url } : item,
-        );
+        updateSceneImage(projectId, id, url);
       }
-      setNotice("图片已压缩并更新");
+      if (isCurrentProject(projectId)) setNotice("图片已压缩并更新");
     } catch (imageError) {
-      setError(
-        imageError instanceof Error
-          ? `图片上传失败：${imageError.message}`
-          : "图片上传失败",
-      );
+      if (isCurrentProject(projectId))
+        setError(
+          imageError instanceof Error
+            ? `图片上传失败：${imageError.message}`
+            : "图片上传失败",
+        );
     }
+  }
+
+  function updateCharacterImage(
+    projectId: string,
+    id: string,
+    image: string,
+    referenceImage = image,
+  ) {
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              characters: project.characters.map((item) =>
+                item.id === id ? { ...item, image, referenceImage } : item,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    if (!isCurrentProject(projectId)) return;
+    setCharacters((current) =>
+      current.map((item) =>
+        item.id === id ? { ...item, image, referenceImage } : item,
+      ),
+    );
+    setCharacterDrafts((current) => {
+      const base = current[id] || characters.find((item) => item.id === id);
+      if (!base) return current;
+      return {
+        ...current,
+        [id]: { ...base, image, referenceImage },
+      };
+    });
+    setSelectedCharacter((item) =>
+      item && item.id === id ? { ...item, image, referenceImage } : item,
+    );
+  }
+
+  function updateSceneImage(projectId: string, id: string, image: string) {
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              scenes: project.scenes.map((item) =>
+                item.id === id ? { ...item, image } : item,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    if (!isCurrentProject(projectId)) return;
+    setScenes((current) =>
+      current.map((item) => (item.id === id ? { ...item, image } : item)),
+    );
+    setSceneDrafts((current) => {
+      const base = current[id] || scenes.find((item) => item.id === id);
+      if (!base) return current;
+      return { ...current, [id]: { ...base, image } };
+    });
+    setSelectedScene((item) =>
+      item && item.id === id ? { ...item, image } : item,
+    );
   }
 
   function openCharacter(character: Character) {
@@ -1569,12 +1618,13 @@ export default function AutoStudio() {
   async function generateCharacterSheet() {
     const character = selectedCharacter;
     if (!character) return;
-    const generationKey = `character:${character.id}`;
+    const projectId = activeProjectId;
+    const generationKey = `${projectId}:character:${character.id}`;
     if (!startImageGeneration(generationKey, "character-sheet")) return;
     const source = [character.referenceImage, character.image].find(
       isUsableCharacterReference,
     );
-    setError("");
+    if (isCurrentProject(projectId)) setError("");
     try {
       if (!source) throw new Error("请先上传角色图片或使用AI文生图生成角色图片");
       const referenceImageUrl = await resolveReferenceImage(source);
@@ -1584,26 +1634,16 @@ export default function AutoStudio() {
         referenceImageUrl,
         prompt: `${stylePromptFor(character.style)}。角色设定：${character.name}，${character.gender}，${character.age}，${character.role}。外貌与背景：${character.description}。人物经历：${character.backstory}。请严格保持参考图人物身份一致，生成脸部特写、正面全身、侧面全身、背面全身四视图角色设定图。四个视图使用同一人物、同一发型、同一服装和同一比例，白色干净背景，无文字。`,
       });
-      setCharacterDrafts((current) => ({
-        ...current,
-        [character.id]: {
-          ...(current[character.id] || character),
-          image,
-          referenceImage: image,
-        },
-      }));
-      setSelectedCharacter((item) =>
-        item && item.id === character.id
-          ? { ...item, image, referenceImage: image }
-          : item,
-      );
-      setNotice("角色四视图已生成，保存角色后会同步到项目");
+      updateCharacterImage(projectId, character.id, image, image);
+      if (isCurrentProject(projectId))
+        setNotice("角色四视图已生成，总览图已更新");
     } catch (generationError) {
-      setError(
-        generationError instanceof Error
-          ? generationError.message
-          : "角色四视图生成失败",
-      );
+      if (isCurrentProject(projectId))
+        setError(
+          generationError instanceof Error
+            ? generationError.message
+            : "角色四视图生成失败",
+        );
     } finally {
       stopImageGeneration(generationKey);
     }
@@ -1612,34 +1652,24 @@ export default function AutoStudio() {
   async function generateCharacterTextImage() {
     const character = selectedCharacter;
     if (!character) return;
-    const generationKey = `character:${character.id}`;
+    const projectId = activeProjectId;
+    const generationKey = `${projectId}:character:${character.id}`;
     if (!startImageGeneration(generationKey, "character-text")) return;
-    setError("");
+    if (isCurrentProject(projectId)) setError("");
     try {
       const image = await requestAutoImage({
         mode: "text2image",
         prompt: `${stylePromptFor(character.style)}。角色设定图：${character.name}，${character.gender}，${character.age}，${character.role}。${character.description}。${character.backstory}。单人全身正面站立，干净背景，无文字，无水印。`,
       });
-      setCharacterDrafts((current) => ({
-        ...current,
-        [character.id]: {
-          ...(current[character.id] || character),
-          image,
-          referenceImage: image,
-        },
-      }));
-      setSelectedCharacter((item) =>
-        item && item.id === character.id
-          ? { ...item, image, referenceImage: image }
-          : item,
-      );
-      setNotice("角色图片已生成，保存角色后会同步到项目");
+      updateCharacterImage(projectId, character.id, image, image);
+      if (isCurrentProject(projectId)) setNotice("角色图片已生成，总览图已更新");
     } catch (generationError) {
-      setError(
-        generationError instanceof Error
-          ? generationError.message
-          : "角色图片生成失败",
-      );
+      if (isCurrentProject(projectId))
+        setError(
+          generationError instanceof Error
+            ? generationError.message
+            : "角色图片生成失败",
+        );
     } finally {
       stopImageGeneration(generationKey);
     }
@@ -1648,28 +1678,24 @@ export default function AutoStudio() {
   async function generateSceneImage() {
     const scene = selectedScene;
     if (!scene) return;
-    const generationKey = `scene:${scene.id}`;
+    const projectId = activeProjectId;
+    const generationKey = `${projectId}:scene:${scene.id}`;
     if (!startImageGeneration(generationKey, "scene")) return;
-    setError("");
+    if (isCurrentProject(projectId)) setError("");
     try {
       const image = await requestAutoImage({
         mode: "text2image",
         prompt: `${stylePromptFor(scene.style)}。场景名称：${scene.name}。时间与内外：${scene.time}。场景设定：${scene.description}。只生成空场景环境，不出现人物、脸、人体或文字，保持可用于分镜的稳定空间关系。`,
       });
-      setSceneDrafts((current) => ({
-        ...current,
-        [scene.id]: { ...(current[scene.id] || scene), image },
-      }));
-      setSelectedScene((item) =>
-        item && item.id === scene.id ? { ...item, image } : item,
-      );
-      setNotice("场景图片已生成，保存场景后会同步到项目");
+      updateSceneImage(projectId, scene.id, image);
+      if (isCurrentProject(projectId)) setNotice("场景图片已生成，总览图已更新");
     } catch (generationError) {
-      setError(
-        generationError instanceof Error
-          ? generationError.message
-          : "场景图片生成失败",
-      );
+      if (isCurrentProject(projectId))
+        setError(
+          generationError instanceof Error
+            ? generationError.message
+            : "场景图片生成失败",
+        );
     } finally {
       stopImageGeneration(generationKey);
     }
@@ -2865,7 +2891,11 @@ export default function AutoStudio() {
                   type="button"
                   className="auto-primary-button"
                   disabled={
-                    Boolean(imageGenerating[`character:${selectedCharacter.id}`]) ||
+                    Boolean(
+                      imageGenerating[
+                        `${activeProjectId}:character:${selectedCharacter.id}`
+                      ],
+                    ) ||
                     ![
                       selectedCharacter.referenceImage,
                       selectedCharacter.image,
@@ -2873,8 +2903,9 @@ export default function AutoStudio() {
                   }
                   onClick={() => void generateCharacterSheet()}
                 >
-                  {imageGenerating[`character:${selectedCharacter.id}`] ===
-                  "character-sheet" ? (
+                  {imageGenerating[
+                    `${activeProjectId}:character:${selectedCharacter.id}`
+                  ] === "character-sheet" ? (
                     <>
                       <span className="auto-button-spinner" aria-hidden="true" />
                       四视图生成中...
@@ -2887,12 +2918,15 @@ export default function AutoStudio() {
                   type="button"
                   className="auto-outline-button"
                   disabled={Boolean(
-                    imageGenerating[`character:${selectedCharacter.id}`],
+                    imageGenerating[
+                      `${activeProjectId}:character:${selectedCharacter.id}`
+                    ],
                   )}
                   onClick={() => void generateCharacterTextImage()}
                 >
-                  {imageGenerating[`character:${selectedCharacter.id}`] ===
-                  "character-text" ? (
+                  {imageGenerating[
+                    `${activeProjectId}:character:${selectedCharacter.id}`
+                  ] === "character-text" ? (
                     <>
                       <span className="auto-button-spinner" aria-hidden="true" />
                       文生图中...
@@ -3055,10 +3089,14 @@ export default function AutoStudio() {
                 <button
                   type="button"
                   className="auto-primary-button"
-                  disabled={Boolean(imageGenerating[`scene:${selectedScene.id}`])}
+                  disabled={Boolean(
+                    imageGenerating[`${activeProjectId}:scene:${selectedScene.id}`],
+                  )}
                   onClick={() => void generateSceneImage()}
                 >
-                  {imageGenerating[`scene:${selectedScene.id}`] === "scene" ? (
+                  {imageGenerating[
+                    `${activeProjectId}:scene:${selectedScene.id}`
+                  ] === "scene" ? (
                     <>
                       <span className="auto-button-spinner" aria-hidden="true" />
                       场景生成中...
