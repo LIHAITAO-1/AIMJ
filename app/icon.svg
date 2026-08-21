@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
-  <!-- 叮咛短剧品牌标记：交叠取景框、对白气泡与播放符号组成创作闭环。 -->
+  <!-- 叮咛短剧浅色品牌标记：交叠取景框、对白气泡与播放符号组成创作闭环。 -->
   <title id="title">叮咛短剧</title>
-  <desc id="desc">深青色底上的交叠取景框、对白气泡和暖色播放符号</desc>
-  <rect width="64" height="64" rx="16" fill="#143e4d" />
-  <path d="M16 25v-6a4 4 0 0 1 4-4h23a4 4 0 0 1 4 4v15" fill="none" stroke="#5bc3ae" stroke-linecap="round" stroke-width="2.5" />
-  <path d="M24 21h22a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H31l-7 5v-5h-2a4 4 0 0 1-4-4V25a4 4 0 0 1 4-4Z" fill="#1c5260" stroke="#e2f5ef" stroke-linejoin="round" stroke-width="2.5" />
-  <path d="m29 27 13 6.5L29 40z" fill="#f0b47d" />
-  <path d="M39 49h7M42 53h4" fill="none" stroke="#5bc3ae" stroke-linecap="round" stroke-width="2" />
+  <desc id="desc">浅薄荷底上的交叠取景框、对白气泡和珊瑚色播放符号</desc>
+  <rect width="64" height="64" rx="16" fill="#eaf5f2" />
+  <path d="M16 25v-6a4 4 0 0 1 4-4h23a4 4 0 0 1 4 4v15" fill="none" stroke="#4aa896" stroke-linecap="round" stroke-width="2.5" />
+  <path d="M24 21h22a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H31l-7 5v-5h-2a4 4 0 0 1-4-4V25a4 4 0 0 1 4-4Z" fill="#ffffff" stroke="#165764" stroke-linejoin="round" stroke-width="2.5" />
+  <path d="m29 27 13 6.5L29 40z" fill="#d8785e" />
+  <path d="M39 49h7M42 53h4" fill="none" stroke="#4aa896" stroke-linecap="round" stroke-width="2" />
 </svg>
