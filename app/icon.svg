@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <!-- 叮咛短剧简约视频标记：取景框代表镜头，播放三角代表成片。 -->
+  <title id="title">叮咛短剧</title>
+  <desc id="desc">深青色取景框中的白色播放三角</desc>
+  <rect width="64" height="64" rx="16" fill="#155b63" />
+  <path d="M19 25v-6h7M45 25v-6h-7M19 39v6h7M45 39v6h-7" fill="none" stroke="#bde9df" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" />
+  <path d="m28 25 15 7-15 7z" fill="#fff" />
+</svg>

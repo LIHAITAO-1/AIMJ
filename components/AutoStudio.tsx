@@ -3083,7 +3083,8 @@ export default function AutoStudio() {
     <div className="auto-app">
       <aside className="auto-sidebar">
         <div className="auto-logo">
-          <span>✦</span>
+          {/* 使用统一品牌标记，侧栏、浏览器标签和项目入口保持一致。 */}
+          <img src="/icon.svg" alt="叮咛短剧图标" />
           <div>
             <strong>AUTO</strong>
             <small>剧本视频工作台</small>

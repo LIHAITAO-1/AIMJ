@@ -50,7 +50,8 @@
 .auto-app { --auto-ink: #173b56; --auto-muted: #7891a3; --auto-line: #dbe8ef; --auto-soft: #f4f9fb; --auto-accent: #277da8; --auto-green: #2f725b; min-height: 100vh; display: flex; overflow: hidden; color: var(--auto-ink); background: #f4f9fb; font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; }
 .auto-sidebar { position: sticky; top: 0; z-index: 5; display: flex; width: 242px; min-width: 242px; min-height: 100vh; flex-direction: column; padding: 28px 16px 18px; border-right: 1px solid #dfeaf0; background: rgba(250,253,254,.92); }
 .auto-logo { display: flex; align-items: center; gap: 11px; margin: 0 11px 30px; }
-.auto-logo > span { display: grid; width: 31px; height: 31px; place-items: center; border-radius: 9px; color: #fff; background: #287ea6; box-shadow: 0 7px 15px rgba(40,126,166,.2); font-size: 17px; }
+/* 品牌图标保持方形比例，缩小后仍能识别取景框和播放符号。 */
+.auto-logo > img { display: block; width: 31px; height: 31px; border-radius: 9px; box-shadow: 0 7px 15px rgba(21,91,99,.2); }
 .auto-logo strong { display: block; color: #174f6d; font-size: 14px; letter-spacing: .16em; }
 .auto-logo small { display: block; margin-top: 2px; color: #8ca4b3; font-size: 10px; }
 .auto-new-script, .auto-nav-item { display: flex; align-items: center; width: 100%; border: 0; cursor: pointer; text-align: left; }
