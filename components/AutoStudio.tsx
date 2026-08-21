@@ -20,11 +20,7 @@ type ShotStatus =
   | "stopped";
 
 type ImageTaskAction = "character-sheet" | "character-text" | "scene";
-type BatchImageAction =
-  | "character-text"
-  | "character-sheet"
-  | "scene"
-  | null;
+type CharacterBatchAction = "character-text" | "character-sheet" | null;
 
 type PendingImageTask = {
   taskId: string;
@@ -1060,7 +1056,9 @@ export default function AutoStudio() {
   const [notice, setNotice] = useState("已载入示例剧本，可直接调整后生成");
   const [error, setError] = useState("");
   const [batchAction, setBatchAction] = useState<"generate" | "regenerate" | null>(null);
-  const [batchImageAction, setBatchImageAction] = useState<BatchImageAction>(null);
+  const [characterBatchAction, setCharacterBatchAction] =
+    useState<CharacterBatchAction>(null);
+  const [sceneBatchRunning, setSceneBatchRunning] = useState(false);
   const [downloadAllRunning, setDownloadAllRunning] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef(activeProjectId);
@@ -1085,7 +1083,8 @@ export default function AutoStudio() {
     ) => Promise<void>) | null
   >(null);
   const batchActionRef = useRef<"generate" | "regenerate" | null>(null);
-  const batchImageActionRef = useRef<BatchImageAction>(null);
+  const characterBatchActionRef = useRef<CharacterBatchAction>(null);
+  const sceneBatchRunningRef = useRef(false);
   const downloadAllRunningRef = useRef(false);
   const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [workspaceKey, setWorkspaceKey] = useState("");
@@ -2937,15 +2936,15 @@ export default function AutoStudio() {
 
   // 批量任务逐个绑定实体 ID，单个任务失败不会中断其他角色或场景的生成。
   async function generateAllCharacterImages() {
-    if (batchImageActionRef.current) return;
+    if (characterBatchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
     const targets = characters.slice();
     if (!targets.length) {
       setNotice("当前没有可生成的角色");
       return;
     }
-    batchImageActionRef.current = "character-text";
-    setBatchImageAction("character-text");
+    characterBatchActionRef.current = "character-text";
+    setCharacterBatchAction("character-text");
     setError("");
     try {
       const results = await Promise.all(
@@ -2957,14 +2956,14 @@ export default function AutoStudio() {
       if (isCurrentProject(projectId))
         setNotice(`角色图片批量生成完成：${successCount}/${targets.length}`);
     } finally {
-      batchImageActionRef.current = null;
-      setBatchImageAction(null);
+      characterBatchActionRef.current = null;
+      setCharacterBatchAction(null);
     }
   }
 
   // 四视图只允许使用用户上传或已生成的真实参考图，系统示例图会被排除。
   async function generateAllCharacterSheets() {
-    if (batchImageActionRef.current) return;
+    if (characterBatchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
     const targets = characters.filter((character) =>
       [character.referenceImage, character.image].some(
@@ -2976,8 +2975,8 @@ export default function AutoStudio() {
       setNotice("当前没有可生成四视图的角色");
       return;
     }
-    batchImageActionRef.current = "character-sheet";
-    setBatchImageAction("character-sheet");
+    characterBatchActionRef.current = "character-sheet";
+    setCharacterBatchAction("character-sheet");
     setError("");
     try {
       const results = await Promise.all(
@@ -2994,21 +2993,21 @@ export default function AutoStudio() {
           `角色四视图批量生成完成：${successCount}/${characters.length}${skippedMessage}`,
         );
     } finally {
-      batchImageActionRef.current = null;
-      setBatchImageAction(null);
+      characterBatchActionRef.current = null;
+      setCharacterBatchAction(null);
     }
   }
 
   async function generateAllSceneImages() {
-    if (batchImageActionRef.current) return;
+    if (sceneBatchRunningRef.current) return;
     const projectId = activeProjectIdRef.current;
     const targets = scenes.slice();
     if (!targets.length) {
       setNotice("当前没有可生成的场景");
       return;
     }
-    batchImageActionRef.current = "scene";
-    setBatchImageAction("scene");
+    sceneBatchRunningRef.current = true;
+    setSceneBatchRunning(true);
     setError("");
     try {
       const results = await Promise.all(
@@ -3018,8 +3017,8 @@ export default function AutoStudio() {
       if (isCurrentProject(projectId))
         setNotice(`场景图片批量生成完成：${successCount}/${targets.length}`);
     } finally {
-      batchImageActionRef.current = null;
-      setBatchImageAction(null);
+      sceneBatchRunningRef.current = false;
+      setSceneBatchRunning(false);
     }
   }
 
@@ -3238,10 +3237,10 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={Boolean(batchImageAction)}
+                    disabled={Boolean(characterBatchAction)}
                     onClick={() => void generateAllCharacterImages()}
                   >
-                    {batchImageAction === "character-text" ? (
+                    {characterBatchAction === "character-text" ? (
                       <>
                         <span className="auto-button-spinner" aria-hidden="true" />
                         AI生成全部角色中...
@@ -3253,10 +3252,10 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={Boolean(batchImageAction)}
+                    disabled={Boolean(characterBatchAction)}
                     onClick={() => void generateAllCharacterSheets()}
                   >
-                    {batchImageAction === "character-sheet" ? (
+                    {characterBatchAction === "character-sheet" ? (
                       <>
                         <span className="auto-button-spinner" aria-hidden="true" />
                         AI生成全部四视图中...
@@ -3288,10 +3287,10 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={Boolean(batchImageAction)}
+                    disabled={sceneBatchRunning}
                     onClick={() => void generateAllSceneImages()}
                   >
-                    {batchImageAction === "scene" ? (
+                    {sceneBatchRunning ? (
                       <>
                         <span className="auto-button-spinner" aria-hidden="true" />
                         AI生成全部场景中...
