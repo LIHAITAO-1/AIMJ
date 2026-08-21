@@ -196,6 +196,7 @@ type StudioProject = {
   ratio: string;
   autoDownload: boolean;
   inheritPreviousShot: boolean;
+  audioProcessingEnabled: boolean;
   updatedAt: string;
 };
 
@@ -816,6 +817,7 @@ function makeEmptyProject(id = `project-${Date.now()}`): StudioProject {
     ratio: "9:16",
     autoDownload: true,
     inheritPreviousShot: false,
+    audioProcessingEnabled: false,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -936,6 +938,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
         : fallback.ratio,
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
+    audioProcessingEnabled: source.audioProcessingEnabled === true,
     updatedAt:
       typeof source.updatedAt === "string"
         ? source.updatedAt
@@ -992,6 +995,7 @@ export default function AutoStudio() {
   const [ratio, setRatio] = useState("9:16");
   const [autoDownload, setAutoDownload] = useState(true);
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
+  const [audioProcessingEnabled, setAudioProcessingEnabled] = useState(false);
   const [uploadingProjects, setUploadingProjects] = useState<
     Record<string, boolean>
   >({});
@@ -1012,6 +1016,7 @@ export default function AutoStudio() {
   const videoGenerationTokens = useRef(new Map<string, string>());
   const videoEndFrames = useRef(new Map<string, string>());
   const audioFinalizing = useRef(new Set<string>());
+  const audioProcessingEnabledRef = useRef(audioProcessingEnabled);
   const finalizeShotAudioRef = useRef<
     ((projectId: string, shot: Shot, videoUrl: string) => Promise<string>) | null
   >(null);
@@ -1032,6 +1037,10 @@ export default function AutoStudio() {
   const [remoteHydrated, setRemoteHydrated] = useState(false);
   const remoteSaveWarning = useRef(false);
   const storageError = useRef(false);
+
+  useEffect(() => {
+    audioProcessingEnabledRef.current = audioProcessingEnabled;
+  }, [audioProcessingEnabled]);
 
   function activateProject(projectId: string) {
     activeProjectIdRef.current = projectId;
@@ -1105,6 +1114,7 @@ export default function AutoStudio() {
         setInheritPreviousShot(
           hasContinuitySetting ? activeProject.inheritPreviousShot : false,
         );
+        setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
       }
     } catch {
       // 本地缓存损坏时保留默认示例剧本，避免阻塞页面使用。
@@ -1154,6 +1164,7 @@ export default function AutoStudio() {
           setRatio(activeProject.ratio);
           setAutoDownload(activeProject.autoDownload);
           setInheritPreviousShot(activeProject.inheritPreviousShot);
+          setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
           setNotice("已从服务器恢复剧本");
         }
       } catch (remoteError) {
@@ -1188,6 +1199,7 @@ export default function AutoStudio() {
               ratio,
               autoDownload,
               inheritPreviousShot,
+              audioProcessingEnabled,
               updatedAt: new Date().toISOString(),
             }
           : project,
@@ -1218,6 +1230,7 @@ export default function AutoStudio() {
     ratio,
     autoDownload,
     inheritPreviousShot,
+    audioProcessingEnabled,
   ]);
 
   useEffect(() => {
@@ -1662,6 +1675,7 @@ export default function AutoStudio() {
   }
 
   async function finishShotAudio(projectId: string, shot: Shot, videoUrl: string, audioUrl: string): Promise<string> {
+    if (!audioProcessingEnabledRef.current) return videoUrl;
     updateProjectShot(projectId, shot.id, { audioUrl, audioTaskId: undefined, audioStatus: "ready", audioError: "" });
     const lipSyncResponse = await fetch("/api/auto/video/lipsync", {
       method: "POST",
@@ -1705,6 +1719,7 @@ export default function AutoStudio() {
   }
 
   async function finalizeShotAudio(projectId: string, shot: Shot, videoUrl: string) {
+    if (!audioProcessingEnabledRef.current) return videoUrl;
     const dialogue = extractShotDialogue(shot.story);
     if (!dialogue) return videoUrl;
     const key = videoTaskKey(projectId, shot.id);
@@ -1760,16 +1775,18 @@ export default function AutoStudio() {
 
   useEffect(() => {
     if (!projectsHydrated || !remoteHydrated) return;
+    // 关闭开关时不恢复或补提交任何 TTS、音频合成和口型同步任务。
+    if (!audioProcessingEnabled) return;
     // 页面刷新后，已提交的 TTS 任务继续查询；没有任务记录的镜头才重新提交。
     shots.forEach((shot) => {
       if (shot.status !== "ready" || !shot.videoUrl) return;
       if (shot.audioTaskId && shot.audioStatus === "processing") {
         void resumeShotAudio(activeProjectIdRef.current, shot);
-      } else if (!shot.audioStatus && extractShotDialogue(shot.story)) {
+      } else if (audioProcessingEnabled && !shot.audioStatus && extractShotDialogue(shot.story)) {
         void finalizeShotAudioRef.current?.(activeProjectIdRef.current, shot, shot.videoUrl);
       }
     });
-  }, [projectsHydrated, remoteHydrated, shots]);
+  }, [audioProcessingEnabled, projectsHydrated, remoteHydrated, shots]);
 
   function clearVideoQueue(queueKey: string) {
     setVideoQueues((current) => {
@@ -1902,7 +1919,9 @@ export default function AutoStudio() {
           setNotice(`视频已生成，但尾帧提取失败：${frameError instanceof Error ? frameError.message : "未知错误"}`);
         }
       }
-      const finalVideoUrl = await finalizeShotAudio(projectId, { ...shot, videoUrl }, videoUrl);
+      const finalVideoUrl = audioProcessingEnabledRef.current
+        ? await finalizeShotAudio(projectId, { ...shot, videoUrl }, videoUrl)
+        : videoUrl;
       if (autoDownload) void downloadUrl(finalVideoUrl, getShotFilename(shot));
     } catch (generationError) {
       if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
@@ -1974,6 +1993,13 @@ export default function AutoStudio() {
       taskId: undefined,
       provider: undefined,
       taskStartedAt: undefined,
+      // 重新生成视频时清除旧的配音结果，避免关闭音频开关后继续显示旧成片。
+      finalVideoUrl: undefined,
+      audioUrl: undefined,
+      audioTaskId: undefined,
+      audioStatus: undefined,
+      lipSyncStatus: undefined,
+      audioError: undefined,
     });
     try {
       const isH3 = model === "h3";
@@ -2090,7 +2116,7 @@ export default function AutoStudio() {
               role: "reference_image",
               label: item.label,
             })),
-            generateAudio: true,
+            generateAudio: audioProcessingEnabledRef.current,
           };
       const response = await fetch(
         isH3 ? "/api/public/h3/video" : "/api/public/seedance/video",
@@ -2838,6 +2864,7 @@ export default function AutoStudio() {
     setRatio(project.ratio);
     setAutoDownload(project.autoDownload);
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
+    setAudioProcessingEnabled(project.audioProcessingEnabled ?? false);
     setSelectedCharacter(null);
     setSelectedScene(null);
     setCharacterDrafts({});
@@ -2860,6 +2887,7 @@ export default function AutoStudio() {
               ratio,
               autoDownload,
               inheritPreviousShot,
+              audioProcessingEnabled,
               updatedAt: new Date().toISOString(),
             }
           : item,
@@ -2885,6 +2913,7 @@ export default function AutoStudio() {
               ratio,
               autoDownload,
               inheritPreviousShot,
+              audioProcessingEnabled,
               updatedAt: new Date().toISOString(),
             }
           : item,
@@ -3464,6 +3493,17 @@ export default function AutoStudio() {
                   className={`auto-toggle ${inheritPreviousShot ? "is-on" : ""}`}
                   aria-pressed={inheritPreviousShot}
                   onClick={toggleInheritPreviousShot}
+                >
+                  <i />
+                </button>
+              </label>
+              <label className="auto-toggle-label">
+                <span>TTS / 口型同步</span>
+                <button
+                  type="button"
+                  className={`auto-toggle ${audioProcessingEnabled ? "is-on" : ""}`}
+                  aria-pressed={audioProcessingEnabled}
+                  onClick={() => setAudioProcessingEnabled((value) => !value)}
                 >
                   <i />
                 </button>

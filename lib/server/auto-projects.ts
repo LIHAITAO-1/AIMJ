@@ -11,6 +11,7 @@ export type AutoProjectInput = {
   ratio: string;
   autoDownload: boolean;
   inheritPreviousShot: boolean;
+  audioProcessingEnabled: boolean;
   updatedAt?: string;
 };
 
@@ -29,6 +30,7 @@ type AutoProjectRow = {
   ratio: string;
   auto_download: boolean;
   inherit_previous_shot: boolean;
+  audio_processing_enabled: boolean;
   updated_at: Date | string;
 };
 
@@ -49,9 +51,11 @@ export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
         ratio text not null default '9:16',
         auto_download boolean not null default true,
         inherit_previous_shot boolean not null default false,
+        audio_processing_enabled boolean not null default false,
         created_at timestamptz not null default now(),
         updated_at timestamptz not null default now()
       );
+      alter table auto_projects add column if not exists audio_processing_enabled boolean not null default false;
       create index if not exists auto_projects_workspace_idx on auto_projects(workspace_key, updated_at desc);
     `).then(() => undefined).catch((error) => {
       // 初始化失败时允许下一次请求重新连接数据库并创建表。
@@ -91,6 +95,7 @@ function toProject(row: AutoProjectRow): AutoProjectRecord {
     ratio: row.ratio || "9:16",
     autoDownload: row.auto_download,
     inheritPreviousShot: row.inherit_previous_shot,
+    audioProcessingEnabled: row.audio_processing_enabled === true,
     updatedAt: iso(row.updated_at),
   };
 }
@@ -124,6 +129,7 @@ export function normalizeAutoProject(value: unknown): AutoProjectInput {
     ratio: String(source.ratio || "9:16").slice(0, 20),
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
+    audioProcessingEnabled: source.audioProcessingEnabled === true,
     updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : undefined,
   };
 }
@@ -132,7 +138,7 @@ export async function listAutoProjects(pool: Pool, workspaceKey: string): Promis
   await ensureAutoProjectSchema(pool);
   const key = normalizeKey(workspaceKey);
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, script, characters_json, scenes_json, shots_json, model, ratio, auto_download, inherit_previous_shot, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
+    "select id, title, script, characters_json, scenes_json, shots_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
     [key],
   );
   return result.rows.map(toProject);
@@ -151,8 +157,8 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
       `
         insert into auto_projects (
           id, workspace_key, title, script, characters_json, scenes_json, shots_json,
-          model, ratio, auto_download, inherit_previous_shot, updated_at
-        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,now())
+          model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, updated_at
+        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,now())
         on conflict (id) do update set
           title = excluded.title,
           script = excluded.script,
@@ -163,6 +169,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
           ratio = excluded.ratio,
           auto_download = excluded.auto_download,
           inherit_previous_shot = excluded.inherit_previous_shot,
+          audio_processing_enabled = excluded.audio_processing_enabled,
           updated_at = now()
       `,
       [
@@ -177,6 +184,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
         project.ratio,
         project.autoDownload,
         project.inheritPreviousShot,
+        project.audioProcessingEnabled,
       ],
     );
     await client.query("commit");
@@ -188,7 +196,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
   }
 
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, script, characters_json, scenes_json, shots_json, model, ratio, auto_download, inherit_previous_shot, updated_at from auto_projects where id = $1 and workspace_key = $2",
+    "select id, title, script, characters_json, scenes_json, shots_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, updated_at from auto_projects where id = $1 and workspace_key = $2",
     [project.id, key],
   );
   if (!result.rows[0]) throw new Error("AUTO_PROJECT_NOT_FOUND");
