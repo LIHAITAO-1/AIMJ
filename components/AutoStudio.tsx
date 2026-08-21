@@ -3125,6 +3125,12 @@ export default function AutoStudio() {
 
   function deleteProject(projectId: string) {
     if (projects.length <= 1) return;
+    const targetProject = projects.find((project) => project.id === projectId);
+    // 删除会同步移除本地和远程项目，执行前必须让用户确认，避免误删整部剧本。
+    const confirmed = window.confirm(
+      `确定删除剧本“${targetProject?.title || "未命名剧本"}”吗？\n删除后项目内容将无法恢复。`,
+    );
+    if (!confirmed) return;
     const remaining = projects.filter((project) => project.id !== projectId);
     const nextProject = remaining[0];
     if (workspaceKey) {
