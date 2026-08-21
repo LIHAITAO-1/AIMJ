@@ -361,6 +361,28 @@ const AUDIO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const IMAGE_POLL_INTERVAL_MS = 10_000;
 const IMAGE_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const IMAGE_POLL_TIMEOUT = "IMAGE_POLL_TIMEOUT";
+
+type VideoApiResponse = {
+  ok?: boolean;
+  error?: string;
+  status?: string;
+  taskId?: string;
+  videoUrl?: string;
+  queue?: VideoQueueInfo;
+};
+
+// 网关超时可能返回 HTML，先读取文本并给出可理解的接口错误，避免 JSON 解析报错掩盖真实原因。
+async function parseVideoApiResponse(response: Response): Promise<VideoApiResponse> {
+  const text = await response.text();
+  try {
+    const data = JSON.parse(text) as VideoApiResponse;
+    if (data && typeof data === "object" && !Array.isArray(data)) return data;
+  } catch {
+    // 由下面的统一错误信息说明非 JSON 响应状态。
+  }
+  const contentType = response.headers.get("content-type") || "未知响应类型";
+  throw new Error(`视频接口返回异常：HTTP ${response.status}，${contentType}`);
+}
 const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
   const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
   return /^[A-Za-z0-9_-]{20,160}$/.test(configured)
@@ -1966,7 +1988,7 @@ export default function AutoStudio() {
           body: JSON.stringify({ taskId }),
           signal: controller.signal,
         });
-        const data = await response.json();
+        const data = await parseVideoApiResponse(response);
         if (!response.ok || !data.ok)
           throw new Error(data.error || "查询生成状态失败");
         // 视频结果轮询同时刷新队列信息，让前端显示任务当前排位。
@@ -2235,7 +2257,7 @@ export default function AutoStudio() {
           body: JSON.stringify(body),
         },
       );
-      const data = await response.json();
+      const data = await parseVideoApiResponse(response);
       if (!response.ok || !data.ok || !data.taskId)
         throw new Error(data.error || "视频任务提交失败");
       const taskId = String(data.taskId);
@@ -2317,20 +2339,25 @@ export default function AutoStudio() {
   }
 
   async function generateInStoryboardOrder(targets: Shot[], projectId: string) {
-    // 同场镜头按顺序生成，保证下一镜可以拿到上一镜尾帧；不同场次仍可并行排队。
+    // 同场镜头按顺序生成，保证下一镜可以拿到上一镜尾帧；H3 使用单任务串行，避免多个任务同时占满显存。
     const groups = new Map<string, Shot[]>();
     for (const shot of targets) {
       const group = groups.get(shot.sceneNo) || [];
       group.push(shot);
       groups.set(shot.sceneNo, group);
     }
-    await Promise.all(
-      Array.from(groups.values()).map(async (group) => {
-        for (const shot of group.sort((a, b) => a.number - b.number)) {
-          await generateShot(shot, projectId);
-        }
-      }),
+    const orderedGroups = Array.from(groups.values()).map((group) =>
+      group.sort((a, b) => a.number - b.number),
     );
+    if (model === "h3") {
+      for (const group of orderedGroups) {
+        for (const shot of group) await generateShot(shot, projectId);
+      }
+      return;
+    }
+    await Promise.all(orderedGroups.map(async (group) => {
+      for (const shot of group) await generateShot(shot, projectId);
+    }));
   }
 
   async function generateAll() {
