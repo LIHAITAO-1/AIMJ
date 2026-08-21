@@ -3698,16 +3698,32 @@ export default function AutoStudio() {
                         <td className="col-cast">
                           <div className="cast-list">
                             {cast.map((character) => (
-                              <button
-                                type="button"
+                              <div
                                 className="cast-chip"
                                 key={character.id}
-                                onClick={() => openCharacter(character)}
-                                title={character.name}
                               >
-                                <LoadingImage src={character.image} alt="" />
-                                <span>{character.name}</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  className="cast-chip-main"
+                                  onClick={() => openCharacter(character)}
+                                  title={character.name}
+                                >
+                                  <LoadingImage src={character.image} alt="" />
+                                  <span>{character.name}</span>
+                                </button>
+                                {/* 删除只影响当前分镜，不会删除角色总览中的角色。 */}
+                                <button
+                                  type="button"
+                                  className="cast-chip-remove"
+                                  aria-label={`从当前分镜移除${character.name}`}
+                                  title="从当前分镜移除"
+                                  onClick={() => updateShot(shot.id, {
+                                    characterIds: shot.characterIds.filter((id) => id !== character.id),
+                                  })}
+                                >
+                                  ×
+                                </button>
+                              </div>
                             ))}
                             <select
                               aria-label="添加角色"
