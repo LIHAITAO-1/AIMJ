@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildAutoStoryboardPrompt,
   parseAutoScriptScenes,
+  splitAutoScriptScenes,
   type AutoDialogueSegment,
   type AutoSubshot,
 } from "@/lib/auto-storyboard";
@@ -143,6 +144,8 @@ type Shot = {
   id: string;
   number: number;
   sceneNo: string;
+  shotIndex?: number;
+  shotCount?: number;
   time: string;
   sceneId: string;
   characterIds: string[];
@@ -180,6 +183,8 @@ type VideoQueueInfo = {
 
 type GeneratedStoryboardShot = {
   sceneNo?: string;
+  shotIndex?: number;
+  shotCount?: number;
   sceneName?: string;
   time?: string;
   sourceText?: string;
@@ -542,14 +547,19 @@ function scriptShotsFromText(
   script: string,
   sourceCharacters: Character[],
   sourceScenes: Scene[],
+  visualMode: "live-action" | "anime" = "live-action",
 ): Shot[] {
-  const parsedScenes = parseAutoScriptScenes(
-    script,
-    sourceScenes.map((scene) => scene.name),
-    sourceCharacters.map((character) => character.name),
+  const parsedScenes = splitAutoScriptScenes(
+    parseAutoScriptScenes(
+      script,
+      sourceScenes.map((scene) => scene.name),
+      sourceCharacters.map((character) => character.name),
+    ),
+    15,
   );
   return parsedScenes.map((scene, index) => {
     const resolvedScene = sourceScenes.find((item) => item.name === scene.sceneName) || sourceScenes[index % Math.max(1, sourceScenes.length)];
+    const generatedPrompt = buildAutoStoryboardPrompt(scene, scene.estimatedDurationSec, visualMode);
     const characterIds = sourceCharacters
       .filter((character) => scene.characterNames.includes(character.name))
       .map((character) => character.id);
@@ -557,15 +567,17 @@ function scriptShotsFromText(
       id: `shot-${Date.now()}-${index + 1}`,
       number: index + 1,
       sceneNo: scene.sceneNo,
+      shotIndex: scene.shotIndex,
+      shotCount: scene.shotCount,
       time: scene.time,
       sceneId: resolvedScene?.id || sourceScenes[0]?.id || "",
       characterIds,
-      duration: 15,
-      continuity: index > 0,
+      duration: scene.estimatedDurationSec,
+      continuity: index > 0 && parsedScenes[index - 1]?.sceneNo === scene.sceneNo,
       story: scene.sourceText,
       camera: "",
-      prompt: "",
-      subshots: [],
+      prompt: generatedPrompt.prompt,
+      subshots: generatedPrompt.subshots,
       dialogueSegments: scene.dialogueSegments,
       status: "idle" as ShotStatus,
       videoUrl: "",
@@ -806,8 +818,9 @@ function fallbackShots(
   script: string,
   sourceCharacters: Character[],
   sourceScenes: Scene[],
+  visualMode: "live-action" | "anime" = "live-action",
 ): Shot[] {
-  return scriptShotsFromText(script, sourceCharacters, sourceScenes);
+  return scriptShotsFromText(script, sourceCharacters, sourceScenes, visualMode);
 }
 
 // 根据当前项目列表生成不重复的新剧本名称，避免多个草稿看起来像同一个项目。
@@ -890,6 +903,14 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
               : `shot-migrated-${Date.now()}-${Math.random()}`,
           number: Number(item.number) || 1,
           sceneNo: typeof item.sceneNo === "string" ? item.sceneNo : "1-1",
+          shotIndex:
+            typeof item.shotIndex === "number" && Number.isFinite(item.shotIndex)
+              ? item.shotIndex
+              : undefined,
+          shotCount:
+            typeof item.shotCount === "number" && Number.isFinite(item.shotCount)
+              ? item.shotCount
+              : undefined,
           time: typeof item.time === "string" ? item.time : "日 / 内",
           sceneId:
             typeof item.sceneId === "string"
@@ -1453,6 +1474,7 @@ export default function AutoStudio() {
         scriptSnapshot,
         sourceCharacters,
         sourceScenes,
+        visualMode,
       );
       let enrichedShots = nextShots;
       let cameraDescriptionReady = false;
@@ -1487,13 +1509,19 @@ export default function AutoStudio() {
           if (storyboardResponse.ok && generatedShots.length) {
             // 优先按剧本片段匹配，匹配不到时再按镜头顺序对应，避免剧情内容被大模型改写。
             enrichedShots = nextShots.map((shot, index) => {
-              const matchedByScene = generatedShots.find((item) => item.sceneNo === shot.sceneNo);
+              const matchedByScene = generatedShots.find(
+                (item) =>
+                  item.sceneNo === shot.sceneNo &&
+                  Number(item.shotIndex || 0) === Number(shot.shotIndex || 0),
+              ) || generatedShots[index];
               if (matchedByScene) {
                 const camera = generatedCameraDescription(matchedByScene);
                 if (camera) cameraDescriptionReady = true;
                 const sceneName = sourceScenes.find((scene) => scene.id === shot.sceneId)?.name || "未命名场景";
                 const fallbackScene = {
                   sceneNo: shot.sceneNo,
+                  shotIndex: shot.shotIndex,
+                  shotCount: shot.shotCount,
                   time: shot.time,
                   sceneName,
                   sourceText: shot.story,
@@ -1501,8 +1529,10 @@ export default function AutoStudio() {
                     .map((id) => sourceCharacters.find((character) => character.id === id)?.name || "")
                     .filter(Boolean),
                   dialogueSegments: shot.dialogueSegments || [],
+                  beats: [],
+                  estimatedDurationSec: shot.duration,
                 };
-                const fallbackPrompt = buildAutoStoryboardPrompt(fallbackScene, 15, visualMode);
+                const fallbackPrompt = buildAutoStoryboardPrompt(fallbackScene, shot.duration, visualMode);
                 const names = matchedByScene.characterNames?.length ? matchedByScene.characterNames : fallbackScene.characterNames;
                 const characterIds = Array.from(new Set([
                   ...shot.characterIds,
@@ -1514,7 +1544,8 @@ export default function AutoStudio() {
                   story: matchedByScene.sourceText || shot.story,
                   prompt: matchedByScene.prompt || fallbackPrompt.prompt,
                   camera,
-                  duration: Math.max(10, Math.min(15, Number(matchedByScene.durationSec) || 15)),
+                  // 时长由本地剧情节拍拆分器决定，AI 只补充分镜内容，不能覆盖实际分配的秒数。
+                  duration: shot.duration,
                   subshots: matchedByScene.subshots || fallbackPrompt.subshots,
                   dialogueSegments: matchedByScene.dialogueSegments || shot.dialogueSegments || [],
                 };
@@ -1561,6 +1592,7 @@ export default function AutoStudio() {
         scriptSnapshot,
         fallback.characters,
         fallback.scenes,
+        visualMode,
       );
       commitProjectAnalysis(
         projectId,

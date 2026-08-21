@@ -17,6 +17,13 @@ export type AutoSubshot = {
   sfx: string;
 };
 
+export type AutoSceneBeat = {
+  text: string;
+  startSec: number;
+  endSec: number;
+  dialogue?: AutoDialogueSegment;
+};
+
 export type ParsedAutoScene = {
   sceneNo: string;
   time: string;
@@ -24,6 +31,10 @@ export type ParsedAutoScene = {
   sourceText: string;
   characterNames: string[];
   dialogueSegments: AutoDialogueSegment[];
+  beats: AutoSceneBeat[];
+  estimatedDurationSec: number;
+  shotIndex?: number;
+  shotCount?: number;
 };
 
 export type AutoStoryboardShot = ParsedAutoScene & {
@@ -53,8 +64,22 @@ function parseSpeaker(line: string, characterNames: string[]): { name: string; t
   return name ? { name, text } : null;
 }
 
+// 根据对白字数和动作描述估算剧情节拍时长，避免所有分镜都退回到 15 秒。
+function estimateBeatDuration(line: string, dialogue: { name: string; text: string } | null): number {
+  const compactLine = line.replace(/\s/g, "");
+  if (!dialogue) return Math.max(2, Math.min(6, Math.ceil(compactLine.length / 16)));
+
+  const separator = Math.max(line.lastIndexOf("："), line.lastIndexOf(":"));
+  const actionText = separator >= 0
+    ? line.slice(0, separator).replace(dialogue.name, "").replace(/把|将|向|对|地|着/g, "")
+    : "";
+  const speechSeconds = Math.max(2, Math.min(7, Math.ceil(dialogue.text.replace(/\s/g, "").length / 4)));
+  const actionSeconds = actionText.replace(/\s/g, "").length > 2 ? 2 : 1;
+  return Math.min(9, speechSeconds + actionSeconds);
+}
+
 // 解析场景标题中的编号、时间和地点，兼容没有标准标题的旧剧本。
-function parseSceneHeader(header: string, fallbackIndex: number): Omit<ParsedAutoScene, "sourceText" | "characterNames" | "dialogueSegments"> {
+function parseSceneHeader(header: string, fallbackIndex: number): Omit<ParsedAutoScene, "sourceText" | "characterNames" | "dialogueSegments" | "beats" | "estimatedDurationSec" | "shotIndex" | "shotCount"> {
   const sceneNo = header.match(/(\d+[-－]\d+)/)?.[1] || `1-${fallbackIndex + 1}`;
   const time = header.match(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/)?.[0]?.replace(/\s+/g, " ") || "日 / 内";
   const sceneName = header
@@ -83,20 +108,86 @@ export function parseAutoScriptScenes(script: string, knownSceneNames: string[] 
     const mentionedCharacters = knownCharacterNames.filter((name) => sourceText.includes(name));
     const characterNames = unique([...declaredCharacters, ...mentionedCharacters]);
     const dialogueSegments: AutoDialogueSegment[] = [];
+    const beats: AutoSceneBeat[] = [];
     let cursor = 0;
     for (const line of bodyLines) {
       const parsed = parseSpeaker(line, characterNames.length ? characterNames : knownCharacterNames);
-      if (!parsed) continue;
-      const seconds = Math.max(1, Math.min(6, Math.ceil(parsed.text.replace(/\s/g, "").length / 5)));
-      dialogueSegments.push({ characterName: parsed.name, text: parsed.text, startSec: cursor, endSec: cursor + seconds });
+      const seconds = estimateBeatDuration(line, parsed);
+      const dialogue = parsed
+        ? { characterName: parsed.name, text: parsed.text, startSec: cursor, endSec: cursor + seconds }
+        : undefined;
+      if (dialogue) dialogueSegments.push(dialogue);
+      beats.push({ text: line, startSec: cursor, endSec: cursor + seconds, dialogue });
       cursor += seconds;
     }
     const sceneName = knownSceneNames.find((name) => name === header.sceneName || header.sceneName.includes(name)) || header.sceneName;
-    return { ...header, sceneName, sourceText, characterNames, dialogueSegments };
+    return {
+      ...header,
+      sceneName,
+      sourceText,
+      characterNames,
+      dialogueSegments,
+      beats,
+      estimatedDurationSec: Math.max(4, cursor),
+    };
   });
 }
 
-// 将一个场景均匀分配到连续子镜头中，优先完整利用 10-15 秒时长。
+// 将同一场次的连续剧情节拍打包到 15 秒以内，超出后保留同一场次并递增镜头序号。
+export function splitAutoScriptScene(scene: ParsedAutoScene, maxDurationSec = 15): ParsedAutoScene[] {
+  const limit = Math.max(4, Math.min(15, Math.round(maxDurationSec || 15)));
+  const sourceBeats = scene.beats.length
+    ? scene.beats
+    : [{ text: scene.sourceText, startSec: 0, endSec: scene.estimatedDurationSec }];
+  const groups: AutoSceneBeat[][] = [];
+  let current: AutoSceneBeat[] = [];
+  let currentDuration = 0;
+
+  for (const beat of sourceBeats) {
+    const beatDuration = Math.max(1, beat.endSec - beat.startSec);
+    if (current.length && currentDuration + beatDuration > limit) {
+      groups.push(current);
+      current = [];
+      currentDuration = 0;
+    }
+    current.push(beat);
+    currentDuration += beatDuration;
+  }
+  if (current.length) groups.push(current);
+
+  return groups.map((group, index) => {
+    const startSec = group[0]?.startSec || 0;
+    const endSec = group[group.length - 1]?.endSec || startSec + 4;
+    const durationSec = Math.max(4, Math.round(endSec - startSec));
+    const dialogueSegments = group.flatMap((beat) =>
+      beat.dialogue
+        ? [{ ...beat.dialogue, startSec: beat.dialogue.startSec - startSec, endSec: beat.dialogue.endSec - startSec }]
+        : [],
+    );
+    return {
+      ...scene,
+      sourceText: group.map((beat) => beat.text).join("\n"),
+      dialogueSegments,
+      beats: group.map((beat) => ({
+        ...beat,
+        startSec: beat.startSec - startSec,
+        endSec: beat.endSec - startSec,
+        dialogue: beat.dialogue
+          ? { ...beat.dialogue, startSec: beat.dialogue.startSec - startSec, endSec: beat.dialogue.endSec - startSec }
+          : undefined,
+      })),
+      estimatedDurationSec: durationSec,
+      shotIndex: index + 1,
+      shotCount: groups.length,
+    };
+  });
+}
+
+export function splitAutoScriptScenes(scenes: ParsedAutoScene[], maxDurationSec = 15): ParsedAutoScene[] {
+  return scenes.flatMap((scene) => splitAutoScriptScene(scene, maxDurationSec));
+}
+
+// 将一个场景均匀分配到连续子镜头中，并使用该场景的实际时长。
 function timeline(total: number, count: number): Array<{ start: number; end: number }> {
   const safeCount = Math.max(1, count);
   return Array.from({ length: safeCount }, (_, index) => ({
@@ -105,8 +196,8 @@ function timeline(total: number, count: number): Array<{ start: number; end: num
   }));
 }
 
-export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec = 15, visualMode: "live-action" | "anime" = "live-action"): AutoStoryboardShot {
-  const total = Math.max(10, Math.min(15, Math.round(durationSec || 15)));
+export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: number, visualMode: "live-action" | "anime" = "live-action"): AutoStoryboardShot {
+  const total = Math.max(4, Math.min(15, Math.round(durationSec || scene.estimatedDurationSec || 4)));
   const dialogueCount = scene.dialogueSegments.length;
   const count = Math.max(2, Math.min(4, dialogueCount + 1));
   const slots = timeline(total, count);
@@ -139,7 +230,7 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec = 
     `出镜人物：${cast.join("、")}`,
     `人物声音：${voices}`,
     "",
-    `【连续分镜（0-${total}秒）】`,
+    `【分镜${scene.shotIndex || 1}${scene.shotCount && scene.shotCount > 1 ? `（同场次共${scene.shotCount}镜）` : ""}（0-${total}秒）】`,
     `人物站位与上一镜头保持一致：${cast.join("、")}均按剧情关系出镜；场景物体位置、朝向、光影和空间纵深保持连续。${anime}`,
     "",
     ...subshots.map((shot) => [

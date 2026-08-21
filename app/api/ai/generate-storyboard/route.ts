@@ -3,6 +3,7 @@ import { deepseekChatJson } from "@/lib/deepseek";
 import {
   buildAutoStoryboardPrompt,
   parseAutoScriptScenes,
+  splitAutoScriptScenes,
   type AutoStoryboardShot,
 } from "@/lib/auto-storyboard";
 
@@ -35,7 +36,7 @@ type Resp = { shots: ShotOut[] };
 
 function clampDuration(value: unknown): number {
   const duration = Number(value);
-  return Number.isFinite(duration) ? Math.max(10, Math.min(15, Math.round(duration))) : 15;
+  return Number.isFinite(duration) ? Math.max(4, Math.min(15, Math.round(duration))) : 15;
 }
 
 function parseTimeRange(value: unknown, fallbackStart: number, fallbackEnd: number): [number, number] {
@@ -94,8 +95,8 @@ function normalizeGeneratedShot(value: ShotOut, fallback: AutoStoryboardShot, vi
   };
   const generatedPrompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
   const normalized = generatedPrompt
-    ? { ...scene, prompt: generatedPrompt, durationSec: clampDuration(value.durationSec || fallback.durationSec) }
-    : buildAutoStoryboardPrompt(scene, clampDuration(value.durationSec || fallback.durationSec), visualMode);
+    ? { ...scene, prompt: generatedPrompt, durationSec: fallback.durationSec }
+    : buildAutoStoryboardPrompt(scene, fallback.durationSec, visualMode);
   return {
     ...normalized,
     subshots: normalizeSubshots(value.subshots, normalized.subshots),
@@ -116,28 +117,37 @@ export async function POST(req: NextRequest) {
     const stylePrompt = (body.stylePrompt || "").trim();
     const targetDurationSec = clampDuration(body.targetDurationSec);
     const visualMode = body.visualMode === "anime" ? "anime" : "live-action";
-    const parsedScenes = parseAutoScriptScenes(script, sceneNames, characterNames);
-    const fallbackShots = parsedScenes.map((scene) => buildAutoStoryboardPrompt(scene, targetDurationSec, visualMode));
+    const parsedScenes = splitAutoScriptScenes(
+      parseAutoScriptScenes(script, sceneNames, characterNames),
+      targetDurationSec,
+    );
+    const fallbackShots = parsedScenes.map((scene) =>
+      buildAutoStoryboardPrompt(scene, scene.estimatedDurationSec, visualMode),
+    );
     const fallback: Resp = { shots: fallbackShots };
 
     const result = await deepseekChatJson<Resp>([
       {
         role: "system",
-        content: `你是专业短剧分镜导演。严格输出 JSON：{ shots: [{ sceneNo, time, sceneName, sourceText, characterNames, durationSec, prompt, subshots, dialogueSegments, imagePrompt, videoPrompt }] }。
-每个 shots 对应一个剧本场景，默认将该场景完整利用为 10-15 秒的一行连续分镜；只有场景内容确实超过单镜头承载能力时才拆成多行。prompt 必须是可以直接交给视频模型的中文扩写提示词，格式包含“场景时间、出镜人物、人物声音、连续分镜、镜头时间段、景别运镜、画面内容、动作时序、台词、音效”。
-characterNames 必须包含该场景标题后的“出场人物”全部角色，即使角色没有台词；只允许使用可用角色，不得新增或删除剧本声明的角色。dialogueSegments 必须逐条绑定说话角色和时间。所有镜头保持上一镜头站位、物体位置、光影、视线和动作方向连续。durationSec 只能是 10-15 的整数。
+         content: `你是专业短剧分镜导演。严格输出 JSON：{ shots: [{ sceneNo, shotIndex, shotCount, time, sceneName, sourceText, characterNames, durationSec, prompt, subshots, dialogueSegments, imagePrompt, videoPrompt }] }。
+每个 shots 对应一个连续分镜行。先根据对白、动作和反应估算剧情时长：同一场次的连续剧情总时长不超过 15 秒时必须合并为一行；超过 15 秒时拆为同一 sceneNo 的第 1 镜、第 2 镜，依次类推。每一行 durationSec 必须是 4-15 的整数，并且只填写该行实际承载的时长，禁止所有分镜统一填写 15 秒。shotIndex 从 1 开始，shotCount 是该场次总镜数。prompt 必须是可以直接交给视频模型的中文扩写提示词，格式包含“场景时间、出镜人物、人物声音、连续分镜、镜头时间段、景别运镜、画面内容、动作时序、台词、音效”。
+characterNames 必须包含该场景标题后的“出场人物”全部角色，即使角色没有台词；只允许使用可用角色，不得新增或删除剧本声明的角色。dialogueSegments 必须逐条绑定说话角色和时间。所有同场次镜头保持上一镜头站位、物体位置、光影、视线和动作方向连续。
 ${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}
 ${stylePrompt ? `全局风格：${stylePrompt}` : ""}`,
       },
-      {
-        role: "user",
-        content: `剧本：\n${script}\n\n可用角色：${characterNames.join("、") || "无"}\n可用场景：${sceneNames.join("、") || "无"}\n场景详情：\n${sceneCatalog.map((scene) => `- ${scene.name}：${scene.description || "无描述"}`).join("\n") || "无"}\n目标场景时长：${targetDurationSec}秒`,
-      },
+       {
+         role: "user",
+         content: `剧本：\n${script}\n\n可用角色：${characterNames.join("、") || "无"}\n可用场景：${sceneNames.join("、") || "无"}\n场景详情：\n${sceneCatalog.map((scene) => `- ${scene.name}：${scene.description || "无描述"}`).join("\n") || "无"}\n\n待生成分镜段：\n${parsedScenes.map((scene) => `- 场次${scene.sceneNo} 第${scene.shotIndex || 1}镜（预计${scene.estimatedDurationSec}秒）：${scene.sourceText}`).join("\n")}\n单行最大时长：${targetDurationSec}秒`,
+       },
     ], fallback);
 
     const generated = Array.isArray(result.shots) ? result.shots : [];
     const shots = fallbackShots.map((fallbackShot, index) => {
-      const matched = generated.find((shot) => shot?.sceneNo === fallbackShot.sceneNo || shot?.sceneName === fallbackShot.sceneName) || generated[index];
+      // 优先按场次和同场镜头序号匹配，防止同一场次的多个输出都套用第一个镜头。
+      const matched = generated.find((shot) =>
+        shot?.sceneNo === fallbackShot.sceneNo &&
+        Number(shot.shotIndex || 0) === Number(fallbackShot.shotIndex || 0),
+      ) || generated[index];
       return matched ? normalizeGeneratedShot(matched, fallbackShot, visualMode) : fallbackShot;
     });
     return NextResponse.json({ shots, provider: generated.length ? "deepseek" : "fallback" });
