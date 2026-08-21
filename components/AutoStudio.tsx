@@ -21,6 +21,7 @@ type ShotStatus =
 
 type ImageTaskAction = "character-sheet" | "character-text" | "scene";
 type CharacterBatchAction = "character-text" | "character-sheet" | null;
+type CharacterType = "individual" | "group";
 
 type PendingImageTask = {
   taskId: string;
@@ -37,6 +38,7 @@ type Character = {
   description: string;
   backstory: string;
   image: string;
+  characterType?: CharacterType;
   referenceImage?: string;
   style?: string;
   imageTask?: PendingImageTask;
@@ -383,6 +385,10 @@ async function parseVideoApiResponse(response: Response): Promise<VideoApiRespon
   }
   const contentType = response.headers.get("content-type") || "未知响应类型";
   throw new Error(`视频接口返回异常：HTTP ${response.status}，${contentType}`);
+}
+
+function isGroupCharacter(character?: Pick<Character, "characterType"> | null): boolean {
+  return character?.characterType === "group";
 }
 const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
   const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
@@ -866,6 +872,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           ...item,
           style:
             typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE,
+          characterType: item.characterType === "group" ? "group" : "individual",
           referenceImage:
             typeof item.referenceImage === "string"
               ? item.referenceImage
@@ -1446,6 +1453,7 @@ export default function AutoStudio() {
           name: String(item.name || "未命名角色"),
           gender: String(item.gender || "未知"),
           age: String(item.ageGroup || "未知"),
+          characterType: item.characterType === "group" ? "group" : "individual",
           role: "剧本角色",
           description: String(item.description || "请补充角色外观与服装设定。"),
           backstory: String(item.backstory || ""),
@@ -2691,10 +2699,15 @@ export default function AutoStudio() {
   }
 
   function saveCharacter(character: Character) {
+    // 保存时统一补齐角色类型，保证旧角色和新建角色都能参与群像规则判断。
+    const normalizedCharacter: Character = {
+      ...character,
+      characterType: isGroupCharacter(character) ? "group" : "individual",
+    };
     setCharacters((items) =>
-      items.some((item) => item.id === character.id)
-        ? items.map((item) => (item.id === character.id ? character : item))
-        : [...items, character],
+      items.some((item) => item.id === normalizedCharacter.id)
+        ? items.map((item) => (item.id === normalizedCharacter.id ? normalizedCharacter : item))
+        : [...items, normalizedCharacter],
     );
     setCharacterDrafts((current) => {
       const next = { ...current };
@@ -2785,6 +2798,14 @@ export default function AutoStudio() {
     id: string,
     task: PendingImageTask,
   ) {
+    const taskCharacter = kind === "character"
+      ? projects.find((project) => project.id === projectId)?.characters.find((character) => character.id === id)
+      : undefined;
+    if (task.action === "character-sheet" && isGroupCharacter(taskCharacter)) {
+      // 历史任务恢复时也拦截群像四视图，避免刷新页面后绕过界面限制。
+      updateCharacterImageTask(projectId, id, undefined);
+      return;
+    }
     const generationKey = `${projectId}:${kind}:${id}`;
     if (!startImageGeneration(generationKey, task.action)) return;
     try {
@@ -2821,6 +2842,11 @@ export default function AutoStudio() {
     options: { silent?: boolean } = {},
   ): Promise<boolean> {
     if (!character) return false;
+    if (isGroupCharacter(character)) {
+      if (!options.silent && isCurrentProject(activeProjectId))
+        setError("群像角色不支持四视图，请使用普通角色图作为群体参考图");
+      return false;
+    }
     const projectId = activeProjectId;
     const generationKey = `${projectId}:character:${character.id}`;
     if (!startImageGeneration(generationKey, "character-sheet")) return false;
@@ -2872,7 +2898,7 @@ export default function AutoStudio() {
     try {
       const image = await requestAutoImage({
         mode: "text2image",
-        prompt: `${stylePromptFor(character.style)}。角色设定图：${character.name}，${character.gender}，${character.age}，${character.role}。${character.description}。${character.backstory}。单人全身正面站立，干净背景，无文字，无水印。`,
+        prompt: `${stylePromptFor(character.style)}。${isGroupCharacter(character) ? "群像角色设定图：表现同类群体的整体特征、服装差异和人数层次，不突出单一固定个体。" : "单人角色设定图：单人全身正面站立。"}角色名称：${character.name}，${character.gender}，${character.age}，${character.role}。${character.description}。${character.backstory}。干净背景，无文字，无水印。`,
       }, (taskId, startedAt) =>
         updateCharacterImageTask(projectId, character.id, {
           taskId,
@@ -2966,13 +2992,20 @@ export default function AutoStudio() {
     if (characterBatchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
     const targets = characters.filter((character) =>
-      [character.referenceImage, character.image].some(
-        isUsableCharacterReference,
-      ),
+      !isGroupCharacter(character) &&
+      [character.referenceImage, character.image].some(isUsableCharacterReference),
     );
-    const skippedCount = characters.length - targets.length;
-    if (!characters.length) {
-      setNotice("当前没有可生成四视图的角色");
+    const groupCount = characters.filter(isGroupCharacter).length;
+    const missingReferenceCount = characters.filter(
+      (character) => !isGroupCharacter(character) &&
+        ![character.referenceImage, character.image].some(isUsableCharacterReference),
+    ).length;
+    if (!targets.length) {
+      setNotice(
+        characters.length
+          ? "当前没有可生成四视图的单人角色，群像角色已跳过"
+          : "当前没有可生成四视图的角色",
+      );
       return;
     }
     characterBatchActionRef.current = "character-sheet";
@@ -2985,9 +3018,11 @@ export default function AutoStudio() {
         ),
       );
       const successCount = results.filter(Boolean).length;
-      const skippedMessage = skippedCount
-        ? `，${skippedCount} 个角色没有有效参考图已跳过`
-        : "";
+      const skippedMessages = [
+        groupCount ? `${groupCount} 个群像角色已跳过` : "",
+        missingReferenceCount ? `${missingReferenceCount} 个角色没有有效参考图已跳过` : "",
+      ].filter(Boolean);
+      const skippedMessage = skippedMessages.length ? `，${skippedMessages.join("，")}` : "";
       if (isCurrentProject(projectId))
         setNotice(
           `角色四视图批量生成完成：${successCount}/${characters.length}${skippedMessage}`,
@@ -3230,6 +3265,7 @@ export default function AutoStudio() {
                         name: "新角色",
                         gender: "未知",
                         age: "未知",
+                        characterType: "individual",
                         role: "剧本角色",
                         description: "",
                         backstory: "",
@@ -3571,6 +3607,7 @@ export default function AutoStudio() {
                       {character.gender} · {character.age}
                     </p>
                     <div className="auto-tag-row">
+                      <span>{isGroupCharacter(character) ? "群像" : "单人"}</span>
                       <span>
                         出场{" "}
                         {
@@ -4179,6 +4216,21 @@ export default function AutoStudio() {
                 />
               </label>
               <label>
+                角色类型
+                <select
+                  value={selectedCharacter.characterType || "individual"}
+                  onChange={(event) =>
+                    setSelectedCharacter({
+                      ...selectedCharacter,
+                      characterType: event.target.value as CharacterType,
+                    })
+                  }
+                >
+                  <option value="individual">单人</option>
+                  <option value="group">群像</option>
+                </select>
+              </label>
+              <label>
                 形象设定
                 <textarea
                   value={selectedCharacter.description}
@@ -4346,7 +4398,9 @@ export default function AutoStudio() {
                 <span className="auto-eyebrow">CHARACTER PROFILE</span>
                 <h2>编辑角色</h2>
                 <p>
-                  上传参考图后可生成角色四视图，也可以直接使用文生图工作流。
+                  {isGroupCharacter(selectedCharacter)
+                    ? "群像角色可生成群体参考图，但不支持四视图。"
+                    : "上传参考图后可生成角色四视图，也可以直接使用文生图工作流。"}
                 </p>
               </div>
               <button type="button" onClick={() => setSelectedCharacter(null)}>
@@ -4394,11 +4448,27 @@ export default function AutoStudio() {
                   ))}
                 </select>
               </label>
+              <label>
+                角色类型
+                <select
+                  value={selectedCharacter.characterType || "individual"}
+                  onChange={(event) =>
+                    setSelectedCharacter({
+                      ...selectedCharacter,
+                      characterType: event.target.value as CharacterType,
+                    })
+                  }
+                >
+                  <option value="individual">单人</option>
+                  <option value="group">群像</option>
+                </select>
+              </label>
               <div className="drawer-ai-actions">
                 <button
                   type="button"
                   className="auto-primary-button"
                   disabled={
+                    isGroupCharacter(selectedCharacter) ||
                     Boolean(
                       imageGenerating[
                         `${activeProjectId}:character:${selectedCharacter.id}`
@@ -4409,6 +4479,7 @@ export default function AutoStudio() {
                       selectedCharacter.image,
                     ].some(isUsableCharacterReference)
                   }
+                  title={isGroupCharacter(selectedCharacter) ? "群像角色不支持四视图" : "生成角色四视图"}
                   onClick={() => void generateCharacterSheet()}
                 >
                   {imageGenerating[
@@ -4418,6 +4489,8 @@ export default function AutoStudio() {
                       <span className="auto-button-spinner" aria-hidden="true" />
                       四视图生成中...
                     </>
+                  ) : isGroupCharacter(selectedCharacter) ? (
+                    "群像不支持四视图"
                   ) : (
                     "AI生成四视图"
                   )}
