@@ -810,10 +810,24 @@ function fallbackShots(
   return scriptShotsFromText(script, sourceCharacters, sourceScenes);
 }
 
-function makeEmptyProject(id = `project-${Date.now()}`): StudioProject {
+// 根据当前项目列表生成不重复的新剧本名称，避免多个草稿看起来像同一个项目。
+function nextProjectTitle(projects: StudioProject[]): string {
+  const baseTitle = "新剧本";
+  const titles = new Set(projects.map((project) => project.title.trim()));
+  if (!titles.has(baseTitle)) return baseTitle;
+
+  let suffix = 2;
+  while (titles.has(`${baseTitle}${suffix}`)) suffix += 1;
+  return `${baseTitle}${suffix}`;
+}
+
+function makeEmptyProject(
+  id = `project-${Date.now()}`,
+  projectTitle = "新剧本",
+): StudioProject {
   return {
     id,
-    title: "新剧本",
+    title: projectTitle,
     script: "",
     characters: [],
     scenes: [],
@@ -3049,7 +3063,8 @@ export default function AutoStudio() {
   }
 
   function createNewProject() {
-    const nextProject = makeEmptyProject();
+    // 新项目创建前先检查现有名称，保证列表中的每个草稿都能明确区分。
+    const nextProject = makeEmptyProject(undefined, nextProjectTitle(projects));
     setProjects((current) => [
       ...current.map((item) =>
         item.id === activeProjectId
@@ -3142,11 +3157,11 @@ export default function AutoStudio() {
         <header className="auto-topbar">
           <div>
             <div className="auto-breadcrumb">
-              项目 / {title || "未命名剧本"}
+              项目 / {tab === "script" ? "剧本编辑" : title || "未命名剧本"}
             </div>
-            <h1>
+            <h1 className={tab === "script" ? "auto-script-title" : undefined}>
               {tab === "script"
-                ? "剧本"
+                ? title || "未命名剧本"
                 : tab === "characters"
                   ? "角色"
                   : tab === "scenes"
@@ -3315,7 +3330,9 @@ export default function AutoStudio() {
                   className={project.id === activeProjectId ? "is-active" : ""}
                   onClick={() => switchProject(project)}
                 >
-                  <span>{project.title || "未命名剧本"}</span>
+                  <span className="auto-project-title">
+                    {project.title || "未命名剧本"}
+                  </span>
                   <small>
                     {project.shots.length
                       ? `${project.shots.length} 镜`
