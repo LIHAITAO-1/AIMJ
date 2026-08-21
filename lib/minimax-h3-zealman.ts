@@ -408,7 +408,12 @@ function firstWorkflowKey(keys: string[], suffixes: string[]): string | null {
   return keys.find((key) => suffixes.some((suffix) => key.endsWith(suffix))) || null;
 }
 
-export async function submitZealmanTtsWorkflow(text: string): Promise<ZealmanAudioPollResult & { taskId: string | null; error?: string }> {
+export async function submitZealmanTtsWorkflow(input: string | {
+  text: string;
+  referenceAudioUrl?: string;
+  voiceId?: string;
+}): Promise<ZealmanAudioPollResult & { taskId: string | null; error?: string; referenceSupported?: boolean }> {
+  const request = typeof input === "string" ? { text: input } : input;
   const baseUrl = getBaseUrl();
   const workflow = process.env.AUTO_ZEALMAN_TTS_WORKFLOW?.trim() || DEFAULT_TTS_WORKFLOW;
   const config = await readWorkflowConfig(baseUrl, workflow);
@@ -417,10 +422,23 @@ export async function submitZealmanTtsWorkflow(text: string): Promise<ZealmanAud
   const textKey = firstWorkflowKey(enabledKeys(config.apiConfig), [":text", ":prompt"])
     || firstWorkflowKey(keys, [":text", ":prompt"]);
   if (!textKey) throw new Error("5090 TTS 工作流缺少文本输入参数");
-  inputValues[textKey] = text.trim().slice(0, 5000);
+  inputValues[textKey] = request.text.trim().slice(0, 5000);
+  let referenceSupported = true;
+  if (request.referenceAudioUrl?.trim()) {
+    const audioKey = firstWorkflowKey(keys, [":audio", ":reference_audio", ":ref_audio", ":audio_prompt"]);
+    if (audioKey) {
+      inputValues[audioKey] = await uploadMedia(baseUrl, request.referenceAudioUrl.trim(), `aimj-voice-reference-${Date.now()}.mp3`);
+    } else {
+      referenceSupported = false;
+    }
+  }
+  if (request.voiceId?.trim()) {
+    const voiceKey = firstWorkflowKey(keys, [":voice_id", ":voice", ":speaker"]);
+    if (voiceKey) inputValues[voiceKey] = request.voiceId.trim();
+  }
   keys.filter((key) => key.endsWith(":filename_prefix")).forEach((key) => { inputValues[key] = "aimj_tts"; });
   const result = await submitZealmanWorkflowById(baseUrl, workflow, inputValues, config.workflowTemplate);
-  return { raw: result.raw, sourceUrl: null, taskId: result.taskId, ...(result.error ? { error: result.error } : {}) };
+  return { raw: result.raw, sourceUrl: null, taskId: result.taskId, referenceSupported, ...(result.error ? { error: result.error } : {}) };
 }
 
 export async function submitZealmanLipSyncWorkflow(input: {

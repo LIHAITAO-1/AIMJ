@@ -1,0 +1,162 @@
+export type AutoDialogueSegment = {
+  characterName: string;
+  text: string;
+  startSec: number;
+  endSec: number;
+};
+
+export type AutoSubshot = {
+  index: number;
+  startSec: number;
+  endSec: number;
+  shotType: string;
+  camera: string;
+  visual: string;
+  action: string;
+  dialogue: string;
+  sfx: string;
+};
+
+export type ParsedAutoScene = {
+  sceneNo: string;
+  time: string;
+  sceneName: string;
+  sourceText: string;
+  characterNames: string[];
+  dialogueSegments: AutoDialogueSegment[];
+};
+
+export type AutoStoryboardShot = ParsedAutoScene & {
+  durationSec: number;
+  prompt: string;
+  subshots: AutoSubshot[];
+  imagePrompt: string;
+  videoPrompt: string;
+};
+
+// 去重并清理角色名，确保剧本声明的角色不会重复进入分镜角色栏。
+function unique(values: string[]): string[] {
+  return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
+}
+
+function cleanLine(value: string): string {
+  return value.replace(/^[-*]\s*/, "").trim();
+}
+
+function parseSpeaker(line: string, characterNames: string[]): { name: string; text: string } | null {
+  const separator = Math.max(line.lastIndexOf("："), line.lastIndexOf(":"));
+  if (separator < 1) return null;
+  const text = line.slice(separator + 1).trim().replace(/[“”「」『』]/g, "");
+  if (!text || /^(无|无台词|暂无)$/i.test(text)) return null;
+  const before = line.slice(0, separator);
+  const name = characterNames.find((candidate) => before.includes(candidate));
+  return name ? { name, text } : null;
+}
+
+// 解析场景标题中的编号、时间和地点，兼容没有标准标题的旧剧本。
+function parseSceneHeader(header: string, fallbackIndex: number): Omit<ParsedAutoScene, "sourceText" | "characterNames" | "dialogueSegments"> {
+  const sceneNo = header.match(/(\d+[-－]\d+)/)?.[1] || `1-${fallbackIndex + 1}`;
+  const time = header.match(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/)?.[0]?.replace(/\s+/g, " ") || "日 / 内";
+  const sceneName = header
+    .replace(sceneNo, "")
+    .replace(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/, "")
+    .trim() || "未命名场景";
+  return { sceneNo, time, sceneName };
+}
+
+export function parseAutoScriptScenes(script: string, knownSceneNames: string[] = [], knownCharacterNames: string[] = []): ParsedAutoScene[] {
+  const blocks = script
+    .split(/(?=^###\s)/m)
+    .map((block) => block.trim())
+    .filter((block) => block.startsWith("### "));
+  const source = blocks.length ? blocks : [script.trim()];
+
+  return source.map((block, index) => {
+    const lines = block.split(/\r?\n/).map(cleanLine).filter(Boolean);
+    const header = parseSceneHeader(lines.shift()?.replace(/^###\s+/, "") || "", index);
+    const castLine = lines.find((line) => /^出场人物\s*[:：]/.test(line));
+    const declaredCharacters = castLine
+      ? castLine.replace(/^出场人物\s*[:：]/, "").split(/[、,，\s]+/)
+      : [];
+    const bodyLines = lines.filter((line) => !/^出场人物\s*[:：]/.test(line) && !line.startsWith("#"));
+    const sourceText = bodyLines.join("\n").trim() || "根据剧本补充分镜内容。";
+    const mentionedCharacters = knownCharacterNames.filter((name) => sourceText.includes(name));
+    const characterNames = unique([...declaredCharacters, ...mentionedCharacters]);
+    const dialogueSegments: AutoDialogueSegment[] = [];
+    let cursor = 0;
+    for (const line of bodyLines) {
+      const parsed = parseSpeaker(line, characterNames.length ? characterNames : knownCharacterNames);
+      if (!parsed) continue;
+      const seconds = Math.max(1, Math.min(6, Math.ceil(parsed.text.replace(/\s/g, "").length / 5)));
+      dialogueSegments.push({ characterName: parsed.name, text: parsed.text, startSec: cursor, endSec: cursor + seconds });
+      cursor += seconds;
+    }
+    const sceneName = knownSceneNames.find((name) => name === header.sceneName || header.sceneName.includes(name)) || header.sceneName;
+    return { ...header, sceneName, sourceText, characterNames, dialogueSegments };
+  });
+}
+
+// 将一个场景均匀分配到连续子镜头中，优先完整利用 10-15 秒时长。
+function timeline(total: number, count: number): Array<{ start: number; end: number }> {
+  const safeCount = Math.max(1, count);
+  return Array.from({ length: safeCount }, (_, index) => ({
+    start: Math.round((index * total) / safeCount),
+    end: Math.round(((index + 1) * total) / safeCount),
+  }));
+}
+
+export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec = 15, visualMode: "live-action" | "anime" = "live-action"): AutoStoryboardShot {
+  const total = Math.max(10, Math.min(15, Math.round(durationSec || 15)));
+  const dialogueCount = scene.dialogueSegments.length;
+  const count = Math.max(2, Math.min(4, dialogueCount + 1));
+  const slots = timeline(total, count);
+  const cast = scene.characterNames.length ? scene.characterNames : ["无"].filter(Boolean);
+  const voices = scene.dialogueSegments.length
+    ? unique(scene.dialogueSegments.map((item) => `${item.characterName}@音频`)).join("、")
+    : "无";
+  const anime = visualMode === "anime"
+    ? "二维动漫表现，清晰线稿与赛璐璐光影，角色比例和服装设定稳定，强调眼神、眨眼、口型、发丝和衣物的有限动画，不使用真人皮肤或摄影质感。"
+    : "电影化写实表现，保持角色形象、服装、空间和光影连续。";
+  // 逐段生成镜头、动作、台词和音效，再拼成可直接交给视频模型的中文提示词。
+  const subshots: AutoSubshot[] = slots.map((slot, index) => {
+    const dialogue = scene.dialogueSegments.find((item) => item.startSec < slot.end && item.endSec > slot.start);
+    const shotTypes = ["建立镜头", "过肩近景", "人物特写", "中景收束"];
+    const cameras = ["缓慢推镜，35mm", "固定机位，50mm", "轻微横移，50mm", "缓慢拉远，35mm"];
+    return {
+      index: index + 1,
+      startSec: slot.start,
+      endSec: slot.end,
+      shotType: shotTypes[index % shotTypes.length],
+      camera: cameras[index % cameras.length],
+      visual: `${scene.sceneName}保持固定空间关系，${cast.join("、")}按剧情出镜；${index === 0 ? "先建立场景、站位与光线。" : "承接上一镜头的动作方向、视线和光影。"}`,
+      action: dialogue ? `${dialogue.characterName}完成与台词对应的动作，情绪从犹豫逐步推进到${index === count - 1 ? "收束" : "下一反应"}。` : "角色保持连续动作和自然呼吸，静默角色仍在画面中参与反应。",
+      dialogue: dialogue ? `${dialogue.characterName}：${dialogue.text}` : "无",
+      sfx: "环境底噪、衣物摩擦声；根据动作补充纸张或脚步声。",
+    };
+  });
+  const promptLines = [
+    `场景时间：${scene.time} ${scene.sceneName}`,
+    `出镜人物：${cast.join("、")}`,
+    `人物声音：${voices}`,
+    "",
+    `【连续分镜（0-${total}秒）】`,
+    `人物站位与上一镜头保持一致：${cast.join("、")}均按剧情关系出镜；场景物体位置、朝向、光影和空间纵深保持连续。${anime}`,
+    "",
+    ...subshots.map((shot) => [
+      `镜头${shot.index}（${shot.startSec}-${shot.endSec}秒）`,
+      `景别运镜：${shot.shotType}，${shot.camera}。`,
+      `画面内容：${shot.visual}${shot.action}`,
+      `台词：${shot.dialogue}`,
+      `音效：${shot.sfx}`,
+    ].join("\n")),
+  ];
+  const prompt = promptLines.join("\n");
+  return {
+    ...scene,
+    durationSec: total,
+    prompt,
+    subshots,
+    imagePrompt: `${anime}${scene.sceneName}，${cast.join("、")}，${scene.sourceText}`,
+    videoPrompt: `${anime}${prompt}`,
+  };
+}

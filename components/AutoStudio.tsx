@@ -1,6 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildAutoStoryboardPrompt,
+  parseAutoScriptScenes,
+  type AutoDialogueSegment,
+  type AutoSubshot,
+} from "@/lib/auto-storyboard";
 
 type Tab = "script" | "characters" | "scenes" | "storyboard" | "settings";
 type ModelKey = "h3" | "seedance-mini" | "seedance-pro";
@@ -37,6 +43,14 @@ type Character = {
   referenceImage?: string;
   style?: string;
   imageTask?: PendingImageTask;
+  voiceAsset?: {
+    provider?: string;
+    voiceId?: string;
+    referenceAudioUrl?: string;
+    status?: "processing" | "ready" | "failed";
+    taskId?: string;
+    error?: string;
+  };
 };
 
 type Scene = {
@@ -136,6 +150,9 @@ type Shot = {
   continuity: boolean;
   story: string;
   camera: string;
+  prompt?: string;
+  subshots?: AutoSubshot[];
+  dialogueSegments?: AutoDialogueSegment[];
   status: ShotStatus;
   videoUrl: string;
   // 保存原始视频、对白音频和最终合成视频，刷新后仍能继续使用。
@@ -162,6 +179,17 @@ type VideoQueueInfo = {
 };
 
 type GeneratedStoryboardShot = {
+  sceneNo?: string;
+  sceneName?: string;
+  time?: string;
+  sourceText?: string;
+  characterNames?: string[];
+  durationSec?: number;
+  prompt?: string;
+  subshots?: AutoSubshot[];
+  dialogueSegments?: AutoDialogueSegment[];
+  imagePrompt?: string;
+  videoPrompt?: string;
   scriptLine?: string;
   cameraNote?: string;
   shotType?: string;
@@ -197,6 +225,7 @@ type StudioProject = {
   autoDownload: boolean;
   inheritPreviousShot: boolean;
   audioProcessingEnabled: boolean;
+  visualMode: "live-action" | "anime";
   updatedAt: string;
 };
 
@@ -492,80 +521,34 @@ function scriptShotsFromText(
   sourceCharacters: Character[],
   sourceScenes: Scene[],
 ): Shot[] {
-  const blocks = script
-    .split(/(?=^###\s)/m)
-    .map((block) => block.trim())
-    .filter((block) => block.startsWith("### "));
-  const source = blocks.length ? blocks : [script.trim()];
-  let number = 1;
-  return source.flatMap((block, blockIndex) => {
-    const lines = block.split(/\r?\n/);
-    const heading =
-      lines
-        .shift()
-        ?.replace(/^###\s+/, "")
-        .trim() || `1-${blockIndex + 1} 日/内 教室`;
-    const sceneNo =
-      heading.match(/(\d+[-－]\d+)/)?.[1] || `1-${blockIndex + 1}`;
-    const time =
-      heading
-        .match(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/)?.[0]
-        ?.replace(/\s+/g, " ") || "日 / 内";
-    const sceneName = heading
-      .replace(sceneNo, "")
-      .replace(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/, "")
-      .trim();
-    const scene =
-      sourceScenes.find(
-        (item) => item.name === sceneName || heading.includes(item.name),
-      ) || sourceScenes[blockIndex % Math.max(1, sourceScenes.length)];
-    const story =
-      lines
-        .filter(
-          (line) =>
-            line.trim() &&
-            !line.trim().startsWith("#") &&
-            !/^出场人物\s*[:：]/.test(line.trim()),
-        )
-        .join("\n")
-        .trim() || "根据剧本补充分镜内容。";
+  const parsedScenes = parseAutoScriptScenes(
+    script,
+    sourceScenes.map((scene) => scene.name),
+    sourceCharacters.map((character) => character.name),
+  );
+  return parsedScenes.map((scene, index) => {
+    const resolvedScene = sourceScenes.find((item) => item.name === scene.sceneName) || sourceScenes[index % Math.max(1, sourceScenes.length)];
     const characterIds = sourceCharacters
-      .filter((item) => story.includes(item.name))
-      .map((item) => item.id);
-    const segments =
-      story.length > 150
-        ? story
-            .split(/(?<=[。！？])(?=\S)/)
-            .reduce<string[]>((groups, line) => {
-              const current = groups[groups.length - 1] || "";
-              if (current && current.length + line.length > 150)
-                groups.push(line);
-              else groups[groups.length - 1] = current + line;
-              return groups;
-            }, [])
-        : [story];
-    return segments.map((segment, segmentIndex) => {
-      const shot = {
-        id: `shot-${Date.now()}-${number}`,
-        number,
-        sceneNo,
-        time,
-        sceneId: scene?.id || sourceScenes[0]?.id || "",
-        characterIds,
-        duration: Math.min(
-          15,
-          Math.max(4, Math.ceil(segment.replace(/\s/g, "").length / 9)),
-        ),
-        continuity: false,
-        story: segment,
-        camera: "",
-        status: "idle" as ShotStatus,
-        videoUrl: "",
-        error: "",
-      };
-      number += 1;
-      return shot;
-    });
+      .filter((character) => scene.characterNames.includes(character.name))
+      .map((character) => character.id);
+    return {
+      id: `shot-${Date.now()}-${index + 1}`,
+      number: index + 1,
+      sceneNo: scene.sceneNo,
+      time: scene.time,
+      sceneId: resolvedScene?.id || sourceScenes[0]?.id || "",
+      characterIds,
+      duration: 15,
+      continuity: index > 0,
+      story: scene.sourceText,
+      camera: "",
+      prompt: "",
+      subshots: [],
+      dialogueSegments: scene.dialogueSegments,
+      status: "idle" as ShotStatus,
+      videoUrl: "",
+      error: "",
+    };
   });
 }
 
@@ -818,6 +801,7 @@ function makeEmptyProject(id = `project-${Date.now()}`): StudioProject {
     autoDownload: true,
     inheritPreviousShot: false,
     audioProcessingEnabled: false,
+    visualMode: "live-action",
     updatedAt: new Date().toISOString(),
   };
 }
@@ -842,6 +826,9 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
               ? item.referenceImage
               : undefined,
           imageTask: normalizeImageTask(item.imageTask),
+          voiceAsset: item.voiceAsset && typeof item.voiceAsset === "object"
+            ? item.voiceAsset
+            : undefined,
         } as Character;
       })
     : [];
@@ -881,6 +868,14 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           continuity: item.continuity === true,
           story: typeof item.story === "string" ? item.story : "",
           camera: typeof item.camera === "string" ? item.camera : "",
+          prompt:
+            typeof item.prompt === "string" && item.prompt.trim()
+              ? item.prompt
+              : [item.story, item.camera].filter(Boolean).join("\n\n"),
+          subshots: Array.isArray(item.subshots) ? item.subshots as AutoSubshot[] : [],
+          dialogueSegments: Array.isArray(item.dialogueSegments)
+            ? item.dialogueSegments as AutoDialogueSegment[]
+            : [],
           status:
             item.status === "ready" ||
             item.status === "processing" ||
@@ -939,6 +934,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
     audioProcessingEnabled: source.audioProcessingEnabled === true,
+    visualMode: source.visualMode === "anime" ? "anime" : "live-action",
     updatedAt:
       typeof source.updatedAt === "string"
         ? source.updatedAt
@@ -954,6 +950,7 @@ function makeSampleProject(): StudioProject {
     characters: characterSeed,
     scenes: sceneSeed,
     shots: makeSeedShots(),
+    visualMode: "live-action",
   };
 }
 
@@ -996,6 +993,7 @@ export default function AutoStudio() {
   const [autoDownload, setAutoDownload] = useState(true);
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
   const [audioProcessingEnabled, setAudioProcessingEnabled] = useState(false);
+  const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
   const [uploadingProjects, setUploadingProjects] = useState<
     Record<string, boolean>
   >({});
@@ -1115,6 +1113,7 @@ export default function AutoStudio() {
           hasContinuitySetting ? activeProject.inheritPreviousShot : false,
         );
         setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
+        setVisualMode(activeProject.visualMode);
       }
     } catch {
       // 本地缓存损坏时保留默认示例剧本，避免阻塞页面使用。
@@ -1165,6 +1164,7 @@ export default function AutoStudio() {
           setAutoDownload(activeProject.autoDownload);
           setInheritPreviousShot(activeProject.inheritPreviousShot);
           setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
+          setVisualMode(activeProject.visualMode);
           setNotice("已从服务器恢复剧本");
         }
       } catch (remoteError) {
@@ -1200,6 +1200,7 @@ export default function AutoStudio() {
               autoDownload,
               inheritPreviousShot,
               audioProcessingEnabled,
+              visualMode,
               updatedAt: new Date().toISOString(),
             }
           : project,
@@ -1231,6 +1232,7 @@ export default function AutoStudio() {
     autoDownload,
     inheritPreviousShot,
     audioProcessingEnabled,
+    visualMode,
   ]);
 
   useEffect(() => {
@@ -1435,6 +1437,8 @@ export default function AutoStudio() {
                 characterNames: sourceCharacters.map(
                   (character) => character.name,
                 ),
+                targetDurationSec: 15,
+                visualMode,
               }),
             },
           );
@@ -1447,6 +1451,38 @@ export default function AutoStudio() {
           if (storyboardResponse.ok && generatedShots.length) {
             // 优先按剧本片段匹配，匹配不到时再按镜头顺序对应，避免剧情内容被大模型改写。
             enrichedShots = nextShots.map((shot, index) => {
+              const matchedByScene = generatedShots.find((item) => item.sceneNo === shot.sceneNo);
+              if (matchedByScene) {
+                const camera = generatedCameraDescription(matchedByScene);
+                if (camera) cameraDescriptionReady = true;
+                const sceneName = sourceScenes.find((scene) => scene.id === shot.sceneId)?.name || "未命名场景";
+                const fallbackScene = {
+                  sceneNo: shot.sceneNo,
+                  time: shot.time,
+                  sceneName,
+                  sourceText: shot.story,
+                  characterNames: shot.characterIds
+                    .map((id) => sourceCharacters.find((character) => character.id === id)?.name || "")
+                    .filter(Boolean),
+                  dialogueSegments: shot.dialogueSegments || [],
+                };
+                const fallbackPrompt = buildAutoStoryboardPrompt(fallbackScene, 15, visualMode);
+                const names = matchedByScene.characterNames?.length ? matchedByScene.characterNames : fallbackScene.characterNames;
+                const characterIds = Array.from(new Set([
+                  ...shot.characterIds,
+                  ...names.flatMap((name) => sourceCharacters.filter((character) => character.name === name).map((character) => character.id)),
+                ]));
+                return {
+                  ...shot,
+                  characterIds,
+                  story: matchedByScene.sourceText || shot.story,
+                  prompt: matchedByScene.prompt || fallbackPrompt.prompt,
+                  camera,
+                  duration: Math.max(10, Math.min(15, Number(matchedByScene.durationSec) || 15)),
+                  subshots: matchedByScene.subshots || fallbackPrompt.subshots,
+                  dialogueSegments: matchedByScene.dialogueSegments || shot.dialogueSegments || [],
+                };
+              }
               const storyText = shot.story.replace(/\s/g, "");
               const matched =
                 generatedShots.find((item) => {
@@ -1577,6 +1613,9 @@ export default function AutoStudio() {
         continuity: false,
         story: "",
         camera: "",
+        prompt: "",
+        subshots: [],
+        dialogueSegments: [],
         status: "idle",
         videoUrl: "",
         error: "",
@@ -1585,6 +1624,7 @@ export default function AutoStudio() {
   }
 
   function promptForShot(shot: Shot) {
+    if (shot.prompt?.trim()) return shot.prompt.trim();
     const scene = sceneMap.get(shot.sceneId);
     const cast = shot.characterIds
       .map((id) => characterMap.get(id))
@@ -1598,7 +1638,8 @@ export default function AutoStudio() {
     return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景风格：${stylePromptFor(scene?.style)}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。${shot.camera ? `镜头：${shot.camera}。` : ""}${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}人物、服装、空间关系稳定，禁止新增未列出人物。`;
   }
 
-  function extractShotDialogue(story: string): string {
+  function extractShotDialogue(story: string, segments?: AutoDialogueSegment[]): string {
+    if (segments?.length) return segments.map((segment) => segment.text).join(" ").trim();
     const lines = story
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -1771,7 +1812,75 @@ export default function AutoStudio() {
     }
   }
 
-  finalizeShotAudioRef.current = finalizeShotAudio;
+  async function finalizeShotAudioWithCharacters(projectId: string, shot: Shot, videoUrl: string) {
+    if (!audioProcessingEnabledRef.current) return videoUrl;
+    const segments = shot.dialogueSegments?.length
+      ? shot.dialogueSegments
+      : extractShotDialogue(shot.story).split(/\s+/).filter(Boolean).map((text) => ({ characterName: "", text, startSec: 0, endSec: 0 }));
+    if (!segments.length) return videoUrl;
+    const key = videoTaskKey(projectId, shot.id);
+    if (audioFinalizing.current.has(key)) return shot.finalVideoUrl || videoUrl;
+    audioFinalizing.current.add(key);
+    updateProjectShot(projectId, shot.id, { audioStatus: "processing", audioError: "" });
+    try {
+      const audioUrls: string[] = [];
+      const voiceAssets = new Map<string, Character["voiceAsset"]>();
+      for (const segment of segments) {
+        const character = characters.find((item) => item.name === segment.characterName);
+        const voiceAsset = character ? voiceAssets.get(character.id) || character.voiceAsset : undefined;
+        const response = await fetch("/api/auto/audio/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: segment.text,
+            language: "zh-CN",
+            characterId: character?.id,
+            voiceId: voiceAsset?.voiceId,
+            referenceAudioUrl: voiceAsset?.referenceAudioUrl,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok) throw new Error(data.error || "TTS 配音失败");
+        let audioUrl = typeof data.audioUrl === "string" ? data.audioUrl : "";
+        if (!audioUrl && data.status === "queued" && typeof data.taskId === "string") {
+          updateProjectShot(projectId, shot.id, { audioTaskId: data.taskId, audioStatus: "processing" });
+          audioUrl = await pollAutoAudio(data.taskId);
+        }
+        if (!audioUrl) throw new Error("TTS 未返回音频任务或音频地址");
+        audioUrls.push(audioUrl);
+        if (character && !voiceAsset?.referenceAudioUrl && !voiceAsset?.voiceId) {
+          const nextVoiceAsset = {
+            provider: "auto-tts",
+            referenceAudioUrl: audioUrl,
+            status: "ready",
+          } as Character["voiceAsset"];
+          voiceAssets.set(character.id, nextVoiceAsset);
+          updateCharacterVoice(projectId, character.id, nextVoiceAsset);
+        }
+      }
+      let composedAudio = audioUrls[0];
+      if (audioUrls.length > 1) {
+        const composeResponse = await fetch("/api/auto/audio/compose", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ audioUrls }),
+        });
+        const composeData = await composeResponse.json().catch(() => ({}));
+        if (!composeResponse.ok || !composeData.ok || typeof composeData.audioUrl !== "string") throw new Error(composeData.error || "多角色音频拼接失败");
+        composedAudio = composeData.audioUrl;
+      }
+      return await finishShotAudio(projectId, shot, videoUrl, composedAudio);
+    } catch (audioError) {
+      const message = audioError instanceof Error ? audioError.message : "音频处理失败";
+      updateProjectShot(projectId, shot.id, { audioStatus: "failed", lipSyncStatus: "failed", audioError: message });
+      if (isCurrentProject(projectId)) setNotice(`视频已生成，但配音处理失败：${message}`);
+      return videoUrl;
+    } finally {
+      audioFinalizing.current.delete(key);
+    }
+  }
+
+  finalizeShotAudioRef.current = finalizeShotAudioWithCharacters;
 
   useEffect(() => {
     if (!projectsHydrated || !remoteHydrated) return;
@@ -2388,6 +2497,19 @@ export default function AutoStudio() {
     );
   }
 
+  function updateCharacterVoice(projectId: string, id: string, voiceAsset: Character["voiceAsset"]) {
+    setProjects((current) => current.map((project) => project.id === projectId
+      ? {
+          ...project,
+          characters: project.characters.map((item) => item.id === id ? { ...item, voiceAsset } : item),
+          updatedAt: new Date().toISOString(),
+        }
+      : project));
+    if (!isCurrentProject(projectId)) return;
+    setCharacters((current) => current.map((item) => item.id === id ? { ...item, voiceAsset } : item));
+    setSelectedCharacter((item) => item && item.id === id ? { ...item, voiceAsset } : item);
+  }
+
   function updateSceneImage(projectId: string, id: string, image: string) {
     setProjects((current) =>
       current.map((project) =>
@@ -2865,6 +2987,7 @@ export default function AutoStudio() {
     setAutoDownload(project.autoDownload);
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
     setAudioProcessingEnabled(project.audioProcessingEnabled ?? false);
+    setVisualMode(project.visualMode ?? "live-action");
     setSelectedCharacter(null);
     setSelectedScene(null);
     setCharacterDrafts({});
@@ -2888,6 +3011,7 @@ export default function AutoStudio() {
               autoDownload,
               inheritPreviousShot,
               audioProcessingEnabled,
+              visualMode,
               updatedAt: new Date().toISOString(),
             }
           : item,
@@ -2914,6 +3038,7 @@ export default function AutoStudio() {
               autoDownload,
               inheritPreviousShot,
               audioProcessingEnabled,
+              visualMode,
               updatedAt: new Date().toISOString(),
             }
           : item,
@@ -3450,6 +3575,16 @@ export default function AutoStudio() {
           <section className="auto-content auto-storyboard-view">
             <div className="auto-quick-config">
               <label>
+                视觉模式
+                <select
+                  value={visualMode}
+                  onChange={(event) => setVisualMode(event.target.value as "live-action" | "anime")}
+                >
+                  <option value="live-action">通用电影</option>
+                  <option value="anime">动漫</option>
+                </select>
+              </label>
+              <label>
                 生成模型
                 <select
                   value={model}
@@ -3522,8 +3657,7 @@ export default function AutoStudio() {
                     <th className="col-time">时间 / 内外</th>
                     <th className="col-scene">场景</th>
                     <th className="col-cast">出场人物</th>
-                    <th className="col-story">剧情</th>
-                    <th className="col-camera">镜头</th>
+                    <th className="col-story">分镜提示词</th>
                     <th className="col-duration">时长</th>
                     <th className="col-continuity">画面连续</th>
                     <th className="col-result">生成结果</th>
@@ -3574,26 +3708,31 @@ export default function AutoStudio() {
                                 <span>{character.name}</span>
                               </button>
                             ))}
+                            <select
+                              aria-label="添加角色"
+                              value=""
+                              onChange={(event) => {
+                                const characterId = event.target.value;
+                                if (!characterId || shot.characterIds.includes(characterId)) return;
+                                updateShot(shot.id, { characterIds: [...shot.characterIds, characterId] });
+                              }}
+                            >
+                              <option value="">+ 添加角色</option>
+                              {characters
+                                .filter((character) => !shot.characterIds.includes(character.id))
+                                .map((character) => (
+                                  <option key={character.id} value={character.id}>{character.name}</option>
+                                ))}
+                            </select>
                           </div>
                         </td>
                         <td className="col-story">
                           <textarea
-                            rows={5}
-                            value={shot.story}
+                            rows={12}
+                            value={shot.prompt || shot.story}
                             onChange={(event) =>
-                              updateShot(shot.id, { story: event.target.value })
+                              updateShot(shot.id, { prompt: event.target.value, story: event.target.value })
                             }
-                          />
-                        </td>
-                        <td className="col-camera">
-                          <textarea
-                            value={shot.camera}
-                            onChange={(event) =>
-                              updateShot(shot.id, {
-                                camera: event.target.value,
-                              })
-                            }
-                            placeholder="镜头描述"
                           />
                         </td>
                         <td className="col-duration">

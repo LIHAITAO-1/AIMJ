@@ -47,6 +47,9 @@ export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
     text?: string;
     voice?: string;
+    voiceId?: string;
+    referenceAudioUrl?: string;
+    characterId?: string;
     language?: string;
   };
   const text = body.text?.trim() || "";
@@ -60,9 +63,13 @@ export async function POST(request: NextRequest) {
   if (!endpoint && isZealmanConfigured()) {
     try {
       // 直接提交 5090 上的 FishAudio S2 TTS 工作流，任务 ID 交给前端持久化并轮询。
-      const result = await submitZealmanTtsWorkflow(text);
+      const result = await submitZealmanTtsWorkflow({
+        text,
+        voiceId: body.voiceId?.trim(),
+        referenceAudioUrl: body.referenceAudioUrl?.trim(),
+      });
       if (!result.taskId) throw new Error(result.error || "5090 TTS 工作流未返回任务 ID");
-      return NextResponse.json({ ok: true, status: "queued", taskId: result.taskId });
+      return NextResponse.json({ ok: true, status: "queued", taskId: result.taskId, referenceSupported: result.referenceSupported !== false, characterId: body.characterId });
     } catch (error) {
       return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "5090 TTS 工作流提交失败" }, { status: 502 });
     }
@@ -89,7 +96,9 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         model,
         input: text,
-        voice: body.voice?.trim() || defaultVoice,
+        voice: body.voiceId?.trim() || body.voice?.trim() || defaultVoice,
+        ...(body.referenceAudioUrl?.trim() ? { reference_audio_url: body.referenceAudioUrl.trim() } : {}),
+        ...(body.characterId?.trim() ? { character_id: body.characterId.trim() } : {}),
         response_format: configured("AUTO_TTS_FORMAT") || "mp3",
         language: body.language?.trim() || "zh-CN",
       }),
@@ -114,7 +123,7 @@ export async function POST(request: NextRequest) {
         cacheControlMaxAge: 31536000,
       },
     );
-    return NextResponse.json({ ok: true, status: "ready", audioUrl: blob.url });
+    return NextResponse.json({ ok: true, status: "ready", audioUrl: blob.url, characterId: body.characterId });
   } catch (error) {
     return NextResponse.json(
       { ok: false, error: error instanceof Error ? error.message : "TTS 生成失败" },

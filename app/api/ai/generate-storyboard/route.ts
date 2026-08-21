@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deepseekChatJson } from "@/lib/deepseek";
-import { STORYBOARD_PROMPT_RULES } from "@/lib/promptTemplates";
+import {
+  buildAutoStoryboardPrompt,
+  parseAutoScriptScenes,
+  type AutoStoryboardShot,
+} from "@/lib/auto-storyboard";
 
 type Req = {
   script: string;
@@ -8,15 +12,14 @@ type Req = {
   sceneCatalog?: Array<{ name: string; description?: string }>;
   characterNames: string[];
   stylePrompt?: string;
+  targetDurationSec?: number;
+  visualMode?: "live-action" | "anime";
 };
 
-type ShotOut = {
-  scriptLine: string;
-  cameraNote: string;
-  durationSec: number;
+type ShotOut = Partial<AutoStoryboardShot> & {
+  scriptLine?: string;
+  cameraNote?: string;
   storyDescription?: string;
-  sceneName: string;
-  characterNames: string[];
   shotType?: string;
   angle?: string;
   movement?: string;
@@ -26,83 +29,119 @@ type ShotOut = {
   sfx?: string;
   bgm?: string;
   dialogue?: string;
-  imagePrompt?: string;
-  videoPrompt?: string;
 };
 
 type Resp = { shots: ShotOut[] };
 
-function fallbackShots(script: string, sceneNames: string[], characterNames: string[], stylePrompt?: string): ShotOut[] {
-  const lines = script
-    .split(/\n+/)
-    .map((x) => x.trim())
-    .filter(Boolean)
-    .slice(0, 20);
-  const source = lines.length ? lines : ["镜头1：根据剧本自动生成分镜"];
-  return source.map((line, i) => ({
-    scriptLine: line.slice(0, 200),
-    cameraNote: ["中景固定镜头", "特写推近", "跟拍摇镜"][i % 3],
-    durationSec: 5,
-    storyDescription: `该镜头围绕“${line.slice(0, 36)}”展开，明确情绪目标与叙事推进点，保证与前后镜头剧情连续。`,
-    sceneName: sceneNames[i % Math.max(1, sceneNames.length)] || "",
-    characterNames: characterNames.slice(0, 2),
-    shotType: ["关键帧", "首帧", "尾帧"][i % 3],
-    angle: ["平视", "低角度", "高角度"][i % 3],
-    movement: ["静止", "推近", "跟拍"][i % 3],
-    lens: ["远景", "中景", "近景"][i % 3],
-    visualDescription: `画面围绕“${line.slice(0, 20)}”展开，强调前中后景层次、主体位置、环境光线变化与关键道具，确保镜头语言清晰并可直接用于关键帧生成。`,
-    actionDescription: "角色动作与情绪逐步推进，明确起始动作、中段变化和收束状态，与下一个镜头动作方向连续衔接。",
-    sfx: "环境氛围音",
-    bgm: "低强度情绪音乐",
-    dialogue: "",
-    imagePrompt: `${stylePrompt ? `${stylePrompt}, ` : ""}cinematic frame, detailed environment, ${line.slice(0, 50)}`,
-    videoPrompt: `${stylePrompt ? `${stylePrompt}, ` : ""}cinematic video shot, smooth camera movement, ${line.slice(0, 50)}`,
-  }));
+function clampDuration(value: unknown): number {
+  const duration = Number(value);
+  return Number.isFinite(duration) ? Math.max(10, Math.min(15, Math.round(duration))) : 15;
+}
+
+function parseTimeRange(value: unknown, fallbackStart: number, fallbackEnd: number): [number, number] {
+  if (typeof value !== "string") return [fallbackStart, fallbackEnd];
+  const match = value.match(/(\d+(?:\.\d+)?)\s*[-至]\s*(\d+(?:\.\d+)?)/);
+  return match ? [Number(match[1]), Number(match[2])] : [fallbackStart, fallbackEnd];
+}
+
+function normalizeDialogueSegments(value: unknown, fallback: AutoStoryboardShot["dialogueSegments"]): AutoStoryboardShot["dialogueSegments"] {
+  if (!Array.isArray(value)) return fallback;
+  const result = value.flatMap((item, index) => {
+    if (!item || typeof item !== "object") return [];
+    const source = item as Record<string, unknown>;
+    const characterName = String(source.characterName || source.character || source.speaker || "").trim();
+    const text = String(source.text || source.dialogue || "").trim();
+    if (!characterName || !text || /^(无|无台词|暂无)$/.test(text)) return [];
+    const [startSec, endSec] = parseTimeRange(source.time, index * 3, index * 3 + 3);
+    return [{ characterName, text, startSec, endSec }];
+  });
+  return result.length ? result : fallback;
+}
+
+function normalizeSubshots(value: unknown, fallback: AutoStoryboardShot["subshots"]): AutoStoryboardShot["subshots"] {
+  if (!Array.isArray(value)) return fallback;
+  const result = value.flatMap((item, index) => {
+    if (!item || typeof item !== "object") return [];
+    const source = item as Record<string, unknown>;
+    const [startSec, endSec] = parseTimeRange(source.time, index * 5, index * 5 + 5);
+    const visual = String(source.visual || source.description || source.visualDescription || "").trim();
+    if (!visual) return [];
+    return [{
+      index: Number(source.index || source.subshotNo) || index + 1,
+      startSec,
+      endSec,
+      shotType: String(source.shotType || source.type || "连续镜头"),
+      camera: String(source.camera || source.cameraNote || "保持镜头连续"),
+      visual,
+      action: String(source.action || source.actionDescription || "动作自然衔接"),
+      dialogue: String(source.dialogue || "无"),
+      sfx: String(source.sfx || "环境音效"),
+    }];
+  });
+  return result.length ? result : fallback;
+}
+
+function normalizeGeneratedShot(value: ShotOut, fallback: AutoStoryboardShot, visualMode: "live-action" | "anime"): AutoStoryboardShot {
+  const scene = {
+    ...fallback,
+    ...value,
+    sceneNo: typeof value.sceneNo === "string" && value.sceneNo ? value.sceneNo : fallback.sceneNo,
+    sceneName: typeof value.sceneName === "string" && value.sceneName ? value.sceneName : fallback.sceneName,
+    time: typeof value.time === "string" && value.time ? value.time : fallback.time,
+    sourceText: typeof value.sourceText === "string" && value.sourceText ? value.sourceText : fallback.sourceText,
+    characterNames: Array.isArray(value.characterNames) && value.characterNames.length ? value.characterNames : fallback.characterNames,
+    dialogueSegments: normalizeDialogueSegments(value.dialogueSegments, fallback.dialogueSegments),
+  };
+  const generatedPrompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
+  const normalized = generatedPrompt
+    ? { ...scene, prompt: generatedPrompt, durationSec: clampDuration(value.durationSec || fallback.durationSec) }
+    : buildAutoStoryboardPrompt(scene, clampDuration(value.durationSec || fallback.durationSec), visualMode);
+  return {
+    ...normalized,
+    subshots: normalizeSubshots(value.subshots, normalized.subshots),
+    imagePrompt: typeof value.imagePrompt === "string" && value.imagePrompt ? value.imagePrompt : normalized.imagePrompt,
+    videoPrompt: typeof value.videoPrompt === "string" && value.videoPrompt ? value.videoPrompt : normalized.videoPrompt,
+  };
 }
 
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as Req;
     const script = (body.script || "").trim();
-    if (!script) return NextResponse.json({ error: "剧本为空" }, { status: 400 });
+    if (!script) return NextResponse.json({ error: "剧本不能为空" }, { status: 400 });
 
     const sceneNames = Array.isArray(body.sceneNames) ? body.sceneNames : [];
     const sceneCatalog = Array.isArray(body.sceneCatalog) ? body.sceneCatalog : [];
     const characterNames = Array.isArray(body.characterNames) ? body.characterNames : [];
     const stylePrompt = (body.stylePrompt || "").trim();
+    const targetDurationSec = clampDuration(body.targetDurationSec);
+    const visualMode = body.visualMode === "anime" ? "anime" : "live-action";
+    const parsedScenes = parseAutoScriptScenes(script, sceneNames, characterNames);
+    const fallbackShots = parsedScenes.map((scene) => buildAutoStoryboardPrompt(scene, targetDurationSec, visualMode));
+    const fallback: Resp = { shots: fallbackShots };
 
-    const fallback: Resp = {
-      shots: fallbackShots(script, sceneNames, characterNames, stylePrompt),
-    };
+    const result = await deepseekChatJson<Resp>([
+      {
+        role: "system",
+        content: `你是专业短剧分镜导演。严格输出 JSON：{ shots: [{ sceneNo, time, sceneName, sourceText, characterNames, durationSec, prompt, subshots, dialogueSegments, imagePrompt, videoPrompt }] }。
+每个 shots 对应一个剧本场景，默认将该场景完整利用为 10-15 秒的一行连续分镜；只有场景内容确实超过单镜头承载能力时才拆成多行。prompt 必须是可以直接交给视频模型的中文扩写提示词，格式包含“场景时间、出镜人物、人物声音、连续分镜、镜头时间段、景别运镜、画面内容、动作时序、台词、音效”。
+characterNames 必须包含该场景标题后的“出场人物”全部角色，即使角色没有台词；只允许使用可用角色，不得新增或删除剧本声明的角色。dialogueSegments 必须逐条绑定说话角色和时间。所有镜头保持上一镜头站位、物体位置、光影、视线和动作方向连续。durationSec 只能是 10-15 的整数。
+${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}
+${stylePrompt ? `全局风格：${stylePrompt}` : ""}`,
+      },
+      {
+        role: "user",
+        content: `剧本：\n${script}\n\n可用角色：${characterNames.join("、") || "无"}\n可用场景：${sceneNames.join("、") || "无"}\n场景详情：\n${sceneCatalog.map((scene) => `- ${scene.name}：${scene.description || "无描述"}`).join("\n") || "无"}\n目标场景时长：${targetDurationSec}秒`,
+      },
+    ], fallback);
 
-    const result = await deepseekChatJson<Resp>(
-      [
-        {
-          role: "system",
-          content: `你是短剧分镜导演助手。请严格按JSON输出：{ shots: [{ scriptLine, cameraNote, durationSec, storyDescription, sceneName, characterNames, shotType, angle, movement, lens, visualDescription, actionDescription, sfx, bgm, dialogue, imagePrompt, videoPrompt }] }。\n${STORYBOARD_PROMPT_RULES}\n每个镜头都要详细：storyDescription建议80~180字（说明该镜头剧情推进与情绪目标）；visualDescription与actionDescription建议120~260字，必须包含构图层次、主体位置、光照信息、关键道具、动作阶段；imagePrompt与videoPrompt要可直接用于文生图/文生视频。保持镜头之间时序连贯与动作连续。durationSec 只能填 5 或 10（即梦视频 3.0 常见档位；更短也按 5 秒计费），默认优先 5 以节省成本，仅当单镜必须更长一镜到底时用 10。sceneName必须严格从可用场景中选择，并根据场景描述匹配最准确场景。characterNames 只填写该镜头画面里“明确出场/可见/正在动作”的角色，禁止把仅在上下文提及但未出场的角色写入。不要输出任何额外文本。${stylePrompt ? `\n全局风格约束：${stylePrompt}` : ""}`,
-        },
-        {
-          role: "user",
-          content: `剧本：\n${script}\n\n可用角色：${characterNames.join("、") || "无"}\n可用场景：${
-            sceneNames.join("、") || "无"
-          }\n场景详情：\n${sceneCatalog.map((s) => `- ${s.name}：${s.description || "无描述"}`).join("\n") || "无"}\n全局风格提示词：${stylePrompt || "无"}`,
-        },
-      ],
-      fallback
-    );
-
-    const shots = Array.isArray(result.shots)
-      ? result.shots.filter((s) => s?.scriptLine?.trim())
-      : [];
-    return NextResponse.json({
-      shots: shots.length ? shots : fallback.shots,
-      provider: shots.length ? "deepseek" : "fallback",
+    const generated = Array.isArray(result.shots) ? result.shots : [];
+    const shots = fallbackShots.map((fallbackShot, index) => {
+      const matched = generated.find((shot) => shot?.sceneNo === fallbackShot.sceneNo || shot?.sceneName === fallbackShot.sceneName) || generated[index];
+      return matched ? normalizeGeneratedShot(matched, fallbackShot, visualMode) : fallbackShot;
     });
-  } catch (e) {
-    return NextResponse.json(
-      { error: e instanceof Error ? e.message : "分镜生成失败" },
-      { status: 500 }
-    );
+    return NextResponse.json({ shots, provider: generated.length ? "deepseek" : "fallback" });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "分镜生成失败" }, { status: 500 });
   }
 }
-
