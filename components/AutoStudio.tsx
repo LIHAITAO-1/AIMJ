@@ -354,8 +354,8 @@ function LoadingVideo({ src }: LoadingVideoProps) {
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
-// 视频任务每 10 秒查询一次，最长按任务创建时间等待 24 小时。
-const VIDEO_POLL_INTERVAL_MS = 10_000;
+// 视频任务每 3.5 秒查询一次，最长按任务创建时间等待 24 小时。
+const VIDEO_POLL_INTERVAL_MS = 3_500;
 const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const VIDEO_POLL_TIMEOUT = "VIDEO_POLL_TIMEOUT";
 const AUDIO_POLL_INTERVAL_MS = 10_000;
@@ -1075,6 +1075,7 @@ export default function AutoStudio() {
   const videoPollControllers = useRef(new Map<string, AbortController>());
   const videoGenerationTokens = useRef(new Map<string, string>());
   const videoEndFrames = useRef(new Map<string, string>());
+  const activeH3Tasks = useRef(new Set<string>());
   const audioFinalizing = useRef(new Set<string>());
   const audioProcessingEnabledRef = useRef(audioProcessingEnabled);
   const finalizeShotAudioRef = useRef<
@@ -1981,6 +1982,29 @@ export default function AutoStudio() {
     });
   }
 
+  async function releaseH3VideoMemory() {
+    try {
+      const response = await fetch("/api/public/h3/video/release-memory", {
+        method: "POST",
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("H3 模型显存释放失败");
+    } catch (error) {
+      if (isCurrentProject(activeProjectIdRef.current)) {
+        setNotice(
+          `H3 视频任务已完成，但模型显存释放失败：${
+            error instanceof Error ? error.message : "未知错误"
+          }`,
+        );
+      }
+    }
+  }
+
+  async function releaseH3VideoMemoryWhenIdle(taskKey: string) {
+    activeH3Tasks.current.delete(taskKey);
+    if (!activeH3Tasks.current.size) await releaseH3VideoMemory();
+  }
+
   function updateVideoQueue(queueKey: string, value: unknown) {
     if (!value || typeof value !== "object") return;
     const queue = value as Record<string, unknown>;
@@ -2157,6 +2181,7 @@ export default function AutoStudio() {
   async function generateShot(
     shot: Shot,
     projectId = activeProjectIdRef.current,
+    options?: { keepH3ModelLoaded?: boolean },
   ) {
     const taskKey = videoTaskKey(projectId, shot.id);
     if (
@@ -2166,10 +2191,13 @@ export default function AutoStudio() {
     )
       return;
     const queueKey = taskKey;
+    const isH3 = model === "h3";
+    const keepH3ModelLoaded = options?.keepH3ModelLoaded === true;
     const generationToken = `${Date.now()}-${Math.random()}`;
     videoGenerationTokens.current.set(taskKey, generationToken);
     stopped.current.delete(taskKey);
     generating.current.add(taskKey);
+    if (isH3) activeH3Tasks.current.add(taskKey);
     clearVideoQueue(queueKey);
     updateProjectShot(projectId, shot.id, {
       status: "queued",
@@ -2186,7 +2214,6 @@ export default function AutoStudio() {
       audioError: undefined,
     });
     try {
-      const isH3 = model === "h3";
       const scene = sceneMap.get(shot.sceneId);
       const previousShot = shot.continuity ? previousShotFor(projectId, shot) : undefined;
       let previousFrameUrl = "";
@@ -2346,6 +2373,11 @@ export default function AutoStudio() {
         generating.current.delete(taskKey);
         videoGenerationTokens.current.delete(taskKey);
       }
+      if (isH3 && keepH3ModelLoaded) {
+        activeH3Tasks.current.delete(taskKey);
+      } else if (isH3) {
+        await releaseH3VideoMemoryWhenIdle(taskKey);
+      }
     }
   }
 
@@ -2360,6 +2392,7 @@ export default function AutoStudio() {
     videoGenerationTokens.current.set(taskKey, generationToken);
     stopped.current.delete(taskKey);
     generating.current.add(taskKey);
+    if (provider === "h3") activeH3Tasks.current.add(taskKey);
     updateProjectShot(projectId, shot.id, { status: "processing", error: "" });
     try {
       await applyVideoTaskResult(
@@ -2376,6 +2409,7 @@ export default function AutoStudio() {
         generating.current.delete(taskKey);
         videoGenerationTokens.current.delete(taskKey);
       }
+      if (provider === "h3") await releaseH3VideoMemoryWhenIdle(taskKey);
     }
   }
 
@@ -2402,15 +2436,24 @@ export default function AutoStudio() {
     const orderedGroups = Array.from(groups.values()).map((group) =>
       group.sort((a, b) => a.number - b.number),
     );
-    if (model === "h3") {
-      for (const group of orderedGroups) {
-        for (const shot of group) await generateShot(shot, projectId);
+    try {
+      if (model === "h3") {
+        for (const group of orderedGroups) {
+          for (const shot of group) {
+            await generateShot(shot, projectId, { keepH3ModelLoaded: true });
+          }
+        }
+        return;
       }
-      return;
+      await Promise.all(orderedGroups.map(async (group) => {
+        for (const shot of group) await generateShot(shot, projectId);
+      }));
+    } finally {
+      if (model === "h3") {
+        // 整批 H3 任务结束后才释放模型，避免相邻镜头之间反复加载模型。
+        if (!activeH3Tasks.current.size) await releaseH3VideoMemory();
+      }
     }
-    await Promise.all(orderedGroups.map(async (group) => {
-      for (const shot of group) await generateShot(shot, projectId);
-    }));
   }
 
   async function generateAll() {

@@ -371,7 +371,6 @@ export async function queryZealmanH3VideoResult(taskId: string): Promise<MiniMax
   if (data.error) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: readableError(data, "Zealman H3 工作流执行失败") };
   const output = outputFromResults(data);
   if (!output) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: "Zealman H3 已结束但没有返回视频文件" };
-  await freeMemory(baseUrl);
   return { raw: data, ...output };
 }
 
