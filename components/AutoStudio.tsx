@@ -1119,7 +1119,6 @@ export default function AutoStudio() {
   const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
   const [scriptFontSize, setScriptFontSize] =
     useState<ScriptFontSize>(DEFAULT_SCRIPT_FONT_SIZE);
-  const [scriptSelectorOpen, setScriptSelectorOpen] = useState(false);
   const [uploadingProjects, setUploadingProjects] = useState<
     Record<string, boolean>
   >({});
@@ -3400,7 +3399,6 @@ export default function AutoStudio() {
     );
     applyProject(project);
     setTab("script");
-    setScriptSelectorOpen(false);
   }
 
   function createNewProject() {
@@ -3432,7 +3430,6 @@ export default function AutoStudio() {
     ]);
     applyProject(nextProject);
     setTab("script");
-    setScriptSelectorOpen(false);
     setNotice("新剧本已建立");
   }
 
@@ -3462,10 +3459,7 @@ export default function AutoStudio() {
       <button
         type="button"
         className={`auto-nav-item ${tab === id ? "is-active" : ""}`}
-        onClick={() => {
-          setTab(id);
-          setScriptSelectorOpen(false);
-        }}
+        onClick={() => setTab(id)}
       >
         <span className="auto-nav-icon">{icon}</span>
         <span>{label}</span>
@@ -3497,42 +3491,37 @@ export default function AutoStudio() {
           <button
             type="button"
             className={`auto-nav-item ${tab === "script" ? "is-active" : ""}`}
-            aria-expanded={scriptSelectorOpen}
             aria-haspopup="listbox"
-            onClick={() => {
-              setTab("script");
-              setScriptSelectorOpen((open) => !open);
-            }}
+            onClick={() => setTab("script")}
           >
             <span className="auto-nav-icon">▤</span>
             <span>剧本</span>
-            {!scriptSelectorOpen && <b>{projects.length}</b>}
+            <span className="auto-script-nav-arrow" aria-hidden="true">›</span>
+            <b>{projects.length}</b>
           </button>
-          {scriptSelectorOpen && (
-            <div className="auto-script-selector" role="listbox" aria-label="选择剧本">
-              <div className="auto-script-selector-head">
-                <strong>全部剧本</strong>
-                <span>{projects.length} 个</span>
-              </div>
-              <div className="auto-script-selector-list">
-                {projects.map((project) => (
-                  <button
-                    type="button"
-                    key={project.id}
-                    role="option"
-                    aria-selected={project.id === activeProjectId}
-                    className={project.id === activeProjectId ? "is-active" : ""}
-                    onClick={() => switchProject(project)}
-                  >
-                    <span>{project.title || "未命名剧本"}</span>
-                    <small>
-                      {project.shots.length ? `${project.shots.length} 个分镜` : "空白剧本"}
-                    </small>
-                  </button>
-                ))}
-              </div>
+          <div className="auto-script-selector" role="listbox" aria-label="选择剧本">
+            <div className="auto-script-selector-head">
+              <strong>全部剧本</strong>
+              <span>{projects.length} 个</span>
             </div>
-          )}
+            <div className="auto-script-selector-list">
+              {projects.map((project) => (
+                <button
+                  type="button"
+                  key={project.id}
+                  role="option"
+                  aria-selected={project.id === activeProjectId}
+                  className={project.id === activeProjectId ? "is-active" : ""}
+                  onClick={() => switchProject(project)}
+                >
+                  <span>{project.title || "未命名剧本"}</span>
+                  <small>
+                    {project.shots.length ? `${project.shots.length} 个分镜` : "空白剧本"}
+                  </small>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
         {navItem("characters", "◎", "角色", characters.length)}
         {navItem("scenes", "⌂", "场景", scenes.length)}

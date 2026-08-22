@@ -73,14 +73,20 @@
 .auto-nav-item.is-active b { color: #22647c; background: #c8e8ed; }
 .auto-nav-icon { display: inline-flex; width: 23px; align-items: center; justify-content: center; color: #4e859d; font-size: 21px; line-height: 1; }
 .auto-script-nav { position: relative; }
-.auto-script-selector { position: absolute; z-index: 10; top: 0; left: calc(100% + 10px); width: 286px; overflow: hidden; border: 1px solid #cfe0e7; border-radius: 8px; background: #fff; box-shadow: 0 14px 34px rgba(28,70,90,.18); }
+.auto-script-nav .auto-nav-item b { margin-left: 0; }
+.auto-script-nav-arrow { display: inline-flex; align-items: center; margin-left: auto; color: #83a0ad; font-size: 20px; line-height: 1; transition: color .15s ease, transform .15s ease; }
+.auto-script-nav:hover .auto-script-nav-arrow { color: #277da8; transform: translateX(2px); }
+.auto-script-selector { position: absolute; z-index: 10; top: 0; left: 100%; width: 286px; overflow: hidden; border: 1px solid #cfe0e7; border-radius: 8px; background: #fff; box-shadow: 0 14px 34px rgba(28,70,90,.18); opacity: 0; pointer-events: none; transform: translateX(-6px); visibility: hidden; transition: opacity .15s ease, transform .15s ease, visibility .15s ease; }
+.auto-script-nav:hover .auto-script-selector { opacity: 1; pointer-events: auto; transform: translateX(0); visibility: visible; }
 .auto-script-selector-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid #e2ecef; color: #3d687a; font-size: 12px; }
 .auto-script-selector-head span { color: #91a7b1; font-size: 11px; }
 .auto-script-selector-list { display: grid; max-height: min(420px, calc(100vh - 86px)); overflow-y: auto; }
 .auto-script-selector-list button { display: grid; gap: 4px; width: 100%; padding: 11px 14px; border: 0; border-bottom: 1px solid #edf2f4; color: #557484; background: #fff; cursor: pointer; font: inherit; text-align: left; }
 .auto-script-selector-list button:last-child { border-bottom: 0; }
-.auto-script-selector-list button:hover, .auto-script-selector-list button.is-active { background: #edf8f9; }
-.auto-script-selector-list button.is-active span { color: #1d647e; font-weight: 700; }
+.auto-script-selector-list button:hover { color: #286983; background: #eaf5fa; box-shadow: inset 3px 0 #67aec4; }
+.auto-script-selector-list button.is-active { background: #e8f6ef; box-shadow: inset 3px 0 #329066; }
+.auto-script-selector-list button.is-active:hover { background: #ddf1e6; }
+.auto-script-selector-list button.is-active span { color: #237553; font-weight: 700; }
 .auto-script-selector-list button span { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .auto-script-selector-list button small { color: #95a9b2; font-size: 10px; }
 .auto-sidebar-divider { height: 1px; margin: 22px 12px; background: #e1ebef; }
@@ -216,7 +222,8 @@
 
 @media (max-width: 760px) {
   .auto-sidebar { overflow: visible; }
-  .auto-script-selector { top: calc(100% + 8px); left: 0; width: min(320px, calc(100vw - 24px)); }
+  .auto-script-nav-arrow { display: inline-flex!important; }
+  .auto-script-selector { top: 100%; left: 0; width: min(320px, calc(100vw - 24px)); }
 }
 
 /* 道具使用和角色、场景一致的资产卡片，并在分镜表中保持紧凑可编辑。 */
