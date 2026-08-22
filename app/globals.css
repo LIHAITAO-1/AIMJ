@@ -235,7 +235,9 @@
 .auto-prop-image span { position: absolute; z-index: 1; bottom: 12px; left: 13px; padding: 5px 7px; border-radius: 5px; color: #fff; background: rgba(29,76,89,.7); font-size: 10px; }
 .auto-prop-image img[src^="/styles/"] { opacity: .15; }
 .prop-list { display: flex; flex-wrap: wrap; gap: 5px; min-width: 120px; }
-.prop-chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 2px; border: 1px solid #dfebef; border-radius: 999px; color: #5e8190; background: #fbfdfe; font-size: 9px; }
+/* 道具缩略图必须限制在标签内部，避免通用媒体占位层覆盖整个分镜表。 */
+.prop-chip { position: relative; display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 2px; border: 1px solid #dfebef; border-radius: 999px; color: #5e8190; background: #fbfdfe; font-size: 9px; }
+.prop-chip .auto-image-loading { position: relative; inset: auto; width: 20px; height: 20px; flex: none; }
 .prop-chip > button:first-child { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 0; border: 0; color: inherit; background: none; cursor: pointer; font: inherit; }
 .prop-chip img { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; }
 .prop-chip-remove { padding: 0 2px; border: 0; color: #9aaeb8; background: transparent; cursor: pointer; }
@@ -243,6 +245,7 @@
 .prop-list select { max-width: 96px; min-height: 24px; padding: 0 4px; border: 1px solid #d9e7ec; border-radius: 5px; color: #608191; background: #fbfdfe; font-size: 9px; }
 .col-props { width: 150px; }
 .auto-storyboard-table { min-width: 1690px; }
+.auto-table-empty { height: 180px!important; color: #8ba0ac!important; background: #fff!important; text-align: center; vertical-align: middle!important; }
 @media (max-width: 1100px) { .auto-prop-grid { grid-template-columns: repeat(3, minmax(210px, 1fr)); } }
 @media (max-width: 760px) { .auto-prop-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 480px) { .auto-prop-grid { grid-template-columns: 1fr; } }

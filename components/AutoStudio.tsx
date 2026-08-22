@@ -407,6 +407,21 @@ async function parseVideoApiResponse(response: Response): Promise<VideoApiRespon
 function isGroupCharacter(character?: Pick<Character, "characterType"> | null): boolean {
   return character?.characterType === "group";
 }
+
+function safeIdList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+    : [];
+}
+
+function normalizeShotForRender(shot: Shot): Shot {
+  // 兼容固定道具功能上线前保存的旧分镜，避免异常字段中断整张分镜表渲染。
+  return {
+    ...shot,
+    characterIds: safeIdList(shot.characterIds),
+    propIds: safeIdList(shot.propIds),
+  };
+}
 const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
   const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
   return /^[A-Za-z0-9_-]{20,160}$/.test(configured)
@@ -968,11 +983,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
             typeof item.sceneId === "string"
               ? item.sceneId
               : scenes[0]?.id || "",
-          characterIds: Array.isArray(item.characterIds)
-            ? item.characterIds.filter(
-                (id): id is string => typeof id === "string",
-              )
-            : [],
+          characterIds: safeIdList(item.characterIds),
           duration: Number(item.duration) || 8,
           continuity: item.continuity === true,
           story: typeof item.story === "string" ? item.story : "",
@@ -985,9 +996,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           dialogueSegments: Array.isArray(item.dialogueSegments)
             ? item.dialogueSegments as AutoDialogueSegment[]
             : [],
-          propIds: Array.isArray(item.propIds)
-            ? item.propIds.filter((id): id is string => typeof id === "string")
-            : [],
+          propIds: safeIdList(item.propIds),
           status:
             item.status === "ready" ||
             item.status === "processing" ||
@@ -1418,8 +1427,12 @@ export default function AutoStudio() {
     () => new Map(props.map((item) => [item.id, item])),
     [props],
   );
-  const readyCount = shots.filter((shot) => shot.status === "ready").length;
-  const activeCount = shots.filter(
+  const renderShots = useMemo(
+    () => shots.map(normalizeShotForRender),
+    [shots],
+  );
+  const readyCount = renderShots.filter((shot) => shot.status === "ready").length;
+  const activeCount = renderShots.filter(
     (shot) => shot.status === "processing" || shot.status === "queued",
   ).length;
 
@@ -4107,7 +4120,7 @@ export default function AutoStudio() {
                   </tr>
                 </thead>
                 <tbody>
-                  {shots.map((shot) => {
+                  {renderShots.length ? renderShots.map((shot) => {
                     const scene = sceneMap.get(shot.sceneId);
                     const queueInfo = videoQueues[`${activeProjectId}:${shot.id}`];
                     const cast = shot.characterIds
@@ -4364,7 +4377,13 @@ export default function AutoStudio() {
                         </td>
                       </tr>
                     );
-                  })}
+                  }) : (
+                    <tr>
+                      <td colSpan={10} className="auto-table-empty">
+                        当前项目还没有可显示的分镜，请返回剧本页重新识别。
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
