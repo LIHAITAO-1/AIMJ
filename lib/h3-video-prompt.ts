@@ -1,6 +1,6 @@
 export type H3PromptReference = {
   label: string;
-  kind: "scene" | "character" | "frame" | "other";
+  kind: "scene" | "character" | "prop" | "frame" | "other";
   description: string;
 };
 

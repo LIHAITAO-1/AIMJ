@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
         if (!item || typeof item !== "object") return [];
         const source = item as Record<string, unknown>;
         const label = String(source.label || "参考内容").trim();
-        const kind = source.kind === "scene" || source.kind === "character" || source.kind === "frame" ? source.kind : "other";
+        const kind = source.kind === "scene" || source.kind === "character" || source.kind === "prop" || source.kind === "frame" ? source.kind : "other";
         const description = String(source.description || "").trim().slice(0, 3000);
         return [{ label, kind, description }];
       })

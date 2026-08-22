@@ -10,7 +10,7 @@ import {
   type AutoSubshot,
 } from "@/lib/auto-storyboard";
 
-type Tab = "script" | "characters" | "scenes" | "storyboard" | "settings";
+type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
 type ModelKey = "h3" | "seedance-mini" | "seedance-pro";
 type ScriptFontSize = 12 | 14 | 16 | 18 | 20;
 type ShotStatus =
@@ -21,7 +21,7 @@ type ShotStatus =
   | "failed"
   | "stopped";
 
-type ImageTaskAction = "character-sheet" | "character-text" | "scene";
+type ImageTaskAction = "character-sheet" | "character-text" | "scene" | "prop";
 type CharacterBatchAction = "character-text" | "character-sheet" | null;
 type CharacterType = "individual" | "group";
 
@@ -58,6 +58,15 @@ type Scene = {
   id: string;
   name: string;
   time: string;
+  description: string;
+  image: string;
+  style?: string;
+  imageTask?: PendingImageTask;
+};
+
+type Prop = {
+  id: string;
+  name: string;
   description: string;
   image: string;
   style?: string;
@@ -115,7 +124,8 @@ function normalizeImageTask(value: unknown): PendingImageTask | undefined {
     !item.taskId ||
     (item.action !== "character-sheet" &&
       item.action !== "character-text" &&
-      item.action !== "scene") ||
+      item.action !== "scene" &&
+      item.action !== "prop") ||
     typeof item.startedAt !== "number" ||
     !Number.isFinite(item.startedAt)
   ) {
@@ -149,6 +159,7 @@ type Shot = {
   time: string;
   sceneId: string;
   characterIds: string[];
+  propIds: string[];
   duration: number;
   continuity: boolean;
   story: string;
@@ -224,6 +235,7 @@ type StudioProject = {
   script: string;
   characters: Character[];
   scenes: Scene[];
+  props: Prop[];
   shots: Shot[];
   model: ModelKey;
   ratio: string;
@@ -555,6 +567,7 @@ function scriptShotsFromText(
   sourceCharacters: Character[],
   sourceScenes: Scene[],
   visualMode: "live-action" | "anime" = "live-action",
+  sourceProps: Prop[] = [],
 ): Shot[] {
   const parsedScenes = splitAutoScriptScenes(
     parseAutoScriptScenes(
@@ -570,6 +583,10 @@ function scriptShotsFromText(
     const characterIds = sourceCharacters
       .filter((character) => scene.characterNames.includes(character.name))
       .map((character) => character.id);
+    // 按当前场次正文绑定固定道具，后续可在分镜表中手动补充或删除。
+    const propIds = sourceProps
+      .filter((prop) => scene.sourceText.includes(prop.name))
+      .map((prop) => prop.id);
     return {
       id: `shot-${Date.now()}-${index + 1}`,
       number: index + 1,
@@ -579,6 +596,7 @@ function scriptShotsFromText(
       time: scene.time,
       sceneId: resolvedScene?.id || sourceScenes[0]?.id || "",
       characterIds,
+      propIds,
       duration: scene.estimatedDurationSec,
       continuity: index > 0 && parsedScenes[index - 1]?.sceneNo === scene.sceneNo,
       story: scene.sourceText,
@@ -803,6 +821,15 @@ function fallbackEntities(script: string) {
     "同学",
   ].filter((name) => script.includes(name));
   const scenes = sceneSeed.filter((scene) => script.includes(scene.name));
+  const props = ["手机", "汽车", "车", "钥匙", "笔记本", "报名表", "书包", "雨伞", "电脑", "文件", "照片", "奖杯"]
+    .filter((name) => script.includes(name))
+    .map((name, index) => ({
+      id: `prop-fallback-${index}-${name}`,
+      name,
+      description: `${name} 作为固定道具，保持材质、颜色、尺寸和状态前后一致。`,
+      image: "/styles/illustration/02.jpg",
+      style: DEFAULT_IMAGE_STYLE,
+    }));
   return {
     characters: names.map(
       (name) =>
@@ -818,6 +845,7 @@ function fallbackEntities(script: string) {
         },
     ),
     scenes: scenes.length ? scenes : sceneSeed.slice(0, 3),
+    props,
   };
 }
 
@@ -851,6 +879,7 @@ function makeEmptyProject(
     script: "",
     characters: [],
     scenes: [],
+    props: [],
     shots: [],
     model: "h3",
     ratio: "9:16",
@@ -901,6 +930,20 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
         } as Scene;
       })
     : [];
+  const props = Array.isArray(source.props)
+    ? source.props.filter(Boolean).map((value) => {
+        const item = value as Partial<Prop>;
+        return {
+          ...item,
+          id: typeof item.id === "string" ? item.id : `prop-migrated-${Date.now()}-${Math.random()}`,
+          name: typeof item.name === "string" ? item.name : "未命名道具",
+          description: typeof item.description === "string" ? item.description : "保持道具外观、材质、颜色和状态前后一致。",
+          image: typeof item.image === "string" ? item.image : "/styles/illustration/02.jpg",
+          style: typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE,
+          imageTask: normalizeImageTask(item.imageTask),
+        } as Prop;
+      })
+    : [];
   const shots = Array.isArray(source.shots)
     ? source.shots.filter(Boolean).map((shot) => {
         const item = shot as Partial<Shot>;
@@ -941,6 +984,9 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           subshots: Array.isArray(item.subshots) ? item.subshots as AutoSubshot[] : [],
           dialogueSegments: Array.isArray(item.dialogueSegments)
             ? item.dialogueSegments as AutoDialogueSegment[]
+            : [],
+          propIds: Array.isArray(item.propIds)
+            ? item.propIds.filter((id): id is string => typeof id === "string")
             : [],
           status:
             item.status === "ready" ||
@@ -988,6 +1034,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     script: typeof source.script === "string" ? source.script : "",
     characters,
     scenes,
+    props,
     shots,
     model:
       source.model === "seedance-mini" || source.model === "seedance-pro"
@@ -1046,6 +1093,7 @@ export default function AutoStudio() {
   const [scenes, setScenes] = useState<Scene[]>(() =>
     sceneSeed.map((item) => ({ ...item, style: DEFAULT_IMAGE_STYLE })),
   );
+  const [props, setProps] = useState<Prop[]>([]);
   const [shots, setShots] = useState(makeSeedShots);
   const [videoQueues, setVideoQueues] = useState<Record<string, VideoQueueInfo>>(
     {},
@@ -1054,10 +1102,12 @@ export default function AutoStudio() {
     null,
   );
   const [selectedScene, setSelectedScene] = useState<Scene | null>(null);
+  const [selectedProp, setSelectedProp] = useState<Prop | null>(null);
   const [characterDrafts, setCharacterDrafts] = useState<
     Record<string, Character>
   >({});
   const [sceneDrafts, setSceneDrafts] = useState<Record<string, Scene>>({});
+  const [propDrafts, setPropDrafts] = useState<Record<string, Prop>>({});
   const [imageGenerating, setImageGenerating] = useState<Record<string, string>>(
     {},
   );
@@ -1104,7 +1154,7 @@ export default function AutoStudio() {
   const resumeImageTaskRef = useRef<
     ((
       projectId: string,
-      kind: "character" | "scene",
+      kind: "character" | "scene" | "prop",
       id: string,
       task: PendingImageTask,
     ) => Promise<void>) | null
@@ -1170,6 +1220,7 @@ export default function AutoStudio() {
         setScript(activeProject.script);
         setCharacters(activeProject.characters);
         setScenes(activeProject.scenes);
+        setProps(activeProject.props);
         const hasContinuitySetting =
           typeof activeProject.inheritPreviousShot === "boolean";
         const hasLegacyCameraNotes = activeProject.shots.some(
@@ -1242,6 +1293,7 @@ export default function AutoStudio() {
           setScript(activeProject.script);
           setCharacters(activeProject.characters);
           setScenes(activeProject.scenes);
+          setProps(activeProject.props);
           setShots(activeProject.shots);
           setModel(activeProject.model);
           setRatio(activeProject.ratio);
@@ -1279,6 +1331,7 @@ export default function AutoStudio() {
               script,
               characters,
               scenes,
+              props,
               shots,
               model,
               ratio,
@@ -1312,6 +1365,7 @@ export default function AutoStudio() {
     script,
     characters,
     scenes,
+    props,
     shots,
     model,
     ratio,
@@ -1361,6 +1415,10 @@ export default function AutoStudio() {
     () => new Map(scenes.map((item) => [item.id, item])),
     [scenes],
   );
+  const propMap = useMemo(
+    () => new Map(props.map((item) => [item.id, item])),
+    [props],
+  );
   const readyCount = shots.filter((shot) => shot.status === "ready").length;
   const activeCount = shots.filter(
     (shot) => shot.status === "processing" || shot.status === "queued",
@@ -1389,6 +1447,7 @@ export default function AutoStudio() {
     projectId: string,
     nextCharacters: Character[],
     nextScenes: Scene[],
+    nextProps: Prop[],
     nextShots: Shot[],
   ) {
     setProjects((current) =>
@@ -1398,6 +1457,7 @@ export default function AutoStudio() {
               ...project,
               characters: nextCharacters,
               scenes: nextScenes,
+              props: nextProps,
               shots: nextShots,
               updatedAt: new Date().toISOString(),
             }
@@ -1407,6 +1467,7 @@ export default function AutoStudio() {
     if (!isCurrentProject(projectId)) return;
     setCharacters(nextCharacters);
     setScenes(nextScenes);
+    setProps(nextProps);
     setShots(nextShots);
   }
 
@@ -1497,15 +1558,31 @@ export default function AutoStudio() {
           image: sceneSeed[index % sceneSeed.length].image,
         }),
       );
+      const nextProps: Prop[] = (entityData.props || []).map(
+        (item: Partial<Prop>, index: number) => ({
+          id: `prop-${index}-${item.name || "未命名道具"}`,
+          name: String(item.name || "未命名道具"),
+          description: String(item.description || "保持道具材质、颜色、尺寸和状态前后一致。"),
+          image: "/styles/illustration/02.jpg",
+          style: DEFAULT_IMAGE_STYLE,
+        }),
+      );
       const sourceCharacters = nextCharacters.length
         ? nextCharacters
         : fallback.characters;
       const sourceScenes = nextScenes.length ? nextScenes : fallback.scenes;
+      // 重新识别剧本时保留用户已编辑或已生成参考图的同名道具，避免资产被覆盖。
+      const sourceProps = Array.from(
+        new Map(
+          [...props, ...(nextProps.length ? nextProps : fallback.props)].map((prop) => [prop.name, prop]),
+        ).values(),
+      );
       const nextShots = scriptShotsFromText(
         scriptSnapshot,
         sourceCharacters,
         sourceScenes,
         visualMode,
+        sourceProps,
       );
       let enrichedShots = nextShots;
       let cameraDescriptionReady = false;
@@ -1526,6 +1603,7 @@ export default function AutoStudio() {
                 characterNames: sourceCharacters.map(
                   (character) => character.name,
                 ),
+                propNames: sourceProps.map((prop) => prop.name),
                  // 15 秒只是单行上限，具体时长由 AI 根据对白、动作和反应估算。
                  maxDurationSec: 15,
                 visualMode,
@@ -1614,6 +1692,7 @@ export default function AutoStudio() {
         projectId,
         sourceCharacters,
         sourceScenes,
+        sourceProps,
         resultShots,
       );
       if (!isCurrentProject(projectId)) return;
@@ -1634,6 +1713,7 @@ export default function AutoStudio() {
         projectId,
         fallback.characters,
         fallback.scenes,
+        fallback.props,
         fallbackShotsResult,
       );
       if (isCurrentProject(projectId)) {
@@ -1713,6 +1793,7 @@ export default function AutoStudio() {
         time: scene?.time || "日 / 内",
         sceneId: scene?.id || "",
         characterIds: [],
+        propIds: [],
         duration: 8,
         continuity: false,
         story: "",
@@ -1738,6 +1819,11 @@ export default function AutoStudio() {
           `${item.name}：${item.description}。视觉风格：${stylePromptFor(item.style)}`,
       )
       .join("；");
+    const propPrompt = shot.propIds
+      .map((id) => propMap.get(id))
+      .filter(Boolean)
+      .map((prop) => `${prop!.name}：${prop!.description}`)
+      .join("；");
     const promptBody = compactStoryboardPrompt(shot.prompt?.trim() || [
       shot.story,
       shot.camera ? `镜头补充：${shot.camera}` : "",
@@ -1749,6 +1835,7 @@ export default function AutoStudio() {
       `场景基础信息：${shot.time}，${scene?.name || "未命名场景"}`,
       `场景环境：${scene?.description || "保持当前环境连续"}`,
       `主要角色资料：${characterPrompt || "根据剧情安排角色出镜"}`,
+      `固定道具资料：${propPrompt || "根据当前分镜剧情保持必要道具连续"}`,
       `视觉风格：${stylePromptFor(scene?.style)}。${visualModePrompt}`,
       shot.continuity
         ? "镜头连续性：严格承接上一镜尾帧，保持人物、道具、空间关系、光影、视线和动作方向连续。"
@@ -2283,6 +2370,9 @@ export default function AutoStudio() {
       const cast = shot.characterIds
         .map((id) => characterMap.get(id))
         .filter(Boolean) as Character[];
+      const shotProps = shot.propIds
+        .map((id) => propMap.get(id))
+        .filter(Boolean) as Prop[];
       const referenceSources = [
         previousFrameUrl
           ? { image: previousFrameUrl, label: "上一镜尾帧（本镜首帧）" }
@@ -2293,6 +2383,10 @@ export default function AutoStudio() {
         ...cast.map((character) => ({
           image: character.image,
           label: `角色参考图：${character.name}`,
+        })),
+        ...shotProps.map((prop) => ({
+          image: prop.image,
+          label: `道具参考图：${prop.name}`,
         })),
       ].filter((item): item is { image: string; label: string } =>
         Boolean(item?.image),
@@ -2313,7 +2407,7 @@ export default function AutoStudio() {
         ? [
             "参考图使用规则：",
             ...videoReferenceImages.map((item, index) =>
-              `${isH3 ? `<Picture ${index + 1}> ` : ""}${item.label}。只提取其中对应的${item.label.startsWith("场景") ? "环境与空间关系" : "人物身份、外貌、服装和动作特征"}。`,
+              `${isH3 ? `<Picture ${index + 1}> ` : ""}${item.label}。只提取其中对应的${item.label.startsWith("场景") ? "环境与空间关系" : item.label.startsWith("道具") ? "道具外观、材质、尺寸、颜色和状态" : "人物身份、外貌、服装和动作特征"}。`,
             ),
             "角色参考图中的纯色或白色背景只是参考底色，不属于场景，禁止将其复制为视频背景；视频背景必须以场景描述和场景参考图为准。",
             previousFrameUrl
@@ -2337,9 +2431,11 @@ export default function AutoStudio() {
             hasFirstFrame: Boolean(h3FirstFrame),
             references: videoReferenceImages.map((item) => ({
               label: item.label,
-              kind: item.label.startsWith("场景") ? "scene" : item.label.startsWith("上一镜") ? "frame" : "character",
+              kind: item.label.startsWith("场景") ? "scene" : item.label.startsWith("上一镜") ? "frame" : item.label.startsWith("道具") ? "prop" : "character",
               description: item.label.startsWith("场景")
                 ? scene?.description || item.label
+                : item.label.startsWith("道具")
+                  ? shotProps.find((prop) => item.label.includes(prop.name))?.description || item.label
                 : item.label.startsWith("角色")
                   ? cast.find((character) => item.label.includes(character.name))?.description || item.label
                   : "the exact previous-shot composition, identity, clothing, position, and lighting",
@@ -2607,7 +2703,7 @@ export default function AutoStudio() {
   }
 
   async function uploadImage(
-    kind: "character" | "scene",
+    kind: "character" | "scene" | "prop",
     id: string,
     file: File,
   ) {
@@ -2617,8 +2713,10 @@ export default function AutoStudio() {
       const url = await compressImageToDataUrl(file);
       if (kind === "character") {
         updateCharacterImage(projectId, id, url, url);
-      } else {
+      } else if (kind === "scene") {
         updateSceneImage(projectId, id, url);
+      } else {
+        updatePropImage(projectId, id, url);
       }
       if (isCurrentProject(projectId)) setNotice("图片已压缩并更新");
     } catch (imageError) {
@@ -2829,6 +2927,42 @@ export default function AutoStudio() {
     setSelectedScene(null);
   }
 
+  function updatePropImageTask(projectId: string, id: string, imageTask: PendingImageTask | undefined) {
+    setProjects((current) => current.map((project) => project.id === projectId
+      ? { ...project, props: project.props.map((item) => item.id === id ? { ...item, imageTask } : item), updatedAt: new Date().toISOString() }
+      : project));
+    if (!isCurrentProject(projectId)) return;
+    setProps((current) => current.map((item) => item.id === id ? { ...item, imageTask } : item));
+    setSelectedProp((item) => item && item.id === id ? { ...item, imageTask } : item);
+  }
+
+  function updatePropImage(projectId: string, id: string, image: string) {
+    setProjects((current) => current.map((project) => project.id === projectId
+      ? { ...project, props: project.props.map((item) => item.id === id ? { ...item, image, imageTask: undefined } : item), updatedAt: new Date().toISOString() }
+      : project));
+    if (!isCurrentProject(projectId)) return;
+    setProps((current) => current.map((item) => item.id === id ? { ...item, image, imageTask: undefined } : item));
+    setPropDrafts((current) => {
+      const base = current[id] || props.find((item) => item.id === id);
+      return base ? { ...current, [id]: { ...base, image, imageTask: undefined } } : current;
+    });
+    setSelectedProp((item) => item && item.id === id ? { ...item, image, imageTask: undefined } : item);
+  }
+
+  function saveProp(prop: Prop) {
+    setProps((items) =>
+      items.some((item) => item.id === prop.id)
+        ? items.map((item) => (item.id === prop.id ? prop : item))
+        : [...items, prop],
+    );
+    setPropDrafts((current) => {
+      const next = { ...current };
+      delete next[prop.id];
+      return next;
+    });
+    setSelectedProp(null);
+  }
+
   async function pollAutoImage(
     taskId: string,
     taskStartedAt: number,
@@ -2892,7 +3026,7 @@ export default function AutoStudio() {
 
   async function resumeImageTask(
     projectId: string,
-    kind: "character" | "scene",
+    kind: "character" | "scene" | "prop",
     id: string,
     task: PendingImageTask,
   ) {
@@ -2910,16 +3044,20 @@ export default function AutoStudio() {
       const image = await pollAutoImage(task.taskId, task.startedAt);
       if (kind === "character") {
         updateCharacterImage(projectId, id, image, image);
-      } else {
+      } else if (kind === "scene") {
         updateSceneImage(projectId, id, image);
+      } else {
+        updatePropImage(projectId, id, image);
       }
       if (isCurrentProject(projectId))
         setNotice(kind === "character" ? "角色图片已生成，总览图已更新" : "场景图片已生成，总览图已更新");
     } catch (generationError) {
       if (kind === "character") {
         updateCharacterImageTask(projectId, id, undefined);
-      } else {
+      } else if (kind === "scene") {
         updateSceneImageTask(projectId, id, undefined);
+      } else {
+        updatePropImageTask(projectId, id, undefined);
       }
       if (isCurrentProject(projectId))
         setError(
@@ -3058,6 +3196,29 @@ export default function AutoStudio() {
     }
   }
 
+  async function generatePropImage(prop: Prop | null = selectedProp): Promise<boolean> {
+    if (!prop) return false;
+    const projectId = activeProjectId;
+    const generationKey = `${projectId}:prop:${prop.id}`;
+    if (!startImageGeneration(generationKey, "prop")) return false;
+    setError("");
+    try {
+      const image = await requestAutoImage({
+        mode: "text2image",
+        prompt: `${stylePromptFor(prop.style)}。固定道具设定图：${prop.name}。${prop.description}。单个道具居中展示，完整外观，干净浅色背景，无人物、无手、无文字、无水印，保持材质、颜色、尺寸和状态清晰可辨。`,
+      }, (taskId, startedAt) => updatePropImageTask(projectId, prop.id, { taskId, action: "prop", startedAt }));
+      updatePropImage(projectId, prop.id, image);
+      if (isCurrentProject(projectId)) setNotice("道具参考图已生成");
+      return true;
+    } catch (generationError) {
+      updatePropImageTask(projectId, prop.id, undefined);
+      if (isCurrentProject(projectId)) setError(generationError instanceof Error ? generationError.message : "道具图片生成失败");
+      return false;
+    } finally {
+      stopImageGeneration(generationKey);
+    }
+  }
+
   // 批量任务逐个绑定实体 ID，单个任务失败不会中断其他角色或场景的生成。
   async function generateAllCharacterImages() {
     if (characterBatchActionRef.current) return;
@@ -3177,6 +3338,15 @@ export default function AutoStudio() {
             scene.imageTask,
           );
       });
+      project.props.forEach((prop) => {
+        if (prop.imageTask)
+          void resumeImageTaskRef.current?.(
+            project.id,
+            "prop",
+            prop.id,
+            prop.imageTask,
+          );
+      });
     });
   }, [projectsHydrated, remoteHydrated, projects]);
 
@@ -3186,6 +3356,7 @@ export default function AutoStudio() {
     setScript(project.script);
     setCharacters(project.characters);
     setScenes(project.scenes);
+    setProps(project.props);
     setShots(project.shots);
     setModel(project.model);
     setRatio(project.ratio);
@@ -3196,8 +3367,10 @@ export default function AutoStudio() {
     setScriptFontSize(project.scriptFontSize ?? DEFAULT_SCRIPT_FONT_SIZE);
     setSelectedCharacter(null);
     setSelectedScene(null);
+    setSelectedProp(null);
     setCharacterDrafts({});
     setSceneDrafts({});
+    setPropDrafts({});
     setError("");
   }
 
@@ -3211,6 +3384,7 @@ export default function AutoStudio() {
               script,
               characters,
               scenes,
+              props,
               shots,
               model,
               ratio,
@@ -3241,6 +3415,7 @@ export default function AutoStudio() {
               script,
               characters,
               scenes,
+              props,
               shots,
               model,
               ratio,
@@ -3361,6 +3536,7 @@ export default function AutoStudio() {
         </div>
         {navItem("characters", "◎", "角色", characters.length)}
         {navItem("scenes", "⌂", "场景", scenes.length)}
+        {navItem("props", "▣", "道具", props.length)}
         {navItem("storyboard", "▦", "分镜", shots.length)}
         <div className="auto-sidebar-divider" />
         <div className="auto-nav-label">生成</div>
@@ -3382,9 +3558,11 @@ export default function AutoStudio() {
                 ? title || "未命名剧本"
                 : tab === "characters"
                   ? "角色"
-                  : tab === "scenes"
-                    ? "场景"
-                    : tab === "storyboard"
+                : tab === "scenes"
+                  ? "场景"
+                  : tab === "props"
+                    ? "道具"
+                  : tab === "storyboard"
                       ? "分镜"
                       : "配置"}
             </h1>
@@ -3488,6 +3666,21 @@ export default function AutoStudio() {
                     )}
                   </button>
                 </>
+              )}
+              {tab === "props" && (
+                <button
+                  type="button"
+                  className="auto-primary-button"
+                  onClick={() => setSelectedProp({
+                    id: `prop-${Date.now()}`,
+                    name: "新道具",
+                    description: "保持道具材质、颜色、尺寸和状态前后一致。",
+                    image: "/styles/illustration/02.jpg",
+                    style: DEFAULT_IMAGE_STYLE,
+                  })}
+                >
+                  + 新建道具
+                </button>
               )}
               {tab === "storyboard" && (
                 <>
@@ -3802,6 +3995,35 @@ export default function AutoStudio() {
           </section>
         )}
 
+        {tab === "props" && (
+          <section className="auto-content">
+            <div className="auto-page-context">
+              <span className="auto-eyebrow">PROP DESIGN / {props.length}</span>
+              <p>固定道具会绑定到分镜，并作为参考图和设定自动加入视频提示词。</p>
+            </div>
+            <div className="auto-prop-grid">
+              {props.map((prop) => (
+                <article className="auto-prop-card" key={prop.id} onClick={() => setSelectedProp(propDrafts[prop.id] || prop)}>
+                  <div className="auto-prop-image">
+                    <LoadingImage src={prop.image} alt={prop.name} />
+                    <span>{prop.imageTask ? "生成中" : "固定道具"}</span>
+                  </div>
+                  <div className="auto-card-copy">
+                    <div className="auto-card-heading">
+                      <h3>{prop.name}</h3>
+                      <button type="button" onClick={(event) => { event.stopPropagation(); setSelectedProp(prop); }}>→</button>
+                    </div>
+                    <div className="auto-tag-row">
+                      <span>{shots.filter((shot) => shot.propIds.includes(prop.id)).length} 个分镜</span>
+                    </div>
+                    <div className="auto-card-description">{prop.description}</div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
         {tab === "storyboard" && (
           <section className="auto-content auto-storyboard-view">
             <div className="auto-quick-config">
@@ -3888,6 +4110,7 @@ export default function AutoStudio() {
                     <th className="col-time">时间 / 内外</th>
                     <th className="col-scene">场景</th>
                     <th className="col-cast">出场人物</th>
+                    <th className="col-props">道具</th>
                     <th className="col-story">分镜提示词</th>
                     <th className="col-duration">时长</th>
                     <th className="col-continuity">画面连续</th>
@@ -3970,6 +4193,27 @@ export default function AutoStudio() {
                                 .map((character) => (
                                   <option key={character.id} value={character.id}>{character.name}</option>
                                 ))}
+                            </select>
+                          </div>
+                        </td>
+                        <td className="col-props">
+                          <div className="prop-list">
+                            {shot.propIds.map((id) => propMap.get(id)).filter(Boolean).map((prop) => (
+                              <div className="prop-chip" key={prop!.id}>
+                                <button type="button" onClick={() => setSelectedProp(prop!)} title={prop!.name}>
+                                  <LoadingImage src={prop!.image} alt="" />
+                                  <span>{prop!.name}</span>
+                                </button>
+                                <button type="button" className="prop-chip-remove" onClick={() => updateShot(shot.id, { propIds: shot.propIds.filter((id) => id !== prop!.id) })} aria-label={`从当前分镜移除${prop!.name}`}>×</button>
+                              </div>
+                            ))}
+                            <select value="" aria-label="添加道具" onChange={(event) => {
+                              const propId = event.target.value;
+                              if (!propId || shot.propIds.includes(propId)) return;
+                              updateShot(shot.id, { propIds: [...shot.propIds, propId] });
+                            }}>
+                              <option value="">+ 添加道具</option>
+                              {props.filter((prop) => !shot.propIds.includes(prop.id)).map((prop) => <option key={prop.id} value={prop.id}>{prop.name}</option>)}
                             </select>
                           </div>
                         </td>
@@ -4397,6 +4641,38 @@ export default function AutoStudio() {
               >
                 保存角色
               </button>
+            </div>
+          </aside>
+        </div>
+      )}
+      {selectedProp && (
+        <div className="auto-modal-backdrop" onClick={() => setSelectedProp(null)}>
+          <aside className="auto-drawer" onClick={(event) => event.stopPropagation()}>
+            <div className="auto-drawer-head">
+              <div>
+                <span className="auto-eyebrow">PROP PROFILE</span>
+                <h2>编辑道具</h2>
+                <p>固定道具设定会自动加入绑定分镜的视频提示词和参考图。</p>
+              </div>
+              <button type="button" onClick={() => setSelectedProp(null)}>×</button>
+            </div>
+            <div className="auto-drawer-body">
+              <label className="drawer-image-field">
+                <span>道具参考图</span>
+                <LoadingImage src={selectedProp.image} alt="" />
+                <input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("prop", selectedProp.id, file); }} />
+                <small>上传或使用 AI 生成固定道具图</small>
+              </label>
+              <button type="button" className="auto-outline-button drawer-image-download" onClick={() => void generatePropImage(selectedProp)}>
+                AI 生成道具参考图
+              </button>
+              <label>道具名称<input value={selectedProp.name} onChange={(event) => setSelectedProp({ ...selectedProp, name: event.target.value })} /></label>
+              <label>道具固定设定<textarea className="drawer-large-textarea" value={selectedProp.description} onChange={(event) => setSelectedProp({ ...selectedProp, description: event.target.value })} /></label>
+              <div className="auto-note-box"><span>i</span><p>道具会作为独立参考图传给视频模型，并在提示词中补充外观连续性。</p></div>
+            </div>
+            <div className="auto-drawer-foot">
+              <button type="button" className="auto-outline-button" onClick={() => setSelectedProp(null)}>暂存退出</button>
+              <button type="button" className="auto-primary-button" onClick={() => saveProp(selectedProp)}>保存道具</button>
             </div>
           </aside>
         </div>

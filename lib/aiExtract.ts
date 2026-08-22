@@ -3,6 +3,7 @@ import type { Character, Scene, Shot } from "@/lib/types";
 export interface ExtractResult {
   characters: Array<Pick<Character, "name" | "description" | "ageGroup" | "gender" | "personaSummary" | "backstory">>;
   scenes: Array<Pick<Scene, "name" | "description">>;
+  props: Array<{ name: string; description: string }>;
 }
 
 function uniq<T>(arr: T[]) {
@@ -23,6 +24,20 @@ function guessSceneNames(script: string): string[] {
   return uniq(names);
 }
 
+// 从显式“道具”行和常见物件词中提取基础道具，供 AI 不可用时继续完成资产初始化。
+function guessPropNames(script: string): string[] {
+  const explicit = Array.from(
+    script.matchAll(/(?:道具|物品|关键道具)\s*[：:]\s*([^\n]+)/g),
+    (match) => match[1].split(/[、,，和及\s]+/),
+  ).flat();
+  const common = [
+    "手机", "汽车", "车", "钥匙", "笔记本", "报名表", "书包", "雨伞", "手表",
+    "相机", "电脑", "耳机", "钱包", "文件", "信", "照片", "奖杯", "剑", "枪",
+    "自行车", "摩托车", "咖啡", "水杯", "药瓶", "项链", "戒指",
+  ].filter((name) => script.includes(name));
+  return uniq([...explicit, ...common].map((name) => name.trim()).filter((name) => name.length > 0 && name.length <= 20)).slice(0, 30);
+}
+
 function firstContext(script: string, key: string): string {
   const idx = script.indexOf(key);
   if (idx < 0) return "";
@@ -32,7 +47,7 @@ function firstContext(script: string, key: string): string {
 export function extractCharactersAndScenes(script: string): ExtractResult {
   const text = (script || "").trim();
   if (!text) {
-    return { characters: [], scenes: [] };
+    return { characters: [], scenes: [], props: [] };
   }
 
   const names = guessCharacterNames(text).slice(0, 12);
@@ -56,6 +71,10 @@ export function extractCharactersAndScenes(script: string): ExtractResult {
       description: context || `${name} 场景描述待完善。`,
     };
   });
+  const props = guessPropNames(text).map((name) => ({
+    name,
+    description: `${name} 作为剧本中的固定道具，保持材质、颜色、尺寸、磨损和摆放关系前后一致。`,
+  }));
 
   // 没有显式场景时兜底
   if (scenes.length === 0) {
@@ -65,7 +84,7 @@ export function extractCharactersAndScenes(script: string): ExtractResult {
     });
   }
 
-  return { characters, scenes };
+  return { characters, scenes, props };
 }
 
 export function generateStoryboard(
@@ -99,4 +118,3 @@ export function generateStoryboard(
 export function seededImageUrl(seed: string, width = 768, height = 1024) {
   return `https://picsum.photos/seed/${encodeURIComponent(seed)}/${width}/${height}`;
 }
-

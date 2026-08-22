@@ -24,9 +24,15 @@ type SceneOut = {
   description: string;
 };
 
+type PropOut = {
+  name: string;
+  description: string;
+};
+
 type ExtractResp = {
   characters: CharacterOut[];
   scenes: SceneOut[];
+  props: PropOut[];
 };
 
 function normalizeCharacterDescription(text: string) {
@@ -78,6 +84,10 @@ export async function POST(req: NextRequest) {
         name: s.name,
         description: s.description,
       })),
+      props: fallbackBase.props.map((prop) => ({
+        name: prop.name,
+        description: prop.description,
+      })),
     };
 
     const result = await deepseekChatJson<ExtractResp>(
@@ -85,7 +95,7 @@ export async function POST(req: NextRequest) {
         {
           role: "system",
           content:
-            "你是短剧解析助手。根据剧本提取角色与场景。必须输出JSON对象：{ characters: [{name, ageGroup, gender, description, backstory}], scenes: [{name, description}] }。ageGroup只能是[婴儿,幼儿,儿童,青少年,青年,成年,中年,年长者,老年]之一；gender只能是[男,女,其他]之一。\n角色description要求：只描述人物本身视觉特征，并结合上下文推断时代背景（如古代/近代/现代/未来），必须覆盖服装样式、发型、头饰（如有）、面部特征、身材体态、年龄感、气质关键词，适合文生图；明确为纯色背景，不写环境。\n角色backstory要求：结合剧情补充身份经历与动机，不要写镜头术语。\n场景description要求：只描述场景本身并结合时代背景，覆盖环境类型、建筑/室内结构、地貌特征（如有）、自然环境、动植物（如有）、光照信息、天气信息（如有）、材质与氛围关键词；严禁出现人物或人物动作描述。\n每条建议80~260字。不要输出任何额外文本。",
+            "你是短剧解析助手。根据剧本提取角色、场景和需要保持连续性的固定道具。必须输出JSON对象：{ characters: [{name, ageGroup, gender, description, backstory}], scenes: [{name, description}], props: [{name, description}] }。ageGroup只能是[婴儿,幼儿,儿童,青少年,青年,成年,中年,年长者,老年]之一；gender只能是[男,女,其他]之一。\n角色description要求：只描述人物本身视觉特征，并结合上下文推断时代背景（如古代/近代/现代/未来），必须覆盖服装样式、发型、头饰（如有）、面部特征、身材体态、年龄感、气质关键词，适合文生图；明确为纯色背景，不写环境。\n角色backstory要求：结合剧情补充身份经历与动机，不要写镜头术语。\n场景description要求：只描述场景本身并结合时代背景，覆盖环境类型、建筑/室内结构、地貌特征（如有）、自然环境、动植物（如有）、光照信息、天气信息（如有）、材质与氛围关键词；严禁出现人物或人物动作描述。\nprops只提取会反复出现、需要固定外观或影响动作连续性的关键物件，不要把普通背景杂物全部列入；每条道具description描述材质、颜色、尺寸、状态、显著细节和连续性要求，适合直接作为图片和视频参考提示词。每条建议80~260字。不要输出任何额外文本。",
         },
         {
           role: "user",
@@ -105,11 +115,20 @@ export async function POST(req: NextRequest) {
           .filter((x) => x?.name)
           .map((x) => ({ ...x, description: normalizeSceneDescription(x.description || "") }))
       : [];
+    const props = Array.isArray(result.props)
+      ? result.props
+          .filter((x) => x?.name)
+          .map((x) => ({
+            name: String(x.name).trim(),
+            description: String(x.description || `${x.name}，保持材质、颜色、尺寸和状态前后一致。`).trim(),
+          }))
+      : [];
 
     return NextResponse.json({
       characters: characters.length ? characters : fallback.characters.map((x) => ({ ...x, description: normalizeCharacterDescription(x.description || "") })),
       scenes: scenes.length ? scenes : fallback.scenes.map((x) => ({ ...x, description: normalizeSceneDescription(x.description || "") })),
-      provider: characters.length || scenes.length ? "deepseek" : "fallback",
+      props: props.length ? props : fallback.props,
+      provider: characters.length || scenes.length || props.length ? "deepseek" : "fallback",
     });
   } catch (e) {
     return NextResponse.json(
@@ -118,4 +137,3 @@ export async function POST(req: NextRequest) {
     );
   }
 }
-
