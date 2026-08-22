@@ -1069,6 +1069,9 @@ export default function AutoStudio() {
   const [downloadAllRunning, setDownloadAllRunning] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef(activeProjectId);
+  const charactersRef = useRef<Character[]>(characters);
+  // 让异步视频批处理始终读取最新的角色音色资产。
+  charactersRef.current = characters;
   const analysisRequestIds = useRef(new Map<string, string>());
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
@@ -1902,7 +1905,11 @@ export default function AutoStudio() {
       const audioUrls: string[] = [];
       const voiceAssets = new Map<string, Character["voiceAsset"]>();
       for (const segment of segments) {
-        const character = characters.find((item) => item.name === segment.characterName);
+        const character = charactersRef.current.find((item) =>
+          item.name === segment.characterName
+          || (segment.characterName && segment.characterName.includes(item.name))
+          || (segment.characterName && item.name.includes(segment.characterName)),
+        );
         const voiceAsset = character ? voiceAssets.get(character.id) || character.voiceAsset : undefined;
         const response = await fetch("/api/auto/audio/tts", {
           method: "POST",
@@ -1931,6 +1938,10 @@ export default function AutoStudio() {
             status: "ready",
           } as Character["voiceAsset"];
           voiceAssets.set(character.id, nextVoiceAsset);
+          // 先更新引用再更新 React 状态，保证同一批次的下一镜立即复用新音色。
+          charactersRef.current = charactersRef.current.map((item) =>
+            item.id === character.id ? { ...item, voiceAsset: nextVoiceAsset } : item,
+          );
           updateCharacterVoice(projectId, character.id, nextVoiceAsset);
         }
       }
@@ -2128,7 +2139,10 @@ export default function AutoStudio() {
         }
       }
       const finalVideoUrl = audioProcessingEnabledRef.current
-        ? await finalizeShotAudio(projectId, { ...shot, videoUrl }, videoUrl)
+        ? await (
+            finalizeShotAudioRef.current?.(projectId, { ...shot, videoUrl }, videoUrl)
+            || finalizeShotAudio(projectId, { ...shot, videoUrl }, videoUrl)
+          )
         : videoUrl;
       if (autoDownload) void downloadUrl(finalVideoUrl, getShotFilename(shot));
     } catch (generationError) {
