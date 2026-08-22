@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildAutoStoryboardPrompt,
+  compactStoryboardPrompt,
   parseAutoScriptScenes,
   splitAutoScriptScenes,
   type AutoDialogueSegment,
@@ -930,7 +931,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           camera: typeof item.camera === "string" ? item.camera : "",
           prompt:
             typeof item.prompt === "string" && item.prompt.trim()
-              ? item.prompt
+              ? compactStoryboardPrompt(item.prompt)
               : [item.story, item.camera].filter(Boolean).join("\n\n"),
           subshots: Array.isArray(item.subshots) ? item.subshots as AutoSubshot[] : [],
           dialogueSegments: Array.isArray(item.dialogueSegments)
@@ -1703,7 +1704,6 @@ export default function AutoStudio() {
   }
 
   function promptForShot(shot: Shot) {
-    if (shot.prompt?.trim()) return shot.prompt.trim();
     const scene = sceneMap.get(shot.sceneId);
     const cast = shot.characterIds
       .map((id) => characterMap.get(id))
@@ -1714,7 +1714,24 @@ export default function AutoStudio() {
           `${item.name}：${item.description}。视觉风格：${stylePromptFor(item.style)}`,
       )
       .join("；");
-    return `剧名《${title}》。${shot.time}，场景：${scene?.name || "未命名场景"}。场景风格：${stylePromptFor(scene?.style)}。场景一致性：${scene?.description || "保持环境连续"}。人物一致性：${characterPrompt || "画面无人"}。剧情：${shot.story}。${shot.camera ? `镜头：${shot.camera}。` : ""}${shot.continuity ? "这是同场次连续镜头，首帧必须承接上一镜尾帧。" : "这是新镜头，独立建立画面。"}人物、服装、空间关系稳定，禁止新增未列出人物。`;
+    const promptBody = compactStoryboardPrompt(shot.prompt?.trim() || [
+      shot.story,
+      shot.camera ? `镜头补充：${shot.camera}` : "",
+    ].filter(Boolean).join("\n"));
+    const visualModePrompt = visualMode === "anime"
+      ? "二维动漫表现，清晰线稿、赛璐璐光影、稳定角色比例，强调表情、眨眼、口型、发丝和衣物的有限动画，避免真人皮肤和摄影质感。"
+      : "电影化视频表现，保持角色形象、服装、空间和光影连续。";
+    return [
+      `场景基础信息：${shot.time}，${scene?.name || "未命名场景"}`,
+      `场景环境：${scene?.description || "保持当前环境连续"}`,
+      `主要角色资料：${characterPrompt || "根据剧情安排角色出镜"}`,
+      `视觉风格：${stylePromptFor(scene?.style)}。${visualModePrompt}`,
+      shot.continuity
+        ? "镜头连续性：严格承接上一镜尾帧，保持人物、道具、空间关系、光影、视线和动作方向连续。"
+        : "镜头关系：本镜独立建立首帧，但保持角色和场景设定稳定。",
+      "分镜正文：",
+      promptBody,
+    ].filter(Boolean).join("\n");
   }
 
   function extractShotDialogue(story: string, segments?: AutoDialogueSegment[]): string {

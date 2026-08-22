@@ -45,6 +45,19 @@ export type AutoStoryboardShot = ParsedAutoScene & {
   videoPrompt: string;
 };
 
+// 清理分镜正文中的重复元数据，避免表格同时展示结构化字段和同样的标题信息。
+export function compactStoryboardPrompt(value: string): string {
+  const withoutInlineMetadata = value.replace(
+    /(?:^|[；;\n])\s*(?:场景时间|出镜人物|人物声音)\s*[：:][^；;\n]*(?:[；;\n]|$)/g,
+    "",
+  );
+  return withoutInlineMetadata
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(场景时间|出镜人物|人物声音)\s*[：:]/.test(line.trim()))
+    .join("\n")
+    .trim();
+}
+
 // 去重并清理角色名，确保剧本声明的角色不会重复进入分镜角色栏。
 function unique(values: string[]): string[] {
   return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
@@ -202,9 +215,6 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: 
   const count = Math.max(2, Math.min(4, dialogueCount + 1));
   const slots = timeline(total, count);
   const cast = scene.characterNames.length ? scene.characterNames : ["无"].filter(Boolean);
-  const voices = scene.dialogueSegments.length
-    ? unique(scene.dialogueSegments.map((item) => `${item.characterName}@音频`)).join("、")
-    : "无";
   const anime = visualMode === "anime"
     ? "二维动漫表现，清晰线稿与赛璐璐光影，角色比例和服装设定稳定，强调眼神、眨眼、口型、发丝和衣物的有限动画，不使用真人皮肤或摄影质感。"
     : "电影化写实表现，保持角色形象、服装、空间和光影连续。";
@@ -219,19 +229,17 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: 
       endSec: slot.end,
       shotType: shotTypes[index % shotTypes.length],
       camera: cameras[index % cameras.length],
-      visual: `${scene.sceneName}保持固定空间关系，${cast.join("、")}按剧情出镜；${index === 0 ? "先建立场景、站位与光线。" : "承接上一镜头的动作方向、视线和光影。"}`,
+      visual: index === 0
+        ? "先建立当前画面的空间关系、站位与光线。"
+        : "承接上一镜头的动作方向、视线和光影。",
       action: dialogue ? `${dialogue.characterName}完成与台词对应的动作，情绪从犹豫逐步推进到${index === count - 1 ? "收束" : "下一反应"}。` : "角色保持连续动作和自然呼吸，静默角色仍在画面中参与反应。",
       dialogue: dialogue ? `${dialogue.characterName}：${dialogue.text}` : "无",
       sfx: "环境底噪、衣物摩擦声；根据动作补充纸张或脚步声。",
     };
   });
   const promptLines = [
-    `场景时间：${scene.time} ${scene.sceneName}`,
-    `出镜人物：${cast.join("、")}`,
-    `人物声音：${voices}`,
-    "",
     `【分镜${scene.shotIndex || 1}${scene.shotCount && scene.shotCount > 1 ? `（同场次共${scene.shotCount}镜）` : ""}（0-${total}秒）】`,
-    `人物站位与上一镜头保持一致：${cast.join("、")}均按剧情关系出镜；场景物体位置、朝向、光影和空间纵深保持连续。${anime}`,
+    `连续性：人物站位、物体位置、朝向、光影、视线和动作方向保持连续。${anime}`,
     "",
     ...subshots.map((shot) => [
       `镜头${shot.index}（${shot.startSec}-${shot.endSec}秒）`,
@@ -245,9 +253,9 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: 
   return {
     ...scene,
     durationSec: total,
-    prompt,
+    prompt: compactStoryboardPrompt(prompt),
     subshots,
     imagePrompt: `${anime}${scene.sceneName}，${cast.join("、")}，${scene.sourceText}`,
-    videoPrompt: `${anime}${prompt}`,
+    videoPrompt: `${anime}${compactStoryboardPrompt(prompt)}`,
   };
 }

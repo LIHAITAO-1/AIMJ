@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { deepseekChatJson } from "@/lib/deepseek";
 import {
   buildAutoStoryboardPrompt,
+  compactStoryboardPrompt,
   parseAutoScriptScenes,
   splitAutoScriptScenes,
   type AutoStoryboardShot,
@@ -93,7 +94,9 @@ function normalizeGeneratedShot(value: ShotOut, fallback: AutoStoryboardShot, vi
     characterNames: Array.isArray(value.characterNames) && value.characterNames.length ? value.characterNames : fallback.characterNames,
     dialogueSegments: normalizeDialogueSegments(value.dialogueSegments, fallback.dialogueSegments),
   };
-  const generatedPrompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
+  const generatedPrompt = typeof value.prompt === "string"
+    ? compactStoryboardPrompt(value.prompt)
+    : "";
   const normalized = generatedPrompt
     ? { ...scene, prompt: generatedPrompt, durationSec: fallback.durationSec }
     : buildAutoStoryboardPrompt(scene, fallback.durationSec, visualMode);
@@ -130,8 +133,8 @@ export async function POST(req: NextRequest) {
       {
         role: "system",
          content: `你是专业短剧分镜导演。严格输出 JSON：{ shots: [{ sceneNo, shotIndex, shotCount, time, sceneName, sourceText, characterNames, durationSec, prompt, subshots, dialogueSegments, imagePrompt, videoPrompt }] }。
-每个 shots 对应一个连续分镜行。先根据对白、动作和反应估算剧情时长：同一场次的连续剧情总时长不超过 15 秒时必须合并为一行；超过 15 秒时拆为同一 sceneNo 的第 1 镜、第 2 镜，依次类推。每一行 durationSec 必须是 4-15 的整数，并且只填写该行实际承载的时长，禁止所有分镜统一填写 15 秒。shotIndex 从 1 开始，shotCount 是该场次总镜数。prompt 必须是可以直接交给视频模型的中文扩写提示词，格式包含“场景时间、出镜人物、人物声音、连续分镜、镜头时间段、景别运镜、画面内容、动作时序、台词、音效”。
-characterNames 必须包含该场景标题后的“出场人物”全部角色，即使角色没有台词；只允许使用可用角色，不得新增或删除剧本声明的角色。dialogueSegments 必须逐条绑定说话角色和时间。所有同场次镜头保持上一镜头站位、物体位置、光影、视线和动作方向连续。
+ 每个 shots 对应一个连续分镜行。先根据对白、动作和反应估算剧情时长：同一场次的连续剧情总时长不超过 15 秒时必须合并为一行；超过 15 秒时拆为同一 sceneNo 的第 1 镜、第 2 镜，依次类推。每一行 durationSec 必须是 4-15 的整数，并且只填写该行实际承载的时长，禁止所有分镜统一填写 15 秒。shotIndex 从 1 开始，shotCount 是该场次总镜数。prompt 只输出简洁的分镜正文，不重复场景时间、出镜人物、人物声音等结构化字段，也不要写“@音频”；正文不是简单缩写，必须完整描述连续性、镜头时间段、景别运镜、画面内容、动作时序、台词和音效。画面内容要写清人物空间关系、手部动作、道具位置和镜头焦点；动作时序按秒或小时间段拆解，景别运镜说明机位、焦点、运动方向和说话者是否可见。
+ characterNames 必须包含该场景标题后的“出场人物”全部角色，即使角色没有台词。主要角色只能从可用角色中匹配；大型场景需要远景人物、群像或环境人物时，可以根据剧情自然补充，不得让补充人物替代或删除剧本声明角色。dialogueSegments 必须逐条绑定说话角色和时间，供后续按角色复用音色。所有同场次镜头保持上一镜头站位、物体位置、光影、视线和动作方向连续；说话者发言时应尽量保持面部或侧脸可见，避免对白角色离开画面。
 ${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}
 ${stylePrompt ? `全局风格：${stylePrompt}` : ""}`,
       },
