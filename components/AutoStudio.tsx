@@ -12,6 +12,7 @@ import {
 
 type Tab = "script" | "characters" | "scenes" | "storyboard" | "settings";
 type ModelKey = "h3" | "seedance-mini" | "seedance-pro";
+type ScriptFontSize = 12 | 14 | 16 | 18 | 20;
 type ShotStatus =
   | "idle"
   | "queued"
@@ -230,8 +231,11 @@ type StudioProject = {
   inheritPreviousShot: boolean;
   audioProcessingEnabled: boolean;
   visualMode: "live-action" | "anime";
+  scriptFontSize: ScriptFontSize;
   updatedAt: string;
 };
+
+const DEFAULT_SCRIPT_FONT_SIZE: ScriptFontSize = 12;
 
 type LoadingImageProps = {
   src?: string;
@@ -854,6 +858,7 @@ function makeEmptyProject(
     inheritPreviousShot: false,
     audioProcessingEnabled: false,
     visualMode: "live-action",
+    scriptFontSize: DEFAULT_SCRIPT_FONT_SIZE,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -996,6 +1001,13 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     inheritPreviousShot: source.inheritPreviousShot === true,
     audioProcessingEnabled: source.audioProcessingEnabled === true,
     visualMode: source.visualMode === "anime" ? "anime" : "live-action",
+    scriptFontSize:
+      source.scriptFontSize === 14 ||
+      source.scriptFontSize === 16 ||
+      source.scriptFontSize === 18 ||
+      source.scriptFontSize === 20
+        ? source.scriptFontSize
+        : DEFAULT_SCRIPT_FONT_SIZE,
     updatedAt:
       typeof source.updatedAt === "string"
         ? source.updatedAt
@@ -1055,6 +1067,9 @@ export default function AutoStudio() {
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
   const [audioProcessingEnabled, setAudioProcessingEnabled] = useState(false);
   const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
+  const [scriptFontSize, setScriptFontSize] =
+    useState<ScriptFontSize>(DEFAULT_SCRIPT_FONT_SIZE);
+  const [scriptSelectorOpen, setScriptSelectorOpen] = useState(false);
   const [uploadingProjects, setUploadingProjects] = useState<
     Record<string, boolean>
   >({});
@@ -1182,6 +1197,7 @@ export default function AutoStudio() {
         );
         setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
         setVisualMode(activeProject.visualMode);
+        setScriptFontSize(activeProject.scriptFontSize);
       }
     } catch {
       // 本地缓存损坏时保留默认示例剧本，避免阻塞页面使用。
@@ -1233,6 +1249,7 @@ export default function AutoStudio() {
           setInheritPreviousShot(activeProject.inheritPreviousShot);
           setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
           setVisualMode(activeProject.visualMode);
+          setScriptFontSize(activeProject.scriptFontSize);
           setNotice("已从服务器恢复剧本");
         }
       } catch (remoteError) {
@@ -1269,6 +1286,7 @@ export default function AutoStudio() {
               inheritPreviousShot,
               audioProcessingEnabled,
               visualMode,
+              scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
           : project,
@@ -1301,6 +1319,7 @@ export default function AutoStudio() {
     inheritPreviousShot,
     audioProcessingEnabled,
     visualMode,
+    scriptFontSize,
   ]);
 
   useEffect(() => {
@@ -3174,6 +3193,7 @@ export default function AutoStudio() {
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
     setAudioProcessingEnabled(project.audioProcessingEnabled ?? false);
     setVisualMode(project.visualMode ?? "live-action");
+    setScriptFontSize(project.scriptFontSize ?? DEFAULT_SCRIPT_FONT_SIZE);
     setSelectedCharacter(null);
     setSelectedScene(null);
     setCharacterDrafts({});
@@ -3198,6 +3218,7 @@ export default function AutoStudio() {
               inheritPreviousShot,
               audioProcessingEnabled,
               visualMode,
+              scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
           : item,
@@ -3205,6 +3226,7 @@ export default function AutoStudio() {
     );
     applyProject(project);
     setTab("script");
+    setScriptSelectorOpen(false);
   }
 
   function createNewProject() {
@@ -3226,6 +3248,7 @@ export default function AutoStudio() {
               inheritPreviousShot,
               audioProcessingEnabled,
               visualMode,
+              scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
           : item,
@@ -3234,6 +3257,7 @@ export default function AutoStudio() {
     ]);
     applyProject(nextProject);
     setTab("script");
+    setScriptSelectorOpen(false);
     setNotice("新剧本已建立");
   }
 
@@ -3263,7 +3287,10 @@ export default function AutoStudio() {
       <button
         type="button"
         className={`auto-nav-item ${tab === id ? "is-active" : ""}`}
-        onClick={() => setTab(id)}
+        onClick={() => {
+          setTab(id);
+          setScriptSelectorOpen(false);
+        }}
       >
         <span className="auto-nav-icon">{icon}</span>
         <span>{label}</span>
@@ -3291,7 +3318,47 @@ export default function AutoStudio() {
           <span>＋</span> 新建剧本
         </button>
         <div className="auto-nav-label">工作台</div>
-        {navItem("script", "▤", "剧本")}
+        <div className="auto-script-nav">
+          <button
+            type="button"
+            className={`auto-nav-item ${tab === "script" ? "is-active" : ""}`}
+            aria-expanded={scriptSelectorOpen}
+            aria-haspopup="listbox"
+            onClick={() => {
+              setTab("script");
+              setScriptSelectorOpen((open) => !open);
+            }}
+          >
+            <span className="auto-nav-icon">▤</span>
+            <span>剧本</span>
+            {!scriptSelectorOpen && <b>{projects.length}</b>}
+          </button>
+          {scriptSelectorOpen && (
+            <div className="auto-script-selector" role="listbox" aria-label="选择剧本">
+              <div className="auto-script-selector-head">
+                <strong>全部剧本</strong>
+                <span>{projects.length} 个</span>
+              </div>
+              <div className="auto-script-selector-list">
+                {projects.map((project) => (
+                  <button
+                    type="button"
+                    key={project.id}
+                    role="option"
+                    aria-selected={project.id === activeProjectId}
+                    className={project.id === activeProjectId ? "is-active" : ""}
+                    onClick={() => switchProject(project)}
+                  >
+                    <span>{project.title || "未命名剧本"}</span>
+                    <small>
+                      {project.shots.length ? `${project.shots.length} 个分镜` : "空白剧本"}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
         {navItem("characters", "◎", "角色", characters.length)}
         {navItem("scenes", "⌂", "场景", scenes.length)}
         {navItem("storyboard", "▦", "分镜", shots.length)}
@@ -3469,41 +3536,6 @@ export default function AutoStudio() {
         </header>
 
         {tab === "script" && (
-          <div className="auto-project-switcher">
-            <div>
-              <strong>我的剧本</strong>
-              <span>{projects.length} 个已保存</span>
-            </div>
-            <div className="auto-project-list">
-              {projects.map((project) => (
-                <button
-                  type="button"
-                  key={project.id}
-                  className={project.id === activeProjectId ? "is-active" : ""}
-                  onClick={() => switchProject(project)}
-                >
-                  <span className="auto-project-title">
-                    {project.title || "未命名剧本"}
-                  </span>
-                  <small>
-                    {project.shots.length
-                      ? `${project.shots.length} 镜`
-                      : "空白"}
-                  </small>
-                </button>
-              ))}
-              <button
-                type="button"
-                className="auto-project-add"
-                onClick={createNewProject}
-              >
-                ＋ 新建
-              </button>
-            </div>
-          </div>
-        )}
-
-        {tab === "script" && (
           <section className="auto-content auto-script-view">
             <div className="auto-section-heading">
               <div>
@@ -3565,6 +3597,7 @@ export default function AutoStudio() {
                 </div>
                 <textarea
                   className="auto-script-textarea"
+                  style={{ fontSize: `${scriptFontSize}px` }}
                   value={script}
                   onChange={(event) => setScript(event.target.value)}
                   placeholder="在这里粘贴剧本内容..."
@@ -4175,6 +4208,21 @@ export default function AutoStudio() {
                       <option>15 秒</option>
                       <option>10 秒</option>
                       <option>5 秒</option>
+                    </select>
+                  </label>
+                  <label>
+                    剧本正文字号
+                    <select
+                      value={scriptFontSize}
+                      onChange={(event) =>
+                        setScriptFontSize(Number(event.target.value) as ScriptFontSize)
+                      }
+                    >
+                      <option value={12}>12 px</option>
+                      <option value={14}>14 px</option>
+                      <option value={16}>16 px</option>
+                      <option value={18}>18 px</option>
+                      <option value={20}>20 px</option>
                     </select>
                   </label>
                   <label className="settings-check">
