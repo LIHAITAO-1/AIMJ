@@ -1507,7 +1507,8 @@ export default function AutoStudio() {
                 characterNames: sourceCharacters.map(
                   (character) => character.name,
                 ),
-                targetDurationSec: 15,
+                 // 15 秒只是单行上限，具体时长由 AI 根据对白、动作和反应估算。
+                 maxDurationSec: 15,
                 visualMode,
               }),
             },
@@ -1530,6 +1531,10 @@ export default function AutoStudio() {
                 const camera = generatedCameraDescription(matchedByScene);
                 if (camera) cameraDescriptionReady = true;
                 const sceneName = sourceScenes.find((scene) => scene.id === shot.sceneId)?.name || "未命名场景";
+                const generatedDuration = Number(matchedByScene.durationSec);
+                const shotDuration = Number.isFinite(generatedDuration)
+                  ? Math.max(4, Math.min(15, Math.round(generatedDuration)))
+                  : shot.duration;
                 const fallbackScene = {
                   sceneNo: shot.sceneNo,
                   shotIndex: shot.shotIndex,
@@ -1542,9 +1547,9 @@ export default function AutoStudio() {
                     .filter(Boolean),
                   dialogueSegments: shot.dialogueSegments || [],
                   beats: [],
-                  estimatedDurationSec: shot.duration,
+                  estimatedDurationSec: shotDuration,
                 };
-                const fallbackPrompt = buildAutoStoryboardPrompt(fallbackScene, shot.duration, visualMode);
+                const fallbackPrompt = buildAutoStoryboardPrompt(fallbackScene, shotDuration, visualMode);
                 const names = matchedByScene.characterNames?.length ? matchedByScene.characterNames : fallbackScene.characterNames;
                 const characterIds = Array.from(new Set([
                   ...shot.characterIds,
@@ -1556,8 +1561,8 @@ export default function AutoStudio() {
                   story: matchedByScene.sourceText || shot.story,
                   prompt: matchedByScene.prompt || fallbackPrompt.prompt,
                   camera,
-                  // 时长由本地剧情节拍拆分器决定，AI 只补充分镜内容，不能覆盖实际分配的秒数。
-                  duration: shot.duration,
+                  // 时长由 AI 结合当前剧情估算，前端只负责限制在视频接口支持的 4-15 秒范围内。
+                  duration: shotDuration,
                   subshots: matchedByScene.subshots || fallbackPrompt.subshots,
                   dialogueSegments: matchedByScene.dialogueSegments || shot.dialogueSegments || [],
                 };

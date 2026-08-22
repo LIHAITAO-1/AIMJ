@@ -244,7 +244,8 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: 
     ...subshots.map((shot) => [
       `镜头${shot.index}（${shot.startSec}-${shot.endSec}秒）`,
       `景别运镜：${shot.shotType}，${shot.camera}。`,
-      `画面内容：${shot.visual}${shot.action}`,
+      `画面内容：${shot.visual}`,
+      `动作时序：${shot.action}`,
       `台词：${shot.dialogue}`,
       `音效：${shot.sfx}`,
     ].join("\n")),
