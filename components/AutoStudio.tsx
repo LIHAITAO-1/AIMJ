@@ -1140,6 +1140,7 @@ export default function AutoStudio() {
   const [characterBatchAction, setCharacterBatchAction] =
     useState<CharacterBatchAction>(null);
   const [sceneBatchRunning, setSceneBatchRunning] = useState(false);
+  const [propBatchRunning, setPropBatchRunning] = useState(false);
   const [downloadAllRunning, setDownloadAllRunning] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef(activeProjectId);
@@ -1170,6 +1171,7 @@ export default function AutoStudio() {
   const batchActionRef = useRef<"generate" | "regenerate" | null>(null);
   const characterBatchActionRef = useRef<CharacterBatchAction>(null);
   const sceneBatchRunningRef = useRef(false);
+  const propBatchRunningRef = useRef(false);
   const downloadAllRunningRef = useRef(false);
   const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [workspaceKey, setWorkspaceKey] = useState("");
@@ -3062,7 +3064,13 @@ export default function AutoStudio() {
         updatePropImage(projectId, id, image);
       }
       if (isCurrentProject(projectId))
-        setNotice(kind === "character" ? "角色图片已生成，总览图已更新" : "场景图片已生成，总览图已更新");
+        setNotice(
+          kind === "character"
+            ? "角色图片已生成，总览图已更新"
+            : kind === "scene"
+              ? "场景图片已生成，总览图已更新"
+              : "道具图片已生成，总览图已更新",
+        );
     } catch (generationError) {
       if (kind === "character") {
         updateCharacterImageTask(projectId, id, undefined);
@@ -3208,23 +3216,32 @@ export default function AutoStudio() {
     }
   }
 
-  async function generatePropImage(prop: Prop | null = selectedProp): Promise<boolean> {
+  async function generatePropImage(
+    prop: Prop | null = selectedProp,
+    options: { silent?: boolean } = {},
+  ): Promise<boolean> {
     if (!prop) return false;
     const projectId = activeProjectId;
     const generationKey = `${projectId}:prop:${prop.id}`;
     if (!startImageGeneration(generationKey, "prop")) return false;
-    setError("");
+    if (!options.silent && isCurrentProject(projectId)) setError("");
     try {
       const image = await requestAutoImage({
         mode: "text2image",
-        prompt: `${stylePromptFor(prop.style)}。固定道具设定图：${prop.name}。${prop.description}。单个道具居中展示，完整外观，干净浅色背景，无人物、无手、无文字、无水印，保持材质、颜色、尺寸和状态清晰可辨。`,
+        prompt: `${stylePromptFor(prop.style)}。道具名称：${prop.name}。道具设定：${prop.description}。只生成单个道具，完整展示外观、材质、颜色和尺寸，不出现人物、脸、人体、手、文字或水印，保持可用于分镜的稳定道具状态。`,
       }, (taskId, startedAt) => updatePropImageTask(projectId, prop.id, { taskId, action: "prop", startedAt }));
       updatePropImage(projectId, prop.id, image);
-      if (isCurrentProject(projectId)) setNotice("道具参考图已生成");
+      if (!options.silent && isCurrentProject(projectId))
+        setNotice("道具图片已生成，总览图已更新");
       return true;
     } catch (generationError) {
       updatePropImageTask(projectId, prop.id, undefined);
-      if (isCurrentProject(projectId)) setError(generationError instanceof Error ? generationError.message : "道具图片生成失败");
+      if (!options.silent && isCurrentProject(projectId))
+        setError(
+          generationError instanceof Error
+            ? generationError.message
+            : "道具图片生成失败",
+        );
       return false;
     } finally {
       stopImageGeneration(generationKey);
@@ -3325,6 +3342,30 @@ export default function AutoStudio() {
     } finally {
       sceneBatchRunningRef.current = false;
       setSceneBatchRunning(false);
+    }
+  }
+
+  async function generateAllPropImages() {
+    if (propBatchRunningRef.current) return;
+    const projectId = activeProjectIdRef.current;
+    const targets = props.slice();
+    if (!targets.length) {
+      setNotice("当前没有可生成的道具");
+      return;
+    }
+    propBatchRunningRef.current = true;
+    setPropBatchRunning(true);
+    setError("");
+    try {
+      const results = await Promise.all(
+        targets.map((prop) => generatePropImage(prop, { silent: true })),
+      );
+      const successCount = results.filter(Boolean).length;
+      if (isCurrentProject(projectId))
+        setNotice(`道具图片批量生成完成：${successCount}/${targets.length}`);
+    } finally {
+      propBatchRunningRef.current = false;
+      setPropBatchRunning(false);
     }
   }
 
@@ -3670,19 +3711,36 @@ export default function AutoStudio() {
                 </>
               )}
               {tab === "props" && (
-                <button
-                  type="button"
-                  className="auto-primary-button"
-                  onClick={() => setSelectedProp({
-                    id: `prop-${Date.now()}`,
-                    name: "新道具",
-                    description: "保持道具材质、颜色、尺寸和状态前后一致。",
-                    image: "/styles/illustration/02.jpg",
-                    style: DEFAULT_IMAGE_STYLE,
-                  })}
-                >
-                  + 新建道具
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="auto-primary-button"
+                    onClick={() => setSelectedProp({
+                      id: `prop-${Date.now()}`,
+                      name: "新道具",
+                      description: "保持道具材质、颜色、尺寸和状态前后一致。",
+                      image: "/styles/illustration/02.jpg",
+                      style: DEFAULT_IMAGE_STYLE,
+                    })}
+                  >
+                    + 新建道具
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-outline-button"
+                    disabled={propBatchRunning}
+                    onClick={() => void generateAllPropImages()}
+                  >
+                    {propBatchRunning ? (
+                      <>
+                        <span className="auto-button-spinner" aria-hidden="true" />
+                        AI生成全部道具中...
+                      </>
+                    ) : (
+                      "AI生成全部道具"
+                    )}
+                  </button>
+                </>
               )}
               {tab === "storyboard" && (
                 <>
@@ -4669,14 +4727,58 @@ export default function AutoStudio() {
                 <span>道具参考图</span>
                 <LoadingImage src={selectedProp.image} alt="" />
                 <input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("prop", selectedProp.id, file); }} />
-                <small>上传或使用 AI 生成固定道具图</small>
+                <small>点击上传或替换道具图</small>
               </label>
-              <button type="button" className="auto-outline-button drawer-image-download" onClick={() => void generatePropImage(selectedProp)}>
-                AI 生成道具参考图
+              <button
+                type="button"
+                className="auto-outline-button drawer-image-download"
+                disabled={!selectedProp.image.trim()}
+                onClick={() => void downloadImageUrl(selectedProp.image, `${selectedProp.name}-道具图片`)}
+              >
+                下载当前图片
               </button>
+              <label>
+                图片风格
+                <select
+                  value={selectedProp.style || DEFAULT_IMAGE_STYLE}
+                  onChange={(event) =>
+                    setSelectedProp({
+                      ...selectedProp,
+                      style: event.target.value,
+                    })
+                  }
+                >
+                  {IMAGE_STYLE_PRESETS.map((style) => (
+                    <option key={style.value} value={style.value}>
+                      {style.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="drawer-ai-actions">
+                <button
+                  type="button"
+                  className="auto-primary-button"
+                  disabled={Boolean(
+                    imageGenerating[`${activeProjectId}:prop:${selectedProp.id}`],
+                  )}
+                  onClick={() => void generatePropImage()}
+                >
+                  {imageGenerating[
+                    `${activeProjectId}:prop:${selectedProp.id}`
+                  ] === "prop" ? (
+                    <>
+                      <span className="auto-button-spinner" aria-hidden="true" />
+                      道具生成中...
+                    </>
+                  ) : (
+                    "AI生成道具"
+                  )}
+                </button>
+              </div>
               <label>道具名称<input value={selectedProp.name} onChange={(event) => setSelectedProp({ ...selectedProp, name: event.target.value })} /></label>
               <label>道具固定设定<textarea className="drawer-large-textarea" value={selectedProp.description} onChange={(event) => setSelectedProp({ ...selectedProp, description: event.target.value })} /></label>
-              <div className="auto-note-box"><span>i</span><p>道具会作为独立参考图传给视频模型，并在提示词中补充外观连续性。</p></div>
+              <div className="auto-note-box"><span>i</span><p>生成的道具图会作为关联分镜的参考图发送给视频工作流。</p></div>
             </div>
             <div className="auto-drawer-foot">
               <button type="button" className="auto-outline-button" onClick={() => setSelectedProp(null)}>暂存退出</button>
