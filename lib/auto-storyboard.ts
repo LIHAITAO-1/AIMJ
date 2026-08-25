@@ -45,6 +45,10 @@ export type AutoStoryboardShot = ParsedAutoScene & {
   videoPrompt: string;
 };
 
+// 对白由音频和后期字幕处理，视频模型只生成剧情要求的场景文字。
+export const AUTO_DIALOGUE_SUBTITLE_RULE =
+  "画面文字规则：禁止生成台词对应的中文字幕、对白字幕、气泡字幕或任何烧录在画面中的对白文字；台词仅作为人物口型和声音表演依据，字幕由后期制作。剧本明确要求的非对白文字（如标牌、通知、书本、手机界面、电脑屏幕和环境文字）可以按剧情生成，并保持文字内容正确。";
+
 // 清理分镜正文中的重复元数据，避免表格同时展示结构化字段和同样的标题信息。
 export function compactStoryboardPrompt(value: string): string {
   const withoutInlineMetadata = value.replace(
@@ -220,7 +224,12 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: 
     : "电影化写实表现，保持角色形象、服装、空间和光影连续。";
   // 逐段生成镜头、动作、台词和音效，再拼成可直接交给视频模型的中文提示词。
   const subshots: AutoSubshot[] = slots.map((slot, index) => {
-    const dialogue = scene.dialogueSegments.find((item) => item.startSec < slot.end && item.endSec > slot.start);
+    // 台词只按开始时间归属一个子镜头，避免一句跨越切点时被重复写入后续镜头。
+    const dialogues = scene.dialogueSegments.filter((item) =>
+      item.startSec >= slot.start
+      && (item.startSec < slot.end || (index === slots.length - 1 && item.startSec <= slot.end)),
+    );
+    const dialogue = dialogues[0];
     const shotTypes = ["建立镜头", "过肩近景", "人物特写", "中景收束"];
     const cameras = ["缓慢推镜，35mm", "固定机位，50mm", "轻微横移，50mm", "缓慢拉远，35mm"];
     return {
@@ -232,14 +241,19 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: 
       visual: index === 0
         ? "先建立当前画面的空间关系、站位与光线。"
         : "承接上一镜头的动作方向、视线和光影。",
-      action: dialogue ? `${dialogue.characterName}完成与台词对应的动作，情绪从犹豫逐步推进到${index === count - 1 ? "收束" : "下一反应"}。` : "角色保持连续动作和自然呼吸，静默角色仍在画面中参与反应。",
-      dialogue: dialogue ? `${dialogue.characterName}：${dialogue.text}` : "无",
+      action: dialogue
+        ? `${dialogues.map((item) => item.characterName).join("、")}完成与台词对应的动作，情绪从犹豫逐步推进到${index === count - 1 ? "收束" : "下一反应"}。`
+        : "角色保持连续动作和自然呼吸，静默角色仍在画面中参与反应。",
+      dialogue: dialogues.length
+        ? dialogues.map((item) => `${item.characterName}：${item.text}`).join("；")
+        : "无",
       sfx: "环境底噪、衣物摩擦声；根据动作补充纸张或脚步声。",
     };
   });
   const promptLines = [
     `【分镜${scene.shotIndex || 1}${scene.shotCount && scene.shotCount > 1 ? `（同场次共${scene.shotCount}镜）` : ""}（0-${total}秒）】`,
     `连续性：人物站位、物体位置、朝向、光影、视线和动作方向保持连续。${anime}`,
+    AUTO_DIALOGUE_SUBTITLE_RULE,
     "",
     ...subshots.map((shot) => [
       `镜头${shot.index}（${shot.startSec}-${shot.endSec}秒）`,

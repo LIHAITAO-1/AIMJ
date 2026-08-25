@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deepseekChatJsonDetailed } from "@/lib/deepseek";
 import {
+  AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
   compactStoryboardPrompt,
   parseAutoScriptScenes,
@@ -74,23 +75,6 @@ function parseSourceTime(source: Record<string, unknown>, index: number, span = 
   return parseTimeRange(source.time, index * span, index * span + span);
 }
 
-function normalizeDialogueSegments(
-  value: unknown,
-  fallback: AutoStoryboardShot["dialogueSegments"],
-): AutoStoryboardShot["dialogueSegments"] {
-  if (!Array.isArray(value)) return fallback;
-  const result = value.flatMap((item, index) => {
-    if (!item || typeof item !== "object") return [];
-    const source = item as Record<string, unknown>;
-    const characterName = String(source.characterName || source.character || source.speaker || "").trim();
-    const text = String(source.text || source.dialogue || "").trim();
-    if (!characterName || !text || /^(无|无台词|暂无)$/.test(text)) return [];
-    const [startSec, endSec] = parseSourceTime(source, index, 3);
-    return [{ characterName, text, startSec, endSec }];
-  });
-  return result.length ? result : fallback;
-}
-
 function normalizeSubshots(
   value: unknown,
   fallback: AutoStoryboardShot["subshots"],
@@ -123,6 +107,51 @@ function normalizeSubshots(
   return lastEnd >= durationSec - 0.5 ? result : fallback;
 }
 
+// 将结构化台词按子镜头开始时间唯一分配，避免模型把同一句台词复制到多个镜头。
+function attachCanonicalDialogue(
+  subshots: AutoStoryboardShot["subshots"],
+  dialogueSegments: AutoStoryboardShot["dialogueSegments"],
+): AutoStoryboardShot["subshots"] {
+  return subshots.map((subshot, index) => {
+    const assigned = dialogueSegments.filter((segment) =>
+      segment.startSec >= subshot.startSec
+      && (segment.startSec < subshot.endSec
+        || (index === subshots.length - 1 && segment.startSec <= subshot.endSec)),
+    );
+    return {
+      ...subshot,
+      dialogue: assigned.length
+        ? assigned.map((segment) => `${segment.characterName}：${segment.text}`).join("；")
+        : "无",
+    };
+  });
+}
+
+// 当模型重新估算整条分镜时，同步缩放台词时间，保证配音时间线仍与视频时长一致。
+function scaleDialogueSegments(
+  segments: AutoStoryboardShot["dialogueSegments"],
+  sourceDuration: number,
+  targetDuration: number,
+): AutoStoryboardShot["dialogueSegments"] {
+  if (!segments.length || sourceDuration <= 0 || sourceDuration === targetDuration) return segments;
+  const scale = targetDuration / sourceDuration;
+  return segments.map((segment) => ({
+    ...segment,
+    startSec: Math.max(0, Math.min(targetDuration, Math.round(segment.startSec * scale * 10) / 10)),
+    endSec: Math.max(0, Math.min(targetDuration, Math.round(segment.endSec * scale * 10) / 10)),
+  }));
+}
+
+// 统计正文中完整台词行的出现次数，防止同一句台词被模型复制到多个子镜头。
+function hasNoDuplicateDialogueLines(prompt: string, fallback: AutoStoryboardShot): boolean {
+  const dialogueLines = Array.from(prompt.matchAll(/^\s*台词\s*[：:]\s*(.+?)\s*$/gm), (match) => match[1]);
+  return fallback.dialogueSegments.every((segment) => {
+    const expectedCount = fallback.dialogueSegments.filter((item) => item.text === segment.text).length;
+    const actualCount = dialogueLines.filter((line) => line.includes(segment.text)).length;
+    return actualCount <= expectedCount;
+  });
+}
+
 // 第一层质量保护：检查分镜正文是否具备视频模型需要的完整结构，而不是只判断非空。
 function validatePromptQuality(prompt: string, fallback: AutoStoryboardShot): boolean {
   const compact = prompt.replace(/\s/g, "");
@@ -138,6 +167,7 @@ function validatePromptQuality(prompt: string, fallback: AutoStoryboardShot): bo
   const hasDialogueText = fallback.dialogueSegments.every((segment) =>
     prompt.includes(segment.text),
   );
+  const hasNoDuplicateDialogue = hasNoDuplicateDialogueLines(prompt, fallback);
   return compact.length >= minimumLength
     && hasTiming
     && hasCamera
@@ -146,24 +176,8 @@ function validatePromptQuality(prompt: string, fallback: AutoStoryboardShot): bo
     && hasDialogue
     && hasSfx
     && hasDeclaredCharacter
-    && hasDialogueText;
-}
-
-function mergeDialogueSegments(
-  fallback: AutoStoryboardShot["dialogueSegments"],
-  generated: AutoStoryboardShot["dialogueSegments"],
-): AutoStoryboardShot["dialogueSegments"] {
-  const matched = fallback.map((segment, index) => {
-    const candidate = generated.find((item) =>
-      item.characterName === segment.characterName
-      && (item.text === segment.text || item.text.includes(segment.text) || segment.text.includes(item.text)),
-    ) || generated[index];
-    return candidate || segment;
-  });
-  const extras = generated.filter((item) => !matched.some((segment) =>
-    segment.characterName === item.characterName && segment.text === item.text,
-  ));
-  return [...matched, ...extras];
+    && hasDialogueText
+    && hasNoDuplicateDialogue;
 }
 
 function normalizeGeneratedShot(
@@ -172,6 +186,11 @@ function normalizeGeneratedShot(
   visualMode: "live-action" | "anime",
 ): AutoStoryboardShot {
   const generatedDuration = normalizeShotDuration(value.durationSec, fallback.durationSec);
+  const canonicalDialogueSegments = scaleDialogueSegments(
+    fallback.dialogueSegments,
+    fallback.durationSec,
+    generatedDuration,
+  );
   const scene = {
     ...fallback,
     ...value,
@@ -184,10 +203,8 @@ function normalizeGeneratedShot(
       ...fallback.characterNames,
       ...(Array.isArray(value.characterNames) ? value.characterNames : []),
     ]),
-    dialogueSegments: mergeDialogueSegments(
-      fallback.dialogueSegments,
-      normalizeDialogueSegments(value.dialogueSegments, fallback.dialogueSegments),
-    ),
+    // 台词以剧本解析结果为唯一来源，避免模型改写、补写或重复对白影响后续配音。
+    dialogueSegments: canonicalDialogueSegments,
   };
   const generatedPrompt = typeof value.prompt === "string"
     ? compactStoryboardPrompt(value.prompt)
@@ -195,11 +212,15 @@ function normalizeGeneratedShot(
   const normalized = generatedPrompt && validatePromptQuality(generatedPrompt, fallback)
     ? { ...scene, prompt: generatedPrompt, durationSec: generatedDuration }
     : buildAutoStoryboardPrompt(scene, fallback.durationSec, visualMode);
+  const normalizedSubshots = normalized.prompt === generatedPrompt
+    ? attachCanonicalDialogue(
+      normalizeSubshots(value.subshots, normalized.subshots, normalized.durationSec),
+      canonicalDialogueSegments,
+    )
+    : normalized.subshots;
   return {
     ...normalized,
-    subshots: normalized.prompt === generatedPrompt
-      ? normalizeSubshots(value.subshots, normalized.subshots, normalized.durationSec)
-      : normalized.subshots,
+    subshots: normalizedSubshots,
     imagePrompt: typeof value.imagePrompt === "string" && value.imagePrompt ? value.imagePrompt : normalized.imagePrompt,
     videoPrompt: typeof value.videoPrompt === "string" && value.videoPrompt ? value.videoPrompt : normalized.videoPrompt,
   };
@@ -226,8 +247,13 @@ function buildStoryboardMessages(
 每个 shots 对应一个连续分镜行。durationSec 必须根据该行实际承载的对白、动作、停顿和反应估算，不得默认填写 11 秒，也不得默认填写 15 秒；${MIN_SHOT_DURATION}-${MAX_SHOT_DURATION} 秒仅表示当前视频接口的可用范围，15 秒是单行上限。只有剧情实际超过 15 秒时才拆成同一 sceneNo 的下一镜，未超过时必须合并为一行。
 prompt 只输出简洁的分镜正文，不重复场景时间、出镜人物、人物声音等结构化字段，也不要写“@音频”；简洁只代表去除冗余元数据，不能删减动作、画面、对白和声音细节。正文必须包含连续性、镜头时间段、景别运镜、画面内容、动作时序、台词和音效；画面内容要写清人物空间关系、手部动作、道具位置、镜头焦点和重要表情；动作时序按秒或小时间段展开。characterNames 必须包含剧本声明的全部出场人物，即使没有台词；大型场景需要远景人物、群像或环境人物时可以根据剧情自然补充。dialogueSegments 必须逐条绑定说话角色、原台词和时间，供后续按角色复用音色。${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}${stylePrompt ? `\n全局风格：${stylePrompt}` : ""}${retry ? "\n这是一次质量重试：不得用概括性短句代替动作时序，必须逐项写出可执行的镜头细节。" : ""}`;
   const userPrompt = `待生成场次：\n${scenes.map((scene) => `- 场次${scene.sceneNo} 第${scene.shotIndex || 1}镜（本地边界预估${scene.durationSec}秒，AI可重新估算但不得超过${MAX_SHOT_DURATION}秒）：${scene.sourceText}\n  剧本角色：${scene.characterNames.join("、") || "无"}\n  原始台词：${scene.dialogueSegments.map((item) => `${item.characterName}：${item.text}`).join("；") || "无"}`).join("\n")}\n\n可用角色：${characterNames.join("、") || "无"}\n场景详情：\n${sceneCatalog.filter((item) => sceneNames.includes(item.name)).map((item) => `- ${item.name}：${item.description || "无描述"}`).join("\n") || "无"}\n单行最大时长：${MAX_SHOT_DURATION}秒（上限，不是目标时长）`;
+  const guardedSystemPrompt = [
+    systemPrompt,
+    "每句完整台词只能在一个子镜头的“台词”字段中出现一次，后续镜头只能写承接动作或反应，不得重复整句台词。",
+    AUTO_DIALOGUE_SUBTITLE_RULE,
+  ].join("\n");
   return [
-    { role: "system" as const, content: systemPrompt },
+    { role: "system" as const, content: guardedSystemPrompt },
     { role: "user" as const, content: userPrompt },
   ];
 }

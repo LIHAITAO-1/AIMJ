@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
   compactStoryboardPrompt,
   parseAutoScriptScenes,
@@ -12,6 +13,7 @@ import {
 
 type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
 type ModelKey = "h3" | "seedance-mini" | "seedance-pro";
+type H3Quality = "standard" | "high";
 type ScriptFontSize = 12 | 14 | 16 | 18 | 20;
 type ShotStatus =
   | "idle"
@@ -243,6 +245,7 @@ type StudioProject = {
   inheritPreviousShot: boolean;
   audioProcessingEnabled: boolean;
   visualMode: "live-action" | "anime";
+  h3Quality: H3Quality;
   scriptFontSize: ScriptFontSize;
   updatedAt: string;
 };
@@ -902,6 +905,7 @@ function makeEmptyProject(
     inheritPreviousShot: false,
     audioProcessingEnabled: false,
     visualMode: "live-action",
+    h3Quality: "standard",
     scriptFontSize: DEFAULT_SCRIPT_FONT_SIZE,
     updatedAt: new Date().toISOString(),
   };
@@ -1057,6 +1061,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     inheritPreviousShot: source.inheritPreviousShot === true,
     audioProcessingEnabled: source.audioProcessingEnabled === true,
     visualMode: source.visualMode === "anime" ? "anime" : "live-action",
+    h3Quality: source.h3Quality === "high" ? "high" : "standard",
     scriptFontSize:
       source.scriptFontSize === 14 ||
       source.scriptFontSize === 16 ||
@@ -1126,6 +1131,7 @@ export default function AutoStudio() {
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
   const [audioProcessingEnabled, setAudioProcessingEnabled] = useState(false);
   const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
+  const [h3Quality, setH3Quality] = useState<H3Quality>("standard");
   const [scriptFontSize, setScriptFontSize] =
     useState<ScriptFontSize>(DEFAULT_SCRIPT_FONT_SIZE);
   const [uploadingProjects, setUploadingProjects] = useState<
@@ -1258,6 +1264,7 @@ export default function AutoStudio() {
         );
         setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
         setVisualMode(activeProject.visualMode);
+        setH3Quality(activeProject.h3Quality);
         setScriptFontSize(activeProject.scriptFontSize);
       }
     } catch {
@@ -1311,6 +1318,7 @@ export default function AutoStudio() {
           setInheritPreviousShot(activeProject.inheritPreviousShot);
           setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
           setVisualMode(activeProject.visualMode);
+          setH3Quality(activeProject.h3Quality);
           setScriptFontSize(activeProject.scriptFontSize);
           setNotice("已从服务器恢复剧本");
         }
@@ -1349,6 +1357,7 @@ export default function AutoStudio() {
               inheritPreviousShot,
               audioProcessingEnabled,
               visualMode,
+              h3Quality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
@@ -1383,6 +1392,7 @@ export default function AutoStudio() {
     inheritPreviousShot,
     audioProcessingEnabled,
     visualMode,
+    h3Quality,
     scriptFontSize,
   ]);
 
@@ -1856,6 +1866,7 @@ export default function AutoStudio() {
         : "镜头关系：本镜独立建立首帧，但保持角色和场景设定稳定。",
       "分镜正文：",
       promptBody,
+      AUTO_DIALOGUE_SUBTITLE_RULE,
     ].filter(Boolean).join("\n");
   }
 
@@ -2475,6 +2486,7 @@ export default function AutoStudio() {
             prompt: optimizedH3Prompt,
             duration: Math.min(15, shot.duration),
             videoAspectRatio: ratio,
+            resolution: h3Quality,
             imageUrl: h3FirstFrame?.url,
             startImageUrl: h3FirstFrame?.url,
             referenceImageUrls: h3ExtraReferences
@@ -3417,6 +3429,7 @@ export default function AutoStudio() {
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
     setAudioProcessingEnabled(project.audioProcessingEnabled ?? false);
     setVisualMode(project.visualMode ?? "live-action");
+    setH3Quality(project.h3Quality ?? "standard");
     setScriptFontSize(project.scriptFontSize ?? DEFAULT_SCRIPT_FONT_SIZE);
     setSelectedCharacter(null);
     setSelectedScene(null);
@@ -3445,6 +3458,7 @@ export default function AutoStudio() {
               inheritPreviousShot,
               audioProcessingEnabled,
               visualMode,
+              h3Quality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
@@ -3475,6 +3489,7 @@ export default function AutoStudio() {
               inheritPreviousShot,
               audioProcessingEnabled,
               visualMode,
+              h3Quality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
@@ -4512,6 +4527,20 @@ export default function AutoStudio() {
                       <option>4:3</option>
                     </select>
                   </label>
+                  {model === "h3" && (
+                    <label>
+                      H3 清晰度
+                      <select
+                        value={h3Quality}
+                        onChange={(event) =>
+                          setH3Quality(event.target.value as H3Quality)
+                        }
+                      >
+                        <option value="standard">标准</option>
+                        <option value="high">高清</option>
+                      </select>
+                    </label>
+                  )}
                   <label>
                     默认时长上限
                     <select>
