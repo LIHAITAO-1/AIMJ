@@ -216,15 +216,17 @@ function updateWorkflow(workflow: ComfyWorkflow, input: MiniMaxH3Request, imageN
   // H3 官方开源模型支持 4-15 秒输出，统一在服务端约束请求范围。
   const duration = Math.max(4, Math.min(15, Math.round(input.duration || 4)));
   const aspect = String(input.videoAspectRatio || process.env.MINIMAX_H3_ASPECT_RATIO || "16:9");
+  // 高清档位会提高分辨率，同时增加显存占用和生成耗时。
+  const highQuality = input.resolution === "high";
   const [width, height] = aspect === "9:16"
-    ? [480, 864]
+    ? highQuality ? [720, 1280] : [480, 864]
     : aspect === "4:3"
-      ? [640, 480]
+      ? highQuality ? [960, 720] : [640, 480]
       : aspect === "3:4"
-        ? [480, 640]
+        ? highQuality ? [720, 960] : [480, 640]
         : aspect === "1:1"
-          ? [576, 576]
-          : [864, 480];
+          ? highQuality ? [720, 720] : [576, 576]
+          : highQuality ? [1280, 720] : [864, 480];
 
   if (input.mode === "reference2video") {
     configureReferenceImages(workflow, imageNames);
