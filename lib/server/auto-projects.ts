@@ -8,6 +8,7 @@ export type AutoProjectInput = {
   scenes: unknown[];
   props: unknown[];
   shots: unknown[];
+  analysisTask?: { script: string; startedAt: number };
   model: "h3" | "seedance-mini" | "seedance-pro";
   ratio: string;
   autoDownload: boolean;
@@ -29,6 +30,7 @@ type AutoProjectRow = {
   scenes_json: unknown;
   props_json: unknown;
   shots_json: unknown;
+  analysis_task_json: unknown;
   model: AutoProjectInput["model"];
   ratio: string;
   auto_download: boolean;
@@ -58,12 +60,14 @@ export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
         inherit_previous_shot boolean not null default false,
         audio_processing_enabled boolean not null default false,
         visual_mode text not null default 'live-action',
+        analysis_task_json jsonb,
         created_at timestamptz not null default now(),
         updated_at timestamptz not null default now()
       );
       alter table auto_projects add column if not exists audio_processing_enabled boolean not null default false;
       alter table auto_projects add column if not exists visual_mode text not null default 'live-action';
       alter table auto_projects add column if not exists props_json jsonb not null default '[]'::jsonb;
+      alter table auto_projects add column if not exists analysis_task_json jsonb;
       create index if not exists auto_projects_workspace_idx on auto_projects(workspace_key, updated_at desc);
     `).then(() => undefined).catch((error) => {
       // 初始化失败时允许下一次请求重新连接数据库并创建表。
@@ -91,6 +95,24 @@ function parseJsonArray(value: unknown): unknown[] {
   return [];
 }
 
+function parseAnalysisTask(value: unknown): AutoProjectInput["analysisTask"] {
+  const source = typeof value === "string"
+    ? (() => {
+        try {
+          return JSON.parse(value) as unknown;
+        } catch {
+          return undefined;
+        }
+      })()
+    : value;
+  if (!source || typeof source !== "object") return undefined;
+  const task = source as Partial<NonNullable<AutoProjectInput["analysisTask"]>>;
+  return typeof task.script === "string" && task.script.trim() &&
+    typeof task.startedAt === "number" && Number.isFinite(task.startedAt)
+    ? { script: task.script, startedAt: task.startedAt }
+    : undefined;
+}
+
 function toProject(row: AutoProjectRow): AutoProjectRecord {
   return {
     id: row.id,
@@ -100,6 +122,7 @@ function toProject(row: AutoProjectRow): AutoProjectRecord {
     scenes: parseJsonArray(row.scenes_json),
     props: parseJsonArray(row.props_json),
     shots: parseJsonArray(row.shots_json),
+    analysisTask: parseAnalysisTask(row.analysis_task_json),
     model: row.model === "seedance-mini" || row.model === "seedance-pro" ? row.model : "h3",
     ratio: row.ratio || "9:16",
     autoDownload: row.auto_download,
@@ -126,17 +149,20 @@ export function normalizeAutoProject(value: unknown): AutoProjectInput {
   const scenes = Array.isArray(source.scenes) ? source.scenes.slice(0, 500) : [];
   const props = Array.isArray(source.props) ? source.props.slice(0, 500) : [];
   const shots = Array.isArray(source.shots) ? source.shots.slice(0, 3000) : [];
+  const script = String(source.script || "").slice(0, 5_000_000);
+  const analysisTask = parseAnalysisTask(source.analysisTask);
   const mediaJsonSize = JSON.stringify({ characters, scenes, props, shots }).length;
   if (mediaJsonSize > 30_000_000) throw new Error("AUTO_PROJECT_TOO_LARGE");
 
   return {
     id,
     title: String(source.title || "未命名剧本").slice(0, 200),
-    script: String(source.script || "").slice(0, 5_000_000),
+    script,
     characters,
     scenes,
     props,
     shots,
+    analysisTask,
     model: source.model === "seedance-mini" || source.model === "seedance-pro" ? source.model : "h3",
     ratio: String(source.ratio || "9:16").slice(0, 20),
     autoDownload: source.autoDownload !== false,
@@ -151,7 +177,7 @@ export async function listAutoProjects(pool: Pool, workspaceKey: string): Promis
   await ensureAutoProjectSchema(pool);
   const key = normalizeKey(workspaceKey);
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, script, characters_json, scenes_json, props_json, shots_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
+    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
     [key],
   );
   return result.rows.map(toProject);
@@ -170,8 +196,8 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
       `
         insert into auto_projects (
           id, workspace_key, title, script, characters_json, scenes_json, props_json, shots_json,
-          model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at
-        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13,$14,now())
+          analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at
+        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,now())
         on conflict (id) do update set
           title = excluded.title,
           script = excluded.script,
@@ -179,6 +205,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
           scenes_json = excluded.scenes_json,
           props_json = excluded.props_json,
           shots_json = excluded.shots_json,
+          analysis_task_json = excluded.analysis_task_json,
           model = excluded.model,
           ratio = excluded.ratio,
           auto_download = excluded.auto_download,
@@ -196,6 +223,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
         JSON.stringify(project.scenes),
         JSON.stringify(project.props),
         JSON.stringify(project.shots),
+        project.analysisTask ? JSON.stringify(project.analysisTask) : null,
         project.model,
         project.ratio,
         project.autoDownload,
@@ -213,7 +241,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
   }
 
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, script, characters_json, scenes_json, props_json, shots_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at from auto_projects where id = $1 and workspace_key = $2",
+    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at from auto_projects where id = $1 and workspace_key = $2",
     [project.id, key],
   );
   if (!result.rows[0]) throw new Error("AUTO_PROJECT_NOT_FOUND");

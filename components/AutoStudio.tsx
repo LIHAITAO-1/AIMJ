@@ -33,6 +33,11 @@ type PendingImageTask = {
   startedAt: number;
 };
 
+type PendingAnalysisTask = {
+  script: string;
+  startedAt: number;
+};
+
 type Character = {
   id: string;
   name: string;
@@ -140,6 +145,20 @@ function normalizeImageTask(value: unknown): PendingImageTask | undefined {
   };
 }
 
+function normalizeAnalysisTask(value: unknown): PendingAnalysisTask | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const item = value as Partial<PendingAnalysisTask>;
+  if (
+    typeof item.script !== "string" ||
+    !item.script.trim() ||
+    typeof item.startedAt !== "number" ||
+    !Number.isFinite(item.startedAt)
+  ) {
+    return undefined;
+  }
+  return { script: item.script, startedAt: item.startedAt };
+}
+
 function isUsableCharacterReference(value?: string): boolean {
   const source = value?.trim() || "";
   if (!source) return false;
@@ -239,7 +258,7 @@ type StudioProject = {
   scenes: Scene[];
   props: Prop[];
   shots: Shot[];
-  analysisScript?: string;
+  analysisTask?: PendingAnalysisTask;
   model: ModelKey;
   ratio: string;
   autoDownload: boolean;
@@ -252,6 +271,15 @@ type StudioProject = {
 };
 
 const DEFAULT_SCRIPT_FONT_SIZE: ScriptFontSize = 12;
+
+function persistProjectsLocally(projects: StudioProject[], activeProjectId: string) {
+  try {
+    window.localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(projects));
+    window.localStorage.setItem(`${PROJECT_STORAGE_KEY}:active`, activeProjectId);
+  } catch {
+    // 自动保存仍会继续尝试，缓存空间不足时由页面统一提示。
+  }
+}
 
 type LoadingImageProps = {
   src?: string;
@@ -375,6 +403,7 @@ function LoadingVideo({ src }: LoadingVideoProps) {
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
+const ANALYSIS_TASK_TIMEOUT_MS = 2 * 60 * 1000;
 // 视频任务每 3.5 秒查询一次，最长按任务创建时间等待 24 小时。
 const VIDEO_POLL_INTERVAL_MS = 3_500;
 const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
@@ -1050,16 +1079,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     scenes,
     props,
     shots,
-    analysisScript:
-      typeof source.analysisScript === "string"
-        ? source.analysisScript
-        : typeof source.script === "string" &&
-            Boolean(source.script.trim()) &&
-            characters.length > 0 &&
-            scenes.length > 0 &&
-            shots.length > 0
-          ? source.script.trim()
-          : undefined,
+    analysisTask: normalizeAnalysisTask(source.analysisTask),
     model:
       source.model === "seedance-mini" || source.model === "seedance-pro"
         ? source.model
@@ -1302,13 +1322,36 @@ export default function AutoStudio() {
           : null;
         if (!response.ok || !remoteRows)
           throw new Error(String(data.error || "数据库暂不可用"));
+        const localProjects = (() => {
+          try {
+            const saved = window.localStorage.getItem(PROJECT_STORAGE_KEY);
+            const parsed: unknown = saved ? JSON.parse(saved) : [];
+            return Array.isArray(parsed)
+              ? parsed
+                  .map((project, index) => normalizeProject(project, index))
+                  .filter((project): project is StudioProject => Boolean(project))
+              : [];
+          } catch {
+            return [];
+          }
+        })();
+        const localProjectMap = new Map(
+          localProjects.map((project) => [project.id, project]),
+        );
         const remoteProjects = remoteRows
           .map((project: unknown, index: number) =>
             normalizeProject(project, index),
           )
           .filter((project: StudioProject | null): project is StudioProject =>
             Boolean(project),
-          );
+          )
+          .map((project) => {
+            const localProject = localProjectMap.get(project.id);
+            return localProject &&
+              Date.parse(localProject.updatedAt) >= Date.parse(project.updatedAt)
+              ? { ...project, analysisTask: localProject.analysisTask }
+              : project;
+          });
         if (!cancelled && remoteProjects.length) {
           const savedActiveId =
             window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) || "";
@@ -1459,8 +1502,12 @@ export default function AutoStudio() {
     (shot) => shot.status === "processing" || shot.status === "queued",
   ).length;
   const activeProject = projects.find((project) => project.id === activeProjectId);
-  const analysisCompleted = Boolean(script.trim()) &&
-    activeProject?.analysisScript === script.trim();
+  const analysisTask = activeProject?.analysisTask;
+  const analysisPending = Boolean(
+    analysisTask &&
+      analysisTask.script === script.trim() &&
+      Date.now() - analysisTask.startedAt < ANALYSIS_TASK_TIMEOUT_MS,
+  );
   const hasPendingCharacterImageTask = characters.some((character) =>
     Boolean(character.imageTask),
   );
@@ -1468,46 +1515,94 @@ export default function AutoStudio() {
   const hasPendingPropImageTask = props.some((prop) => Boolean(prop.imageTask));
   const hasPendingVideoTask = activeCount > 0;
 
+  useEffect(() => {
+    if (!analysisTask) return;
+    const remaining = analysisTask.startedAt + ANALYSIS_TASK_TIMEOUT_MS - Date.now();
+    if (remaining <= 0) {
+      setProjects((current) => current.map((project) =>
+        project.id === activeProjectId &&
+        project.analysisTask?.startedAt === analysisTask.startedAt
+          ? { ...project, analysisTask: undefined, updatedAt: new Date().toISOString() }
+          : project,
+      ));
+      if (isCurrentProject(activeProjectId))
+        setNotice("上次识别未完成，请重新识别");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setProjects((current) => current.map((project) =>
+        project.id === activeProjectId &&
+        project.analysisTask?.startedAt === analysisTask.startedAt
+          ? { ...project, analysisTask: undefined, updatedAt: new Date().toISOString() }
+          : project,
+      ));
+      if (isCurrentProject(activeProjectId))
+        setNotice("上次识别未完成，请重新识别");
+    }, remaining);
+    return () => window.clearTimeout(timer);
+  }, [activeProjectId, analysisTask]);
+
   // 解析请求绑定发起它的剧本，切换剧本后结果仍写回原项目，避免串项目覆盖。
   function commitProjectScript(projectId: string, nextScript: string, nextTitle: string) {
-    setProjects((current) =>
-      current.map((project) =>
+    setProjects((current) => {
+      const next = current.map((project) =>
         project.id === projectId
           ? {
               ...project,
               script: nextScript,
               title: nextTitle,
-              analysisScript: undefined,
+              analysisTask: undefined,
               updatedAt: new Date().toISOString(),
             }
           : project,
-      ),
-    );
+      );
+      persistProjectsLocally(next, activeProjectIdRef.current);
+      return next;
+    });
     if (!isCurrentProject(projectId)) return;
     setScript(nextScript);
     setTitle(nextTitle);
   }
 
+  function updateProjectAnalysisTask(
+    projectId: string,
+    analysisTask: PendingAnalysisTask | undefined,
+    expectedStartedAt?: number,
+  ) {
+    setProjects((current) => {
+      const next = current.map((project) =>
+      project.id === projectId &&
+      (expectedStartedAt === undefined || project.analysisTask?.startedAt === expectedStartedAt)
+        ? { ...project, analysisTask, updatedAt: new Date().toISOString() }
+        : project,
+      );
+      persistProjectsLocally(next, activeProjectIdRef.current);
+      return next;
+    });
+  }
+
   function updateScriptInput(nextScript: string) {
     // 修改正文后允许基于新内容重新识别，避免沿用旧剧本的识别结果。
-    setProjects((current) =>
-      current.map((project) =>
+    analysisRequestIds.current.delete(activeProjectId);
+    setProjects((current) => {
+      const next = current.map((project) =>
         project.id === activeProjectId
           ? {
               ...project,
               script: nextScript,
-              analysisScript: undefined,
+              analysisTask: undefined,
               updatedAt: new Date().toISOString(),
             }
           : project,
-      ),
-    );
+      );
+      persistProjectsLocally(next, activeProjectIdRef.current);
+      return next;
+    });
     setScript(nextScript);
   }
 
   function commitProjectAnalysis(
     projectId: string,
-    analyzedScript: string,
     nextCharacters: Character[],
     nextScenes: Scene[],
     nextProps: Prop[],
@@ -1522,7 +1617,7 @@ export default function AutoStudio() {
               scenes: nextScenes,
               props: nextProps,
               shots: nextShots,
-              analysisScript: analyzedScript,
+              analysisTask: undefined,
               updatedAt: new Date().toISOString(),
             }
           : project,
@@ -1579,15 +1674,18 @@ export default function AutoStudio() {
       setError("请先上传或粘贴剧本");
       return;
     }
+    const pendingTask = projects.find((project) => project.id === projectId)?.analysisTask;
     if (
-      projects.find((project) => project.id === projectId)?.analysisScript ===
-      scriptSnapshot
+      pendingTask?.script === scriptSnapshot &&
+      Date.now() - pendingTask.startedAt < ANALYSIS_TASK_TIMEOUT_MS
     ) {
-      setNotice("当前剧本已完成识别，修改正文后可重新识别");
+      setNotice("当前剧本正在识别，请稍候");
       return;
     }
     const requestId = `${projectId}:${Date.now()}:${Math.random()}`;
+    const startedAt = Date.now();
     analysisRequestIds.current.set(projectId, requestId);
+    updateProjectAnalysisTask(projectId, { script: scriptSnapshot, startedAt });
     setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
     setError("");
     try {
@@ -1761,7 +1859,6 @@ export default function AutoStudio() {
       const resultShots = enrichedShots.length ? enrichedShots : nextShots;
       commitProjectAnalysis(
         projectId,
-        scriptSnapshot,
         sourceCharacters,
         sourceScenes,
         sourceProps,
@@ -1783,7 +1880,6 @@ export default function AutoStudio() {
       );
       commitProjectAnalysis(
         projectId,
-        scriptSnapshot,
         fallback.characters,
         fallback.scenes,
         fallback.props,
@@ -1798,6 +1894,7 @@ export default function AutoStudio() {
     } finally {
       if (analysisRequestIds.current.get(projectId) === requestId) {
         analysisRequestIds.current.delete(projectId);
+        updateProjectAnalysisTask(projectId, undefined, startedAt);
         setAnalyzingProjects((current) => {
           const next = { ...current };
           delete next[projectId];
@@ -3951,18 +4048,16 @@ export default function AutoStudio() {
                     className="auto-primary-button"
                     disabled={
                       Boolean(analyzingProjects[activeProjectId]) ||
-                      analysisCompleted ||
+                      analysisPending ||
                       !script.trim()
                     }
                     onClick={() => void analyzeScript()}
                   >
-                    {analyzingProjects[activeProjectId] ? (
+                    {analyzingProjects[activeProjectId] || analysisPending ? (
                       <>
                         <span className="auto-button-spinner" aria-hidden="true" />
                         AI 识别中...
                       </>
-                    ) : analysisCompleted ? (
-                      "已完成识别"
                     ) : (
                       "✦ 识别角色与场景"
                     )}
