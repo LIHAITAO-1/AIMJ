@@ -239,6 +239,7 @@ type StudioProject = {
   scenes: Scene[];
   props: Prop[];
   shots: Shot[];
+  analysisScript?: string;
   model: ModelKey;
   ratio: string;
   autoDownload: boolean;
@@ -1049,6 +1050,16 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     scenes,
     props,
     shots,
+    analysisScript:
+      typeof source.analysisScript === "string"
+        ? source.analysisScript
+        : typeof source.script === "string" &&
+            Boolean(source.script.trim()) &&
+            characters.length > 0 &&
+            scenes.length > 0 &&
+            shots.length > 0
+          ? source.script.trim()
+          : undefined,
     model:
       source.model === "seedance-mini" || source.model === "seedance-pro"
         ? source.model
@@ -1447,6 +1458,15 @@ export default function AutoStudio() {
   const activeCount = renderShots.filter(
     (shot) => shot.status === "processing" || shot.status === "queued",
   ).length;
+  const activeProject = projects.find((project) => project.id === activeProjectId);
+  const analysisCompleted = Boolean(script.trim()) &&
+    activeProject?.analysisScript === script.trim();
+  const hasPendingCharacterImageTask = characters.some((character) =>
+    Boolean(character.imageTask),
+  );
+  const hasPendingSceneImageTask = scenes.some((scene) => Boolean(scene.imageTask));
+  const hasPendingPropImageTask = props.some((prop) => Boolean(prop.imageTask));
+  const hasPendingVideoTask = activeCount > 0;
 
   // 解析请求绑定发起它的剧本，切换剧本后结果仍写回原项目，避免串项目覆盖。
   function commitProjectScript(projectId: string, nextScript: string, nextTitle: string) {
@@ -1457,6 +1477,7 @@ export default function AutoStudio() {
               ...project,
               script: nextScript,
               title: nextTitle,
+              analysisScript: undefined,
               updatedAt: new Date().toISOString(),
             }
           : project,
@@ -1467,8 +1488,26 @@ export default function AutoStudio() {
     setTitle(nextTitle);
   }
 
+  function updateScriptInput(nextScript: string) {
+    // 修改正文后允许基于新内容重新识别，避免沿用旧剧本的识别结果。
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === activeProjectId
+          ? {
+              ...project,
+              script: nextScript,
+              analysisScript: undefined,
+              updatedAt: new Date().toISOString(),
+            }
+          : project,
+      ),
+    );
+    setScript(nextScript);
+  }
+
   function commitProjectAnalysis(
     projectId: string,
+    analyzedScript: string,
     nextCharacters: Character[],
     nextScenes: Scene[],
     nextProps: Prop[],
@@ -1483,6 +1522,7 @@ export default function AutoStudio() {
               scenes: nextScenes,
               props: nextProps,
               shots: nextShots,
+              analysisScript: analyzedScript,
               updatedAt: new Date().toISOString(),
             }
           : project,
@@ -1537,6 +1577,13 @@ export default function AutoStudio() {
     const scriptSnapshot = script.trim();
     if (!scriptSnapshot) {
       setError("请先上传或粘贴剧本");
+      return;
+    }
+    if (
+      projects.find((project) => project.id === projectId)?.analysisScript ===
+      scriptSnapshot
+    ) {
+      setNotice("当前剧本已完成识别，修改正文后可重新识别");
       return;
     }
     const requestId = `${projectId}:${Date.now()}:${Math.random()}`;
@@ -1714,6 +1761,7 @@ export default function AutoStudio() {
       const resultShots = enrichedShots.length ? enrichedShots : nextShots;
       commitProjectAnalysis(
         projectId,
+        scriptSnapshot,
         sourceCharacters,
         sourceScenes,
         sourceProps,
@@ -1735,6 +1783,7 @@ export default function AutoStudio() {
       );
       commitProjectAnalysis(
         projectId,
+        scriptSnapshot,
         fallback.characters,
         fallback.scenes,
         fallback.props,
@@ -3041,6 +3090,20 @@ export default function AutoStudio() {
     return true;
   }
 
+  function hasPendingImageTask(
+    projectId: string,
+    kind: "character" | "scene" | "prop",
+    id: string,
+  ): boolean {
+    const project = projects.find((item) => item.id === projectId);
+    const items = kind === "character"
+      ? project?.characters
+      : kind === "scene"
+        ? project?.scenes
+        : project?.props;
+    return Boolean(items?.find((item) => item.id === id)?.imageTask);
+  }
+
   function stopImageGeneration(key: string) {
     imageGeneratingKeys.current.delete(key);
     setImageGenerating((current) => {
@@ -3116,6 +3179,7 @@ export default function AutoStudio() {
       return false;
     }
     const projectId = activeProjectId;
+    if (hasPendingImageTask(projectId, "character", character.id)) return false;
     const generationKey = `${projectId}:character:${character.id}`;
     if (!startImageGeneration(generationKey, "character-sheet")) return false;
     const source = [character.referenceImage, character.image].find(
@@ -3160,6 +3224,7 @@ export default function AutoStudio() {
   ): Promise<boolean> {
     if (!character) return false;
     const projectId = activeProjectId;
+    if (hasPendingImageTask(projectId, "character", character.id)) return false;
     const generationKey = `${projectId}:character:${character.id}`;
     if (!startImageGeneration(generationKey, "character-text")) return false;
     if (!options.silent && isCurrentProject(projectId)) setError("");
@@ -3197,6 +3262,7 @@ export default function AutoStudio() {
   ): Promise<boolean> {
     if (!scene) return false;
     const projectId = activeProjectId;
+    if (hasPendingImageTask(projectId, "scene", scene.id)) return false;
     const generationKey = `${projectId}:scene:${scene.id}`;
     if (!startImageGeneration(generationKey, "scene")) return false;
     if (!options.silent && isCurrentProject(projectId)) setError("");
@@ -3234,6 +3300,7 @@ export default function AutoStudio() {
   ): Promise<boolean> {
     if (!prop) return false;
     const projectId = activeProjectId;
+    if (hasPendingImageTask(projectId, "prop", prop.id)) return false;
     const generationKey = `${projectId}:prop:${prop.id}`;
     if (!startImageGeneration(generationKey, "prop")) return false;
     if (!options.silent && isCurrentProject(projectId)) setError("");
@@ -3264,7 +3331,7 @@ export default function AutoStudio() {
   async function generateAllCharacterImages() {
     if (characterBatchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
-    const targets = characters.slice();
+    const targets = characters.filter((character) => !character.imageTask);
     if (!targets.length) {
       setNotice("当前没有可生成的角色");
       return;
@@ -3293,6 +3360,7 @@ export default function AutoStudio() {
     const projectId = activeProjectIdRef.current;
     const targets = characters.filter((character) =>
       !isGroupCharacter(character) &&
+      !character.imageTask &&
       [character.referenceImage, character.image].some(isUsableCharacterReference),
     );
     const groupCount = characters.filter(isGroupCharacter).length;
@@ -3336,7 +3404,7 @@ export default function AutoStudio() {
   async function generateAllSceneImages() {
     if (sceneBatchRunningRef.current) return;
     const projectId = activeProjectIdRef.current;
-    const targets = scenes.slice();
+    const targets = scenes.filter((scene) => !scene.imageTask);
     if (!targets.length) {
       setNotice("当前没有可生成的场景");
       return;
@@ -3360,7 +3428,7 @@ export default function AutoStudio() {
   async function generateAllPropImages() {
     if (propBatchRunningRef.current) return;
     const projectId = activeProjectIdRef.current;
-    const targets = props.slice();
+    const targets = props.filter((prop) => !prop.imageTask);
     if (!targets.length) {
       setNotice("当前没有可生成的道具");
       return;
@@ -3661,7 +3729,10 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={Boolean(characterBatchAction)}
+                    disabled={
+                      Boolean(characterBatchAction) ||
+                      hasPendingCharacterImageTask
+                    }
                     onClick={() => void generateAllCharacterImages()}
                   >
                     {characterBatchAction === "character-text" ? (
@@ -3676,7 +3747,10 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={Boolean(characterBatchAction)}
+                    disabled={
+                      Boolean(characterBatchAction) ||
+                      hasPendingCharacterImageTask
+                    }
                     onClick={() => void generateAllCharacterSheets()}
                   >
                     {characterBatchAction === "character-sheet" ? (
@@ -3711,7 +3785,7 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={sceneBatchRunning}
+                    disabled={sceneBatchRunning || hasPendingSceneImageTask}
                     onClick={() => void generateAllSceneImages()}
                   >
                     {sceneBatchRunning ? (
@@ -3743,7 +3817,7 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={propBatchRunning}
+                    disabled={propBatchRunning || hasPendingPropImageTask}
                     onClick={() => void generateAllPropImages()}
                   >
                     {propBatchRunning ? (
@@ -3777,7 +3851,7 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-primary-button"
-                    disabled={Boolean(batchAction || downloadAllRunning)}
+                    disabled={Boolean(batchAction || downloadAllRunning || hasPendingVideoTask)}
                     onClick={() => void generateAll()}
                   >
                     {batchAction === "generate" ? "生成中..." : "▶ 全部生成"}
@@ -3785,7 +3859,7 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={Boolean(batchAction || downloadAllRunning)}
+                    disabled={Boolean(batchAction || downloadAllRunning || hasPendingVideoTask)}
                     onClick={() => void regenerateAll()}
                   >
                     {batchAction === "regenerate"
@@ -3867,7 +3941,7 @@ export default function AutoStudio() {
                   className="auto-script-textarea"
                   style={{ fontSize: `${scriptFontSize}px` }}
                   value={script}
-                  onChange={(event) => setScript(event.target.value)}
+                  onChange={(event) => updateScriptInput(event.target.value)}
                   placeholder="在这里粘贴剧本内容..."
                 />
                 <div className="auto-panel-footer">
@@ -3875,7 +3949,11 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-primary-button"
-                    disabled={Boolean(analyzingProjects[activeProjectId]) || !script.trim()}
+                    disabled={
+                      Boolean(analyzingProjects[activeProjectId]) ||
+                      analysisCompleted ||
+                      !script.trim()
+                    }
                     onClick={() => void analyzeScript()}
                   >
                     {analyzingProjects[activeProjectId] ? (
@@ -3883,6 +3961,8 @@ export default function AutoStudio() {
                         <span className="auto-button-spinner" aria-hidden="true" />
                         AI 识别中...
                       </>
+                    ) : analysisCompleted ? (
+                      "已完成识别"
                     ) : (
                       "✦ 识别角色与场景"
                     )}
@@ -4790,7 +4870,7 @@ export default function AutoStudio() {
                   className="auto-primary-button"
                   disabled={Boolean(
                     imageGenerating[`${activeProjectId}:prop:${selectedProp.id}`],
-                  )}
+                  ) || Boolean(selectedProp.imageTask)}
                   onClick={() => void generatePropImage()}
                 >
                   {imageGenerating[
@@ -5016,6 +5096,7 @@ export default function AutoStudio() {
                         `${activeProjectId}:character:${selectedCharacter.id}`
                       ],
                     ) ||
+                    Boolean(selectedCharacter.imageTask) ||
                     ![
                       selectedCharacter.referenceImage,
                       selectedCharacter.image,
@@ -5044,7 +5125,7 @@ export default function AutoStudio() {
                     imageGenerating[
                       `${activeProjectId}:character:${selectedCharacter.id}`
                     ],
-                  )}
+                  ) || Boolean(selectedCharacter.imageTask)}
                   onClick={() => void generateCharacterTextImage()}
                 >
                   {imageGenerating[
@@ -5222,7 +5303,7 @@ export default function AutoStudio() {
                   className="auto-primary-button"
                   disabled={Boolean(
                     imageGenerating[`${activeProjectId}:scene:${selectedScene.id}`],
-                  )}
+                  ) || Boolean(selectedScene.imageTask)}
                   onClick={() => void generateSceneImage()}
                 >
                   {imageGenerating[
