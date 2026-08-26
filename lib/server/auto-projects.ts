@@ -8,7 +8,12 @@ export type AutoProjectInput = {
   scenes: unknown[];
   props: unknown[];
   shots: unknown[];
-  analysisTask?: { script: string; startedAt: number };
+  analysisTask?: {
+    id: string;
+    script: string;
+    startedAt: number;
+    visualMode: "live-action" | "anime";
+  };
   model: "h3" | "seedance-mini" | "seedance-pro";
   ratio: string;
   autoDownload: boolean;
@@ -107,9 +112,15 @@ function parseAnalysisTask(value: unknown): AutoProjectInput["analysisTask"] {
     : value;
   if (!source || typeof source !== "object") return undefined;
   const task = source as Partial<NonNullable<AutoProjectInput["analysisTask"]>>;
-  return typeof task.script === "string" && task.script.trim() &&
+  return typeof task.id === "string" && /^[A-Za-z0-9-]{20,80}$/.test(task.id) &&
+    typeof task.script === "string" && task.script.trim() &&
     typeof task.startedAt === "number" && Number.isFinite(task.startedAt)
-    ? { script: task.script, startedAt: task.startedAt }
+    ? {
+        id: task.id,
+        script: task.script,
+        startedAt: task.startedAt,
+        visualMode: task.visualMode === "anime" ? "anime" : "live-action",
+      }
     : undefined;
 }
 

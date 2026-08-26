@@ -34,8 +34,10 @@ type PendingImageTask = {
 };
 
 type PendingAnalysisTask = {
+  id: string;
   script: string;
   startedAt: number;
+  visualMode: "live-action" | "anime";
 };
 
 type Character = {
@@ -149,6 +151,8 @@ function normalizeAnalysisTask(value: unknown): PendingAnalysisTask | undefined 
   if (!value || typeof value !== "object") return undefined;
   const item = value as Partial<PendingAnalysisTask>;
   if (
+    typeof item.id !== "string" ||
+    !/^[A-Za-z0-9-]{20,80}$/.test(item.id) ||
     typeof item.script !== "string" ||
     !item.script.trim() ||
     typeof item.startedAt !== "number" ||
@@ -156,7 +160,12 @@ function normalizeAnalysisTask(value: unknown): PendingAnalysisTask | undefined 
   ) {
     return undefined;
   }
-  return { script: item.script, startedAt: item.startedAt };
+  return {
+    id: item.id,
+    script: item.script,
+    startedAt: item.startedAt,
+    visualMode: item.visualMode === "anime" ? "anime" : "live-action",
+  };
 }
 
 function isUsableCharacterReference(value?: string): boolean {
@@ -403,6 +412,7 @@ function LoadingVideo({ src }: LoadingVideoProps) {
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
+// 仅用于兼容旧版前端残留代码；实际任务超时与恢复由服务端租约控制。
 const ANALYSIS_TASK_TIMEOUT_MS = 2 * 60 * 1000;
 // 视频任务每 3.5 秒查询一次，最长按任务创建时间等待 24 小时。
 const VIDEO_POLL_INTERVAL_MS = 3_500;
@@ -1184,6 +1194,7 @@ export default function AutoStudio() {
   const charactersRef = useRef<Character[]>(characters);
   // 让异步视频批处理始终读取最新的角色音色资产。
   charactersRef.current = characters;
+  const analysisTaskPollers = useRef(new Set<string>());
   const analysisRequestIds = useRef(new Map<string, string>());
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
@@ -1505,8 +1516,7 @@ export default function AutoStudio() {
   const analysisTask = activeProject?.analysisTask;
   const analysisPending = Boolean(
     analysisTask &&
-      analysisTask.script === script.trim() &&
-      Date.now() - analysisTask.startedAt < ANALYSIS_TASK_TIMEOUT_MS,
+      analysisTask.script === script.trim(),
   );
   const hasPendingCharacterImageTask = characters.some((character) =>
     Boolean(character.imageTask),
@@ -1516,31 +1526,11 @@ export default function AutoStudio() {
   const hasPendingVideoTask = activeCount > 0;
 
   useEffect(() => {
-    if (!analysisTask) return;
-    const remaining = analysisTask.startedAt + ANALYSIS_TASK_TIMEOUT_MS - Date.now();
-    if (remaining <= 0) {
-      setProjects((current) => current.map((project) =>
-        project.id === activeProjectId &&
-        project.analysisTask?.startedAt === analysisTask.startedAt
-          ? { ...project, analysisTask: undefined, updatedAt: new Date().toISOString() }
-          : project,
-      ));
-      if (isCurrentProject(activeProjectId))
-        setNotice("上次识别未完成，请重新识别");
-      return;
+    if (!remoteHydrated || !workspaceKey) return;
+    for (const project of projects) {
+      if (project.analysisTask) void resumeAnalysisTask(project.id, project.analysisTask);
     }
-    const timer = window.setTimeout(() => {
-      setProjects((current) => current.map((project) =>
-        project.id === activeProjectId &&
-        project.analysisTask?.startedAt === analysisTask.startedAt
-          ? { ...project, analysisTask: undefined, updatedAt: new Date().toISOString() }
-          : project,
-      ));
-      if (isCurrentProject(activeProjectId))
-        setNotice("上次识别未完成，请重新识别");
-    }, remaining);
-    return () => window.clearTimeout(timer);
-  }, [activeProjectId, analysisTask]);
+  }, [projects, remoteHydrated, workspaceKey]);
 
   // 解析请求绑定发起它的剧本，切换剧本后结果仍写回原项目，避免串项目覆盖。
   function commitProjectScript(projectId: string, nextScript: string, nextTitle: string) {
@@ -1667,7 +1657,222 @@ export default function AutoStudio() {
     }
   }
 
+  async function applyAnalysisResult(
+    projectId: string,
+    task: PendingAnalysisTask,
+    entityData: Record<string, unknown>,
+    generatedShots: GeneratedStoryboardShot[],
+  ) {
+    const project = projects.find((item) => item.id === projectId);
+    if (!project || project.analysisTask?.id !== task.id) return;
+
+    const fallback = fallbackEntities(task.script);
+    const nextCharacters: Character[] = (Array.isArray(entityData.characters) ? entityData.characters : []).map(
+      (value, index) => {
+        const item = value as Partial<Character> & { ageGroup?: string };
+        return {
+          id: characterSeed.find((seed) => seed.name === item.name)?.id || `character-${index}-${item.name || "unnamed"}`,
+          name: String(item.name || "未命名角色"),
+          gender: String(item.gender || "未知"),
+          age: String(item.ageGroup || "未知"),
+          characterType: item.characterType === "group" ? "group" : "individual",
+          role: "剧本角色",
+          description: String(item.description || "请补充角色外貌与服装设定。"),
+          backstory: String(item.backstory || ""),
+          image: characterSeed[index % characterSeed.length].image,
+        };
+      },
+    );
+    const nextScenes: Scene[] = (Array.isArray(entityData.scenes) ? entityData.scenes : []).map(
+      (value, index) => {
+        const item = value as Partial<Scene>;
+        return {
+          id: sceneSeed.find((seed) => seed.name === item.name)?.id || `scene-${index}-${item.name || "unnamed"}`,
+          name: String(item.name || "未命名场景"),
+          time: "日 / 夜",
+          description: String(item.description || "请补充场景、光线与材质设定。"),
+          image: sceneSeed[index % sceneSeed.length].image,
+        };
+      },
+    );
+    const nextProps: Prop[] = (Array.isArray(entityData.props) ? entityData.props : []).map(
+      (value, index) => {
+        const item = value as Partial<Prop>;
+        return {
+          id: `prop-${index}-${item.name || "unnamed"}`,
+          name: String(item.name || "未命名道具"),
+          description: String(item.description || "保持道具材质、颜色、尺寸和状态前后一致。"),
+          image: "/styles/illustration/02.jpg",
+          style: DEFAULT_IMAGE_STYLE,
+        };
+      },
+    );
+    const sourceCharacters = nextCharacters.length ? nextCharacters : fallback.characters;
+    const sourceScenes = nextScenes.length ? nextScenes : fallback.scenes;
+    // 保留同名道具的用户编辑和已生成参考图，避免识别结果覆盖资产。
+    const sourceProps = Array.from(
+      new Map([...project.props, ...(nextProps.length ? nextProps : fallback.props)].map((prop) => [prop.name, prop])).values(),
+    );
+    const nextShots = scriptShotsFromText(task.script, sourceCharacters, sourceScenes, task.visualMode, sourceProps);
+    let cameraDescriptionReady = false;
+    const enrichedShots = generatedShots.length
+      ? nextShots.map((shot, index) => {
+          const matched = generatedShots.find((item) =>
+            item.sceneNo === shot.sceneNo && Number(item.shotIndex || 0) === Number(shot.shotIndex || 0),
+          ) || generatedShots[index];
+          if (!matched) return shot;
+          const camera = generatedCameraDescription(matched);
+          if (camera) cameraDescriptionReady = true;
+          const sceneName = sourceScenes.find((scene) => scene.id === shot.sceneId)?.name || "未命名场景";
+          const generatedDuration = Number(matched.durationSec);
+          const shotDuration = Number.isFinite(generatedDuration) ? Math.max(4, Math.min(15, Math.round(generatedDuration))) : shot.duration;
+          const fallbackScene = {
+            sceneNo: shot.sceneNo,
+            shotIndex: shot.shotIndex,
+            shotCount: shot.shotCount,
+            time: shot.time,
+            sceneName,
+            sourceText: shot.story,
+            characterNames: shot.characterIds.map((id) => sourceCharacters.find((character) => character.id === id)?.name || "").filter(Boolean),
+            dialogueSegments: shot.dialogueSegments || [],
+            beats: [],
+            estimatedDurationSec: shotDuration,
+          };
+          const fallbackPrompt = buildAutoStoryboardPrompt(fallbackScene, shotDuration, task.visualMode);
+          const names = matched.characterNames?.length ? matched.characterNames : fallbackScene.characterNames;
+          const characterIds = Array.from(new Set([
+            ...shot.characterIds,
+            ...names.flatMap((name) => sourceCharacters.filter((character) => character.name === name).map((character) => character.id)),
+          ]));
+          return {
+            ...shot,
+            characterIds,
+            story: matched.sourceText || shot.story,
+            prompt: matched.prompt || fallbackPrompt.prompt,
+            camera,
+            duration: shotDuration,
+            subshots: matched.subshots || fallbackPrompt.subshots,
+            dialogueSegments: matched.dialogueSegments || shot.dialogueSegments || [],
+          };
+        })
+      : nextShots;
+    const resultShots = enrichedShots.length ? enrichedShots : nextShots;
+    commitProjectAnalysis(projectId, sourceCharacters, sourceScenes, sourceProps, resultShots);
+    if (!isCurrentProject(projectId)) return;
+    setNotice(`识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${resultShots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由 DeepSeek 补充" : ""}`);
+    setTab("storyboard");
+  }
+
+  async function resumeAnalysisTask(projectId: string, task: PendingAnalysisTask) {
+    if (!workspaceKey || analysisTaskPollers.current.has(task.id)) return;
+    analysisTaskPollers.current.add(task.id);
+    setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
+    try {
+      // 即使创建接口的内部执行请求因服务器重启丢失，刷新后的页面也会安全地重新领取同一任务。
+      void fetch("/api/auto/analysis/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceKey, taskId: task.id }),
+      });
+      for (;;) {
+        const response = await fetch(`/api/auto/analysis/result?workspaceKey=${encodeURIComponent(workspaceKey)}&taskId=${encodeURIComponent(task.id)}`);
+        const data = await response.json() as {
+          ok?: boolean;
+          error?: string;
+          task?: { status?: string; result?: { entities?: Record<string, unknown>; shots?: GeneratedStoryboardShot[] }; error?: string };
+        };
+        if (!response.ok || !data.ok || !data.task) throw new Error(data.error || "读取识别任务失败");
+        if (data.task.status === "ready" && data.task.result?.entities) {
+          await applyAnalysisResult(projectId, task, data.task.result.entities, Array.isArray(data.task.result.shots) ? data.task.result.shots : []);
+          return;
+        }
+        if (data.task.status === "failed") {
+          updateProjectAnalysisTask(projectId, undefined, task.startedAt);
+          if (isCurrentProject(projectId)) setError(data.task.error || "AI 识别失败，请重试。");
+          return;
+        }
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 2_500));
+      }
+    } catch (error) {
+      if (isCurrentProject(projectId)) setError(error instanceof Error ? error.message : "识别任务恢复失败");
+    } finally {
+      analysisTaskPollers.current.delete(task.id);
+      setAnalyzingProjects((current) => {
+        const next = { ...current };
+        delete next[projectId];
+        return next;
+      });
+    }
+  }
+
+  async function createAndResumeAnalysisTask(projectId: string, scriptSnapshot: string) {
+    const response = await fetch("/api/auto/analysis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceKey, projectId, script: scriptSnapshot, visualMode }),
+    });
+    const data = await response.json() as {
+      ok?: boolean;
+      error?: string;
+      task?: { id?: string; script?: string; startedAt?: number; visualMode?: "live-action" | "anime" };
+    };
+    if (!response.ok || !data.ok || !data.task?.id || !data.task.script || !data.task.startedAt) {
+      throw new Error(data.error || "创建识别任务失败");
+    }
+    const task: PendingAnalysisTask = {
+      id: data.task.id,
+      script: data.task.script,
+      startedAt: data.task.startedAt,
+      visualMode: data.task.visualMode === "anime" ? "anime" : "live-action",
+    };
+    updateProjectAnalysisTask(projectId, task);
+    const project = projects.find((item) => item.id === projectId);
+    if (project) {
+      // 先把任务编号同步到项目，浏览器立即刷新时新页面才能找到同一条服务端任务。
+      const persistResponse = await fetchAutoProjects("/api/auto/projects", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceKey, project: { ...project, analysisTask: task } }),
+      });
+      if (!persistResponse.ok) throw new Error("保存识别任务失败");
+    }
+    await resumeAnalysisTask(projectId, task);
+  }
+
   async function analyzeScript() {
+    const projectId = activeProjectId;
+    const scriptSnapshot = script.trim();
+    if (!scriptSnapshot) {
+      setError("请先上传或粘贴剧本");
+      return;
+    }
+    if (!workspaceKey) {
+      setError("项目存储尚未准备完成，请稍后重试");
+      return;
+    }
+    const pendingTask = projects.find((project) => project.id === projectId)?.analysisTask;
+    if (pendingTask?.script === scriptSnapshot) {
+      void resumeAnalysisTask(projectId, pendingTask);
+      setNotice("当前剧本正在识别，将继续恢复任务进度。");
+      return;
+    }
+    setError("");
+    setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
+    try {
+      await createAndResumeAnalysisTask(projectId, scriptSnapshot);
+    } catch (error) {
+      if (isCurrentProject(projectId)) setError(error instanceof Error ? error.message : "创建识别任务失败");
+    } finally {
+      setAnalyzingProjects((current) => {
+        const next = { ...current };
+        delete next[projectId];
+        return next;
+      });
+    }
+    return;
+  }
+
+  async function analyzeScriptLegacy() {
     const projectId = activeProjectId;
     const scriptSnapshot = script.trim();
     if (!scriptSnapshot) {
@@ -1685,7 +1890,12 @@ export default function AutoStudio() {
     const requestId = `${projectId}:${Date.now()}:${Math.random()}`;
     const startedAt = Date.now();
     analysisRequestIds.current.set(projectId, requestId);
-    updateProjectAnalysisTask(projectId, { script: scriptSnapshot, startedAt });
+    updateProjectAnalysisTask(projectId, {
+      id: `legacy-${requestId}`,
+      script: scriptSnapshot,
+      startedAt,
+      visualMode,
+    });
     setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
     setError("");
     try {
