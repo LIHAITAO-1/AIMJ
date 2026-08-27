@@ -1246,6 +1246,8 @@ export default function AutoStudio() {
     ) => Promise<void>) | null
   >(null);
   const batchActionRef = useRef<"generate" | "regenerate" | null>(null);
+  // 批量视频生成的取消标记，避免停止后继续提交后续镜头。
+  const batchCancelRef = useRef(false);
   const characterBatchActionRef = useRef<CharacterBatchAction>(null);
   const sceneBatchRunningRef = useRef(false);
   const propBatchRunningRef = useRef(false);
@@ -2719,12 +2721,39 @@ export default function AutoStudio() {
     }
   }
 
-  function cancelVideoTask(projectId: string, shotId: string) {
+  async function cancelVideoTask(
+    projectId: string,
+    shotId: string,
+    sourceShot?: Pick<Shot, "taskId" | "provider">,
+  ) {
     const taskKey = videoTaskKey(projectId, shotId);
+    const currentShot = sourceShot || shots.find((shot) => shot.id === shotId);
+    const taskId = currentShot?.taskId;
+    const provider = currentShot?.provider;
     stopped.current.add(taskKey);
     videoPollControllers.current.get(taskKey)?.abort();
     videoGenerationTokens.current.delete(taskKey);
     generating.current.delete(taskKey);
+    // 取消后立即从活动 H3 集合移除，避免批处理一直认为仍有任务占用模型。
+    activeH3Tasks.current.delete(taskKey);
+    if (taskId && provider === "h3") {
+      try {
+        const response = await fetch("/api/public/h3/video/cancel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskId }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok) {
+          throw new Error(data.error || "H3 远端任务取消失败");
+        }
+      } catch (error) {
+        // 远端取消失败时仍停止前端等待，并把原因留给用户排查。
+        if (isCurrentProject(projectId)) {
+          setNotice(`已停止前端等待，但远端任务取消失败：${error instanceof Error ? error.message : "未知错误"}`);
+        }
+      }
+    }
   }
 
   async function generateShot(
@@ -2996,13 +3025,17 @@ export default function AutoStudio() {
       if (model === "h3") {
         for (const group of orderedGroups) {
           for (const shot of group) {
+            if (batchCancelRef.current) return;
             await generateShot(shot, projectId, { keepH3ModelLoaded: true });
           }
         }
         return;
       }
       await Promise.all(orderedGroups.map(async (group) => {
-        for (const shot of group) await generateShot(shot, projectId);
+        for (const shot of group) {
+          if (batchCancelRef.current) return;
+          await generateShot(shot, projectId);
+        }
       }));
     } finally {
       if (model === "h3") {
@@ -3026,19 +3059,42 @@ export default function AutoStudio() {
       return;
     }
     batchActionRef.current = "generate";
+    batchCancelRef.current = false;
     setBatchAction("generate");
     try {
       await generateInStoryboardOrder(targets, projectId);
     } finally {
       batchActionRef.current = null;
+      batchCancelRef.current = false;
       setBatchAction(null);
     }
+  }
+
+  async function cancelAllVideoGeneration() {
+    if (!batchActionRef.current) return;
+    const projectId = activeProjectIdRef.current;
+    batchCancelRef.current = true;
+    const activeShots = shots.filter(
+      (shot) => shot.status === "queued" || shot.status === "processing" || Boolean(shot.taskId),
+    );
+    await Promise.all(activeShots.map((shot) => cancelVideoTask(projectId, shot.id, shot)));
+    activeShots.forEach((shot) => {
+      updateProjectShot(projectId, shot.id, {
+        status: "stopped",
+        error: "",
+        taskId: undefined,
+        provider: undefined,
+        taskStartedAt: undefined,
+      });
+    });
+    setNotice(`已停止全部视频生成，已处理 ${activeShots.length} 个任务`);
   }
 
   // 重新生成时清除旧结果，确保每个镜头都重新提交任务。
   async function regenerateAll() {
     if (batchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
+    const sourceShots = shots;
     const targets = shots.map((shot) => ({
       ...shot,
       status: "idle" as ShotStatus,
@@ -3056,10 +3112,12 @@ export default function AutoStudio() {
       taskStartedAt: undefined,
     }));
     batchActionRef.current = "regenerate";
+    batchCancelRef.current = false;
     setBatchAction("regenerate");
     try {
+      // 先取消旧任务，再提交新的批次，避免旧任务继续占用远端队列。
+      await Promise.all(sourceShots.map((shot) => cancelVideoTask(projectId, shot.id, shot)));
       targets.forEach((shot) => {
-        cancelVideoTask(projectId, shot.id);
         videoEndFrames.current.delete(videoTaskKey(projectId, shot.id));
         updateProjectShot(projectId, shot.id, {
           status: "idle",
@@ -3080,6 +3138,7 @@ export default function AutoStudio() {
       await generateInStoryboardOrder(targets, projectId);
     } finally {
       batchActionRef.current = null;
+      batchCancelRef.current = false;
       setBatchAction(null);
     }
   }
@@ -4178,6 +4237,16 @@ export default function AutoStudio() {
                   >
                     {downloadAllRunning ? "下载中..." : "全部下载"} <span>{readyCount}</span>
                   </button>
+                  {batchAction && (
+                    <button
+                      type="button"
+                      className="auto-outline-button"
+                      disabled={downloadAllRunning}
+                      onClick={() => void cancelAllVideoGeneration()}
+                    >
+                      停止全部
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="auto-primary-button"

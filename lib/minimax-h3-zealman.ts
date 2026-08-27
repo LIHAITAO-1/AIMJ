@@ -362,6 +362,36 @@ function outputFromResults(data: ZealmanResponse): { filename: string; subfolder
   return filename ? { filename, subfolder, type: "output" } : null;
 }
 
+// 通过 Zealman 的 ComfyUI 代理同时处理中断中的任务和排队中的任务。
+export async function cancelZealmanH3VideoTask(taskId: string): Promise<{ cancelled: boolean; error?: string }> {
+  const baseUrl = getBaseUrl();
+  const requests = [
+    { path: "/api/comfy/proxy/interrupt", body: { prompt_id: taskId } },
+    { path: "/api/comfy/proxy/queue", body: { delete: [taskId] } },
+  ];
+  const errors: string[] = [];
+  let cancelled = false;
+  for (const request of requests) {
+    try {
+      const response = await fetch(baseUrl + request.path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request.body),
+        cache: "no-store",
+      });
+      const data = await parseResponse(response);
+      if (response.ok && data.success !== false && data.error === undefined) {
+        cancelled = true;
+      } else {
+        errors.push(readableError(data, "HTTP " + response.status));
+      }
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "请求失败");
+    }
+  }
+  return cancelled ? { cancelled: true } : { cancelled: false, error: errors.join("；") || "Zealman 未提供任务取消接口" };
+}
+
 export async function queryZealmanH3VideoResult(taskId: string): Promise<MiniMaxH3PollResult> {
   const baseUrl = getBaseUrl();
   const response = await fetch(`${baseUrl}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });

@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   fetchZealmanH3Output,
   isZealmanConfigured,
+  cancelZealmanH3VideoTask,
   queryZealmanH3Queue,
   queryZealmanH3VideoResult,
   submitZealmanH3Video,
@@ -411,6 +412,38 @@ export async function queryMiniMaxH3Queue(taskId: string): Promise<MiniMaxH3Queu
     ahead: position === null ? null : position - 1,
     isRunning,
   };
+}
+
+// 根据当前 H3 部署方式选择 Zealman 代理或本地 ComfyUI 的取消接口。
+export async function cancelMiniMaxH3VideoTask(taskId: string): Promise<{ cancelled: boolean; error?: string }> {
+  if (isZealmanConfigured()) return cancelZealmanH3VideoTask(taskId);
+  const baseUrl = getBaseUrl();
+  const errors: string[] = [];
+  let cancelled = false;
+  const requests = [
+    { path: "/interrupt", body: { prompt_id: taskId } },
+    { path: "/queue", body: { delete: [taskId] } },
+  ];
+  for (const request of requests) {
+    try {
+      const response = await fetch(baseUrl + request.path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request.body),
+        cache: "no-store",
+      });
+      const responseText = await response.text();
+      if (response.ok) {
+        cancelled = true;
+      } else {
+        const detail = responseText ? "：" + responseText.slice(0, 300) : "";
+        errors.push("HTTP " + response.status + detail);
+      }
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "请求失败");
+    }
+  }
+  return cancelled ? { cancelled: true } : { cancelled: false, error: errors.join("；") || "ComfyUI 未提供任务取消接口" };
 }
 
 export async function fetchMiniMaxH3Output(taskId: string, filename: string, subfolder: string, type: string, range?: string | null): Promise<Response> {
