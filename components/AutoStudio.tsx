@@ -3086,21 +3086,21 @@ export default function AutoStudio() {
       group.sort((a, b) => a.number - b.number),
     );
     try {
-      if (model === "h3" || model === "autodl-h3") {
-        for (const group of orderedGroups) {
+      // 两个 worker 各自独占一个场次，完成当前场次后再领取下一个场次。
+      let nextGroupIndex = 0;
+      const runNextScene = async () => {
+        while (!batchCancelRef.current) {
+          const group = orderedGroups[nextGroupIndex++];
+          if (!group) return;
           for (const shot of group) {
             if (batchCancelRef.current) return;
-            await generateShot(shot, projectId, { keepH3ModelLoaded: true });
+            await generateShot(shot, projectId, {
+              keepH3ModelLoaded: model === "h3",
+            });
           }
         }
-        return;
-      }
-      await Promise.all(orderedGroups.map(async (group) => {
-        for (const shot of group) {
-          if (batchCancelRef.current) return;
-          await generateShot(shot, projectId);
-        }
-      }));
+      };
+      await Promise.all([runNextScene(), runNextScene()]);
     } finally {
       if (model === "h3") {
         // 整批 H3 任务结束后才释放模型，避免相邻镜头之间反复加载模型。
