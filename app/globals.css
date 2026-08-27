@@ -25,7 +25,7 @@
 .auto-storyboard-table .result-status { display: flex; align-items: center; min-width: 0; gap: 7px; }
 .result-status > div { min-width: 0; }
 .result-status > strong, .result-status > div > strong { display: block; color: #5a7b88; font-size: 12px; }
-.result-status > small, .result-status > div > small { display: block; overflow: hidden; margin-top: 2px; color: #9baeb7; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.result-status > small, .result-status > div > small { display: -webkit-box; min-width: 0; flex: 1 1 auto; overflow: hidden; margin-top: 2px; color: #9baeb7; font-size: 11px; text-overflow: ellipsis; white-space: normal; word-break: break-word; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .auto-storyboard-table .result-actions { display: flex; gap: 4px; margin-top: auto; }
 .auto-storyboard-table .result-actions button { min-width: 0; min-height: 22px; flex: 1 1 auto; padding: 0 5px; border: 1px solid #d5e5eb; border-radius: 5px; color: #4d8a9d; background: white; cursor: pointer; font-size: 11px; white-space: nowrap; }
 .auto-storyboard-table .result-actions button:hover { border-color: #8bc1cd; background: #eef9fa; }

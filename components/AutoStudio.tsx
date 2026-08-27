@@ -444,7 +444,25 @@ async function parseVideoApiResponse(response: Response): Promise<VideoApiRespon
     // 由下面的统一错误信息说明非 JSON 响应状态。
   }
   const contentType = response.headers.get("content-type") || "未知响应类型";
-  throw new Error(`视频接口返回异常：HTTP ${response.status}，${contentType}`);
+  const detail = text
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  throw new Error([
+    `视频接口返回异常：HTTP ${response.status}`,
+    contentType,
+    detail ? `服务端信息：${detail}` : "",
+  ].filter(Boolean).join("，"));
+}
+
+// 统一处理空 Error.message，避免失败状态只有“生成失败”而没有任何可追踪信息。
+function videoErrorMessage(error: unknown, fallback = "视频生成失败，服务端未返回具体原因"): string {
+  if (error instanceof Error && error.message.trim()) return error.message.trim();
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return fallback;
 }
 
 function isGroupCharacter(character?: Pick<Character, "characterType"> | null): boolean {
@@ -463,6 +481,9 @@ function normalizeShotForRender(shot: Shot): Shot {
     ...shot,
     characterIds: safeIdList(shot.characterIds),
     propIds: safeIdList(shot.propIds),
+    error: shot.status === "failed"
+      ? shot.error?.trim() || "视频任务失败，未返回具体原因"
+      : shot.error || "",
   };
 }
 const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
@@ -1041,6 +1062,15 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
             ? item.dialogueSegments as AutoDialogueSegment[]
             : [],
           propIds: safeIdList(item.propIds),
+          // 历史项目可能只有失败状态没有错误文本，加载时补上可识别的默认原因。
+          error:
+            item.status === "failed"
+              ? typeof item.error === "string" && item.error.trim()
+                ? item.error.trim()
+                : "视频任务失败，未返回具体原因"
+              : typeof item.error === "string"
+                ? item.error
+                : "",
           status:
             item.status === "ready" ||
             item.status === "processing" ||
@@ -1063,7 +1093,6 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
               : undefined,
           audioError: typeof item.audioError === "string" ? item.audioError : undefined,
           lastFrameUrl: typeof item.lastFrameUrl === "string" ? item.lastFrameUrl : undefined,
-          error: typeof item.error === "string" ? item.error : "",
           taskId: typeof item.taskId === "string" ? item.taskId : undefined,
           provider:
             item.provider === "h3" ||
@@ -2684,10 +2713,7 @@ export default function AutoStudio() {
       } else {
         updateProjectShot(projectId, shot.id, {
           status: "failed",
-          error:
-            generationError instanceof Error
-              ? generationError.message
-              : "视频生成失败",
+          error: videoErrorMessage(generationError),
         });
       }
     }
@@ -2896,10 +2922,7 @@ export default function AutoStudio() {
       clearVideoQueue(queueKey);
       updateProjectShot(projectId, shot.id, {
         status: "failed",
-        error:
-          generationError instanceof Error
-            ? generationError.message
-            : "视频生成失败",
+        error: videoErrorMessage(generationError),
       });
     } finally {
       if (videoGenerationTokens.current.get(taskKey) === generationToken) {
