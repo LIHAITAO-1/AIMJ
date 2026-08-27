@@ -10,10 +10,12 @@ import {
   type AutoDialogueSegment,
   type AutoSubshot,
 } from "@/lib/auto-storyboard";
+import type { AutoDLVideoResolution } from "@/lib/autodl-comfyui-types";
 
 type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
-type ModelKey = "h3" | "seedance-mini" | "seedance-pro";
+type ModelKey = "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
 type H3Quality = "standard" | "high";
+type AutoDLQuality = "480p" | "768p" | "1080p";
 type ScriptFontSize = 12 | 14 | 16 | 18 | 20;
 type ShotStatus =
   | "idle"
@@ -275,6 +277,7 @@ type StudioProject = {
   audioProcessingEnabled: boolean;
   visualMode: "live-action" | "anime";
   h3Quality: H3Quality;
+  autoDLQuality: AutoDLQuality;
   scriptFontSize: ScriptFontSize;
   updatedAt: string;
 };
@@ -463,6 +466,13 @@ function videoErrorMessage(error: unknown, fallback = "视频生成失败，服�
   if (error instanceof Error && error.message.trim()) return error.message.trim();
   if (typeof error === "string" && error.trim()) return error.trim();
   return fallback;
+}
+
+function autoDLResolutionFor(ratio: string, quality: AutoDLQuality): AutoDLVideoResolution {
+  const vertical = ratio === "9:16" || ratio === "3:4";
+  if (quality === "480p") return vertical ? "480p竖" : "480p横";
+  if (quality === "1080p") return vertical ? "1080p竖" : "1080p横";
+  return vertical ? "768p竖" : "768p横";
 }
 
 function isGroupCharacter(character?: Pick<Character, "characterType"> | null): boolean {
@@ -821,6 +831,25 @@ async function resolveReferenceImage(image: string) {
   return absoluteUrl;
 }
 
+// AutoDL 只接收外部 URL；本站或 data URL 参考图先转存为公开地址。
+async function resolveAutoDLReferenceImage(image: string) {
+  const resolved = await resolveReferenceImage(image);
+  if (!resolved.startsWith("data:")) return resolved;
+  const response = await fetch("/api/storage/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      dataUrl: resolved,
+      filename: `autodl-reference-${Date.now()}.png`,
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || typeof data.url !== "string") {
+    throw new Error(data.error || "AutoDL 参考图上传失败，请先配置云端存储");
+  }
+  return data.url;
+}
+
 function safeFilenamePart(value: string, fallback: string) {
   const cleaned = value
     .trim()
@@ -967,6 +996,7 @@ function makeEmptyProject(
     audioProcessingEnabled: false,
     visualMode: "live-action",
     h3Quality: "standard",
+    autoDLQuality: "768p",
     scriptFontSize: DEFAULT_SCRIPT_FONT_SIZE,
     updatedAt: new Date().toISOString(),
   };
@@ -1096,6 +1126,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           taskId: typeof item.taskId === "string" ? item.taskId : undefined,
           provider:
             item.provider === "h3" ||
+            item.provider === "autodl-h3" ||
             item.provider === "seedance-mini" ||
             item.provider === "seedance-pro"
               ? item.provider
@@ -1120,7 +1151,9 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     shots,
     analysisTask: normalizeAnalysisTask(source.analysisTask),
     model:
-      source.model === "seedance-mini" || source.model === "seedance-pro"
+      source.model === "autodl-h3" ||
+      source.model === "seedance-mini" ||
+      source.model === "seedance-pro"
         ? source.model
         : "h3",
     ratio:
@@ -1132,6 +1165,11 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     audioProcessingEnabled: source.audioProcessingEnabled === true,
     visualMode: source.visualMode === "anime" ? "anime" : "live-action",
     h3Quality: source.h3Quality === "high" ? "high" : "standard",
+    autoDLQuality:
+      source.autoDLQuality === "480p" ||
+      source.autoDLQuality === "1080p"
+        ? source.autoDLQuality
+        : "768p",
     scriptFontSize:
       source.scriptFontSize === 14 ||
       source.scriptFontSize === 16 ||
@@ -1202,6 +1240,7 @@ export default function AutoStudio() {
   const [audioProcessingEnabled, setAudioProcessingEnabled] = useState(false);
   const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
   const [h3Quality, setH3Quality] = useState<H3Quality>("standard");
+  const [autoDLQuality, setAutoDLQuality] = useState<AutoDLQuality>("768p");
   const [scriptFontSize, setScriptFontSize] =
     useState<ScriptFontSize>(DEFAULT_SCRIPT_FONT_SIZE);
   const [uploadingProjects, setUploadingProjects] = useState<
@@ -1338,6 +1377,7 @@ export default function AutoStudio() {
         setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
         setVisualMode(activeProject.visualMode);
         setH3Quality(activeProject.h3Quality);
+        setAutoDLQuality(activeProject.autoDLQuality);
         setScriptFontSize(activeProject.scriptFontSize);
       }
     } catch {
@@ -1415,6 +1455,7 @@ export default function AutoStudio() {
           setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
           setVisualMode(activeProject.visualMode);
           setH3Quality(activeProject.h3Quality);
+          setAutoDLQuality(activeProject.autoDLQuality);
           setScriptFontSize(activeProject.scriptFontSize);
           setNotice("已从服务器恢复剧本");
         }
@@ -1454,6 +1495,7 @@ export default function AutoStudio() {
               audioProcessingEnabled,
               visualMode,
               h3Quality,
+              autoDLQuality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
@@ -1489,6 +1531,7 @@ export default function AutoStudio() {
     audioProcessingEnabled,
     visualMode,
     h3Quality,
+    autoDLQuality,
     scriptFontSize,
   ]);
 
@@ -2593,7 +2636,9 @@ export default function AutoStudio() {
     const endpoint =
       provider === "h3"
         ? "/api/public/h3/video/result"
-        : "/api/seedance/video/result";
+        : provider === "autodl-h3"
+          ? "/api/public/autodl/video/result"
+          : "/api/seedance/video/result";
     const deadline = taskStartedAt + VIDEO_POLL_MAX_DURATION_MS;
     const taskKey = videoTaskKey(projectId, shotId);
     const controller = new AbortController();
@@ -2770,6 +2815,7 @@ export default function AutoStudio() {
       return;
     const queueKey = taskKey;
     const isH3 = model === "h3";
+    const isAutoDL = model === "autodl-h3";
     const keepH3ModelLoaded = options?.keepH3ModelLoaded === true;
     const generationToken = `${Date.now()}-${Math.random()}`;
     videoGenerationTokens.current.set(taskKey, generationToken);
@@ -2830,12 +2876,14 @@ export default function AutoStudio() {
       const referenceImages = (
         await Promise.all(
           referenceSources.map(async (item) => ({
-            url: await resolveReferenceImage(item.image),
+            url: await (isAutoDL
+              ? resolveAutoDLReferenceImage(item.image)
+              : resolveReferenceImage(item.image)),
             label: item.label,
           })),
         )
       ).filter((item) => Boolean(item.url));
-      const videoReferenceImages = isH3
+      const videoReferenceImages = isH3 || isAutoDL
         ? referenceImages.slice(0, 9)
         : referenceImages;
       // 明确参考图用途，避免模型把角色设定图的纯色底误认为视频场景。
@@ -2887,6 +2935,10 @@ export default function AutoStudio() {
       const h3ExtraReferences = h3FirstFrame
         ? videoReferenceImages.filter((item) => item !== h3FirstFrame)
         : videoReferenceImages;
+      const referenceAudioUrls = cast
+        .map((character) => character.voiceAsset?.referenceAudioUrl?.trim())
+        .filter((url): url is string => Boolean(url))
+        .slice(0, 3);
       const body = isH3
         ? {
             mode: h3FirstFrame && !h3ExtraReferences.length
@@ -2903,6 +2955,14 @@ export default function AutoStudio() {
             referenceImageUrls: h3ExtraReferences
               .map((item) => item.url),
           }
+        : isAutoDL
+          ? {
+              prompt: videoPrompt,
+              duration: Math.max(1, Math.min(15, Math.round(shot.duration))),
+              resolution: autoDLResolutionFor(ratio, autoDLQuality),
+              referenceImageUrls: videoReferenceImages.map((item) => item.url),
+              referenceAudioUrls,
+            }
         : {
             modelKey: model,
             mode: previousFrameUrl ? "image2video-first" : "text2video",
@@ -2918,7 +2978,11 @@ export default function AutoStudio() {
             generateAudio: audioProcessingEnabledRef.current,
           };
       const response = await fetch(
-        isH3 ? "/api/public/h3/video" : "/api/public/seedance/video",
+        isH3
+          ? "/api/public/h3/video"
+          : isAutoDL
+            ? "/api/public/autodl/video"
+            : "/api/public/seedance/video",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3022,7 +3086,7 @@ export default function AutoStudio() {
       group.sort((a, b) => a.number - b.number),
     );
     try {
-      if (model === "h3") {
+      if (model === "h3" || model === "autodl-h3") {
         for (const group of orderedGroups) {
           for (const shot of group) {
             if (batchCancelRef.current) return;
@@ -3887,6 +3951,7 @@ export default function AutoStudio() {
     setAudioProcessingEnabled(project.audioProcessingEnabled ?? false);
     setVisualMode(project.visualMode ?? "live-action");
     setH3Quality(project.h3Quality ?? "standard");
+    setAutoDLQuality(project.autoDLQuality ?? "768p");
     setScriptFontSize(project.scriptFontSize ?? DEFAULT_SCRIPT_FONT_SIZE);
     setSelectedCharacter(null);
     setSelectedScene(null);
@@ -3916,6 +3981,7 @@ export default function AutoStudio() {
               audioProcessingEnabled,
               visualMode,
               h3Quality,
+              autoDLQuality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
@@ -3947,6 +4013,7 @@ export default function AutoStudio() {
               audioProcessingEnabled,
               visualMode,
               h3Quality,
+              autoDLQuality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
             }
@@ -4958,6 +5025,12 @@ export default function AutoStudio() {
                         "队列状态可见",
                       ],
                       [
+                        "autodl-h3",
+                        "AutoDL ComfyUI H3",
+                        "直接调用 AutoDL.Art ComfyUI API 生成视频",
+                        "支持参考图和参考音频",
+                      ],
+                      [
                         "seedance-mini",
                         "Seedance 2.0 mini",
                         "平衡画面质量与速度",
@@ -5015,6 +5088,21 @@ export default function AutoStudio() {
                       >
                         <option value="standard">标准</option>
                         <option value="high">高清</option>
+                      </select>
+                    </label>
+                  )}
+                  {model === "autodl-h3" && (
+                    <label>
+                      AutoDL 清晰度
+                      <select
+                        value={autoDLQuality}
+                        onChange={(event) =>
+                          setAutoDLQuality(event.target.value as AutoDLQuality)
+                        }
+                      >
+                        <option value="480p">480p</option>
+                        <option value="768p">768p</option>
+                        <option value="1080p">高清 1080p</option>
                       </select>
                     </label>
                   )}

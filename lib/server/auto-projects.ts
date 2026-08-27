@@ -14,12 +14,13 @@ export type AutoProjectInput = {
     startedAt: number;
     visualMode: "live-action" | "anime";
   };
-  model: "h3" | "seedance-mini" | "seedance-pro";
+  model: "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
   ratio: string;
   autoDownload: boolean;
   inheritPreviousShot: boolean;
   audioProcessingEnabled: boolean;
   visualMode: "live-action" | "anime";
+  autoDLQuality: "480p" | "768p" | "1080p";
   updatedAt?: string;
 };
 
@@ -42,6 +43,7 @@ type AutoProjectRow = {
   inherit_previous_shot: boolean;
   audio_processing_enabled: boolean;
   visual_mode: "live-action" | "anime";
+  auto_dl_quality: "480p" | "768p" | "1080p";
   updated_at: Date | string;
 };
 
@@ -65,12 +67,15 @@ export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
         inherit_previous_shot boolean not null default false,
         audio_processing_enabled boolean not null default false,
         visual_mode text not null default 'live-action',
+        -- 保存 AutoDL 视频清晰度，旧项目通过默认值兼容。
+        auto_dl_quality text not null default '768p',
         analysis_task_json jsonb,
         created_at timestamptz not null default now(),
         updated_at timestamptz not null default now()
       );
       alter table auto_projects add column if not exists audio_processing_enabled boolean not null default false;
       alter table auto_projects add column if not exists visual_mode text not null default 'live-action';
+      alter table auto_projects add column if not exists auto_dl_quality text not null default '768p';
       alter table auto_projects add column if not exists props_json jsonb not null default '[]'::jsonb;
       alter table auto_projects add column if not exists analysis_task_json jsonb;
       create index if not exists auto_projects_workspace_idx on auto_projects(workspace_key, updated_at desc);
@@ -134,12 +139,13 @@ function toProject(row: AutoProjectRow): AutoProjectRecord {
     props: parseJsonArray(row.props_json),
     shots: parseJsonArray(row.shots_json),
     analysisTask: parseAnalysisTask(row.analysis_task_json),
-    model: row.model === "seedance-mini" || row.model === "seedance-pro" ? row.model : "h3",
+    model: row.model === "autodl-h3" || row.model === "seedance-mini" || row.model === "seedance-pro" ? row.model : "h3",
     ratio: row.ratio || "9:16",
     autoDownload: row.auto_download,
     inheritPreviousShot: row.inherit_previous_shot,
     audioProcessingEnabled: row.audio_processing_enabled === true,
     visualMode: row.visual_mode === "anime" ? "anime" : "live-action",
+    autoDLQuality: row.auto_dl_quality === "480p" || row.auto_dl_quality === "1080p" ? row.auto_dl_quality : "768p",
     updatedAt: iso(row.updated_at),
   };
 }
@@ -174,12 +180,13 @@ export function normalizeAutoProject(value: unknown): AutoProjectInput {
     props,
     shots,
     analysisTask,
-    model: source.model === "seedance-mini" || source.model === "seedance-pro" ? source.model : "h3",
+    model: source.model === "autodl-h3" || source.model === "seedance-mini" || source.model === "seedance-pro" ? source.model : "h3",
     ratio: String(source.ratio || "9:16").slice(0, 20),
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
     audioProcessingEnabled: source.audioProcessingEnabled === true,
     visualMode: source.visualMode === "anime" ? "anime" : "live-action",
+    autoDLQuality: source.autoDLQuality === "480p" || source.autoDLQuality === "1080p" ? source.autoDLQuality : "768p",
     updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : undefined,
   };
 }
@@ -188,7 +195,7 @@ export async function listAutoProjects(pool: Pool, workspaceKey: string): Promis
   await ensureAutoProjectSchema(pool);
   const key = normalizeKey(workspaceKey);
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
+    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
     [key],
   );
   return result.rows.map(toProject);
@@ -207,8 +214,8 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
       `
         insert into auto_projects (
           id, workspace_key, title, script, characters_json, scenes_json, props_json, shots_json,
-          analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at
-        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,now())
+          analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, updated_at
+        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,now())
         on conflict (id) do update set
           title = excluded.title,
           script = excluded.script,
@@ -223,6 +230,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
           inherit_previous_shot = excluded.inherit_previous_shot,
           audio_processing_enabled = excluded.audio_processing_enabled,
           visual_mode = excluded.visual_mode,
+          auto_dl_quality = excluded.auto_dl_quality,
           updated_at = now()
       `,
       [
@@ -241,6 +249,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
         project.inheritPreviousShot,
         project.audioProcessingEnabled,
         project.visualMode,
+        project.autoDLQuality,
       ],
     );
     await client.query("commit");
