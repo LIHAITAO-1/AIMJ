@@ -129,7 +129,8 @@
 .auto-dropzone:hover { border-color: #4f9fb8; background: #e8f6fa; }
 .auto-upload-icon { display: grid; width: 31px; height: 31px; place-items: center; border-radius: 8px; color: #378da9; background: white; font-size: 21px; }
 .auto-dropzone strong { color: #3f748a; font-size: 12px; font-weight: 650; }.auto-dropzone span { margin-left: auto; color: #9cb0ba; font-size: 10px; }
-.auto-script-textarea { width: 100%; min-height: 477px; margin-top: 13px; padding: 15px 16px; border: 1px solid #dbe7ec; border-radius: 8px; outline: none; resize: vertical; color: #4a6676; background: #fcfeff; font-family: "SFMono-Regular", Consolas, monospace; font-size: 12px; line-height: 1.85; }
+/* 剧本正文的无内联样式兜底字号与页面默认设置保持一致。 */
+.auto-script-textarea { width: 100%; min-height: 477px; margin-top: 13px; padding: 15px 16px; border: 1px solid #dbe7ec; border-radius: 8px; outline: none; resize: vertical; color: #4a6676; background: #fcfeff; font-family: "SFMono-Regular", Consolas, monospace; font-size: 14px; line-height: 1.85; }
 .auto-script-textarea:focus { border-color: #7db9ca; box-shadow: 0 0 0 3px rgba(84,168,192,.1); }
 .auto-panel-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 15px; color: #99acb8; font-size: 11px; }
 .auto-live-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 999px; color: #3a9274; background: #e7f6ef; font-size: 9px; letter-spacing: .08em; }

@@ -282,7 +282,10 @@ type StudioProject = {
   updatedAt: string;
 };
 
-const DEFAULT_SCRIPT_FONT_SIZE: ScriptFontSize = 12;
+// 集中维护 Auto 页面各项默认配置，避免新建项目和页面初始状态不一致。
+const DEFAULT_H3_QUALITY: H3Quality = "high";
+const DEFAULT_AUTO_DL_QUALITY: AutoDLQuality = "768p";
+const DEFAULT_SCRIPT_FONT_SIZE: ScriptFontSize = 14;
 
 function persistProjectsLocally(projects: StudioProject[], activeProjectId: string) {
   try {
@@ -995,8 +998,8 @@ function makeEmptyProject(
     inheritPreviousShot: false,
     audioProcessingEnabled: false,
     visualMode: "live-action",
-    h3Quality: "standard",
-    autoDLQuality: "768p",
+    h3Quality: DEFAULT_H3_QUALITY,
+    autoDLQuality: DEFAULT_AUTO_DL_QUALITY,
     scriptFontSize: DEFAULT_SCRIPT_FONT_SIZE,
     updatedAt: new Date().toISOString(),
   };
@@ -1164,12 +1167,15 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     inheritPreviousShot: source.inheritPreviousShot === true,
     audioProcessingEnabled: source.audioProcessingEnabled === true,
     visualMode: source.visualMode === "anime" ? "anime" : "live-action",
-    h3Quality: source.h3Quality === "high" ? "high" : "standard",
+    h3Quality:
+      source.h3Quality === "high" || source.h3Quality === "standard"
+        ? source.h3Quality
+        : DEFAULT_H3_QUALITY,
     autoDLQuality:
       source.autoDLQuality === "480p" ||
       source.autoDLQuality === "1080p"
         ? source.autoDLQuality
-        : "768p",
+        : DEFAULT_AUTO_DL_QUALITY,
     scriptFontSize:
       source.scriptFontSize === 14 ||
       source.scriptFontSize === 16 ||
@@ -1239,8 +1245,9 @@ export default function AutoStudio() {
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
   const [audioProcessingEnabled, setAudioProcessingEnabled] = useState(false);
   const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
-  const [h3Quality, setH3Quality] = useState<H3Quality>("standard");
-  const [autoDLQuality, setAutoDLQuality] = useState<AutoDLQuality>("768p");
+  const [h3Quality, setH3Quality] = useState<H3Quality>(DEFAULT_H3_QUALITY);
+  const [autoDLQuality, setAutoDLQuality] =
+    useState<AutoDLQuality>(DEFAULT_AUTO_DL_QUALITY);
   const [scriptFontSize, setScriptFontSize] =
     useState<ScriptFontSize>(DEFAULT_SCRIPT_FONT_SIZE);
   const [uploadingProjects, setUploadingProjects] = useState<
@@ -3950,8 +3957,8 @@ export default function AutoStudio() {
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
     setAudioProcessingEnabled(project.audioProcessingEnabled ?? false);
     setVisualMode(project.visualMode ?? "live-action");
-    setH3Quality(project.h3Quality ?? "standard");
-    setAutoDLQuality(project.autoDLQuality ?? "768p");
+    setH3Quality(project.h3Quality ?? DEFAULT_H3_QUALITY);
+    setAutoDLQuality(project.autoDLQuality ?? DEFAULT_AUTO_DL_QUALITY);
     setScriptFontSize(project.scriptFontSize ?? DEFAULT_SCRIPT_FONT_SIZE);
     setSelectedCharacter(null);
     setSelectedScene(null);
@@ -5102,7 +5109,7 @@ export default function AutoStudio() {
                       >
                         <option value="480p">480p</option>
                         <option value="768p">768p</option>
-                        <option value="1080p">高清 1080p</option>
+                        <option value="1080p">1080p</option>
                       </select>
                     </label>
                   )}
