@@ -152,8 +152,36 @@ function hasNoDuplicateDialogueLines(prompt: string, fallback: AutoStoryboardSho
   });
 }
 
+// 对白顺序保护：正文中的每句台词必须遵循剧本顺序，避免模型只保留台词却打乱对话关系。
+function hasDialogueInScriptOrder(prompt: string, fallback: AutoStoryboardShot): boolean {
+  let cursor = -1;
+  return fallback.dialogueSegments.every((segment) => {
+    const position = prompt.indexOf(segment.text, cursor + 1);
+    if (position < 0) return false;
+    cursor = position;
+    return true;
+  });
+}
+
+// 第四层节奏保护：限制连续对白中的装饰性运镜，避免模型为每句台词机械切镜。
+function hasReasonableShotRhythm(
+  subshots: AutoStoryboardShot["subshots"],
+  fallback: AutoStoryboardShot,
+): boolean {
+  if (subshots.length <= 1) return true;
+  if (fallback.dialogueSegments.length <= 2 && subshots.length > 2) return false;
+  if (subshots.length > 4) return false;
+  const cameraMotionPattern = /推镜|拉远|横移|摇镜|环绕|跟拍|升降|变焦|旋转|推进|拉近/;
+  const motionCount = subshots.filter((subshot) => cameraMotionPattern.test(subshot.camera)).length;
+  return motionCount <= Math.max(1, Math.ceil(subshots.length / 2));
+}
+
 // 第一层质量保护：检查分镜正文是否具备视频模型需要的完整结构，而不是只判断非空。
-function validatePromptQuality(prompt: string, fallback: AutoStoryboardShot): boolean {
+function validatePromptQuality(
+  prompt: string,
+  fallback: AutoStoryboardShot,
+  subshots?: AutoStoryboardShot["subshots"],
+): boolean {
   const compact = prompt.replace(/\s/g, "");
   const minimumLength = Math.max(100, Math.min(220, Math.floor(fallback.prompt.replace(/\s/g, "").length * 0.3)));
   const hasTiming = /\d+(?:\.\d+)?\s*[-至~]\s*\d+(?:\.\d+)?\s*秒/.test(prompt);
@@ -168,6 +196,7 @@ function validatePromptQuality(prompt: string, fallback: AutoStoryboardShot): bo
     prompt.includes(segment.text),
   );
   const hasNoDuplicateDialogue = hasNoDuplicateDialogueLines(prompt, fallback);
+  const hasOrderedDialogue = hasDialogueInScriptOrder(prompt, fallback);
   return compact.length >= minimumLength
     && hasTiming
     && hasCamera
@@ -177,7 +206,9 @@ function validatePromptQuality(prompt: string, fallback: AutoStoryboardShot): bo
     && hasSfx
     && hasDeclaredCharacter
     && hasDialogueText
-    && hasNoDuplicateDialogue;
+    && hasNoDuplicateDialogue
+    && hasOrderedDialogue
+    && (!subshots || hasReasonableShotRhythm(subshots, fallback));
 }
 
 function normalizeGeneratedShot(
@@ -209,12 +240,13 @@ function normalizeGeneratedShot(
   const generatedPrompt = typeof value.prompt === "string"
     ? compactStoryboardPrompt(value.prompt)
     : "";
-  const normalized = generatedPrompt && validatePromptQuality(generatedPrompt, fallback)
+  const generatedSubshots = normalizeSubshots(value.subshots, [], generatedDuration);
+  const normalized = generatedPrompt && validatePromptQuality(generatedPrompt, fallback, generatedSubshots)
     ? { ...scene, prompt: generatedPrompt, durationSec: generatedDuration }
     : buildAutoStoryboardPrompt(scene, fallback.durationSec, visualMode);
   const normalizedSubshots = normalized.prompt === generatedPrompt
     ? attachCanonicalDialogue(
-      normalizeSubshots(value.subshots, normalized.subshots, normalized.durationSec),
+      generatedSubshots.length ? generatedSubshots : normalized.subshots,
       canonicalDialogueSegments,
     )
     : normalized.subshots;
@@ -231,7 +263,9 @@ function isUsableGeneratedShot(value: ShotOut | undefined, fallback: AutoStorybo
   const prompt = compactStoryboardPrompt(value.prompt);
   const duration = normalizeShotDuration(value.durationSec, fallback.durationSec);
   const subshots = normalizeSubshots(value.subshots, [], duration);
-  return Boolean(prompt) && validatePromptQuality(prompt, fallback) && subshots.length > 0;
+  return Boolean(prompt)
+    && validatePromptQuality(prompt, fallback, subshots)
+    && subshots.length > 0;
 }
 
 function buildStoryboardMessages(
@@ -243,9 +277,11 @@ function buildStoryboardMessages(
   retry = false,
 ) {
   const sceneNames = uniqueStrings(scenes.map((scene) => scene.sceneName));
+  // 将切镜与运镜分开约束，避免模型把每句对白都写成新的运动镜头。
   const systemPrompt = `你是专业短剧分镜导演。严格输出 JSON：{ shots: [{ sceneNo, shotIndex, shotCount, time, sceneName, sourceText, characterNames, durationSec, prompt, subshots, dialogueSegments, imagePrompt, videoPrompt }] }。
 每个 shots 对应一个连续分镜行。durationSec 必须根据该行实际承载的对白、动作、停顿和反应估算，不得默认填写 11 秒，也不得默认填写 15 秒；${MIN_SHOT_DURATION}-${MAX_SHOT_DURATION} 秒仅表示当前视频接口的可用范围，15 秒是单行上限。只有剧情实际超过 15 秒时才拆成同一 sceneNo 的下一镜，未超过时必须合并为一行。
-prompt 只输出简洁的分镜正文，不重复场景时间、出镜人物、人物声音等结构化字段，也不要写“@音频”；简洁只代表去除冗余元数据，不能删减动作、画面、对白和声音细节。正文必须包含连续性、镜头时间段、景别运镜、画面内容、动作时序、台词和音效；画面内容要写清人物空间关系、手部动作、道具位置、镜头焦点和重要表情；动作时序按秒或小时间段展开。characterNames 必须包含剧本声明的全部出场人物，即使没有台词；大型场景需要远景人物、群像或环境人物时可以根据剧情自然补充。dialogueSegments 必须逐条绑定说话角色、原台词和时间，供后续按角色复用音色。${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}${stylePrompt ? `\n全局风格：${stylePrompt}` : ""}${retry ? "\n这是一次质量重试：不得用概括性短句代替动作时序，必须逐项写出可执行的镜头细节。" : ""}`;
+镜头节奏：先用一个连续镜头承载自然对白；两句以内的连续对白默认保持同一机位和景别，不得每句台词都新建子镜头。只有说话人关系需要明确、出现关键反应、信息揭示、空间关系变化或动作转折时才切镜。切镜不等于运镜，固定机位、过肩、正反打和轻微跟焦都可以成立；没有明确叙事作用时不要推、拉、摇、移、环绕或跟拍。每个子镜头最多安排一个主要运镜，禁止连续堆叠装饰性运镜。
+prompt 只输出简洁的分镜正文，不重复场景时间、出镜人物、人物声音等结构化字段，也不要写“@音频”或分镜教程。简洁只代表去除冗余元数据，不能删减动作、画面、对白和声音细节。正文必须包含连续性、镜头时间段、景别运镜、画面内容、动作时序、台词和音效；画面内容要写清人物空间关系、手部动作、道具位置、镜头焦点和重要表情；动作时序按秒或小时间段展开，但不要为了凑时长重复“承接上一镜头”或泛化动作。characterNames 必须包含剧本声明的全部出场人物，即使没有台词；大型场景需要远景人物、群像或环境人物时可以根据剧情自然补充。dialogueSegments 必须逐条绑定说话角色、原台词和时间，供后续按角色复用音色。${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}${stylePrompt ? `\n全局风格：${stylePrompt}` : ""}${retry ? "\n这是一次质量重试：不得用概括性短句代替动作时序，必须逐项写出可执行的镜头细节，同时优先保持对白节奏自然。" : ""}`;
   const userPrompt = `待生成场次：\n${scenes.map((scene) => `- 场次${scene.sceneNo} 第${scene.shotIndex || 1}镜（本地边界预估${scene.durationSec}秒，AI可重新估算但不得超过${MAX_SHOT_DURATION}秒）：${scene.sourceText}\n  剧本角色：${scene.characterNames.join("、") || "无"}\n  原始台词：${scene.dialogueSegments.map((item) => `${item.characterName}：${item.text}`).join("；") || "无"}`).join("\n")}\n\n可用角色：${characterNames.join("、") || "无"}\n场景详情：\n${sceneCatalog.filter((item) => sceneNames.includes(item.name)).map((item) => `- ${item.name}：${item.description || "无描述"}`).join("\n") || "无"}\n单行最大时长：${MAX_SHOT_DURATION}秒（上限，不是目标时长）`;
   const guardedSystemPrompt = [
     systemPrompt,
