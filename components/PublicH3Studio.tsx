@@ -559,20 +559,32 @@ export default function PublicH3Studio() {
             <div className="mb-4">
               <label className="mb-1 block text-xs text-[#9fb4df]">生成模式</label>
               <div className="grid grid-cols-2 gap-1">
-                {MODES.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`px-2 py-2 text-sm ${mode === item.id ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`}
-                    onClick={() => {
-                      setMode(item.id);
-                      setError("");
-                      setVideoUrl("");
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+                {MODES.map((item) => {
+                  const unavailable = item.id === "image2video-first";
+                  // 单图工作流暂时停用，保留入口位置并通过悬停提示告知用户。
+                  return (
+                    <div key={item.id} className="group relative">
+                      <button
+                        type="button"
+                        disabled={busy || unavailable}
+                        title={unavailable ? "暂不可用" : undefined}
+                        className={`w-full px-2 py-2 text-sm ${unavailable ? "cursor-not-allowed bg-[#0d1930] text-[#52678f] opacity-50" : mode === item.id ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`}
+                        onClick={() => {
+                          setMode(item.id);
+                          setError("");
+                          setVideoUrl("");
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                      {unavailable && (
+                        <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap border border-[#315a78] bg-[#071027] px-2 py-1 text-xs text-[#dbe9ff] opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
+                          暂不可用
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               <p className="mt-2 text-xs leading-5 text-[#6f86b6]">{selectedMode.hint}</p>
             </div>
