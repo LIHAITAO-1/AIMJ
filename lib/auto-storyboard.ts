@@ -217,10 +217,11 @@ export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: 
   const total = Math.max(4, Math.min(15, Math.round(durationSec || scene.estimatedDurationSec || 4)));
   const dialogueCount = scene.dialogueSegments.length;
   const hasNonDialogueBeat = scene.beats.some((beat) => !beat.dialogue);
-  // 连续对白优先使用一个稳定机位，只有动作转折或需要反应时才增加切镜。
+  const hasSpeakerChange = new Set(scene.dialogueSegments.map((item) => item.characterName)).size > 1;
+  // 连续对白保持稳定节奏，多人轮流说话时允许一次必要的对应人物切镜。
   const count = dialogueCount
     ? dialogueCount <= 2
-      ? hasNonDialogueBeat && scene.beats.length >= 3 ? 2 : 1
+      ? hasSpeakerChange || (hasNonDialogueBeat && scene.beats.length >= 3) ? 2 : 1
       : Math.min(3, Math.max(2, Math.ceil(dialogueCount / 2)))
     : scene.beats.length > 1 ? 2 : 1;
   const slots = timeline(total, count);
