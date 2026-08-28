@@ -18,6 +18,38 @@ function endpointError(payload: unknown, fallback: string): Error {
   return new Error(typeof source.error === "string" ? source.error : fallback);
 }
 
+function internalFetchError(error: unknown): string {
+  if (!error || typeof error !== "object") return "未知网络错误";
+  const source = error as { cause?: unknown; code?: unknown; errno?: unknown; syscall?: unknown; hostname?: unknown };
+  const cause = source.cause && typeof source.cause === "object"
+    ? source.cause as { code?: unknown; errno?: unknown; syscall?: unknown; hostname?: unknown }
+    : undefined;
+  const code = [source.code, source.errno, cause?.code, cause?.errno].find((value) => typeof value === "string") as string | undefined;
+  const syscall = [source.syscall, cause?.syscall].find((value) => typeof value === "string") as string | undefined;
+  const hostname = [source.hostname, cause?.hostname].find((value) => typeof value === "string") as string | undefined;
+  const detail = [code, syscall, hostname].filter(Boolean);
+  return detail.length ? detail.join(" / ") : "连接被拒绝、中断或超时";
+}
+
+async function fetchInternalEndpoint(
+  request: NextRequest,
+  pathname: string,
+  body: Record<string, unknown>,
+  stage: string,
+): Promise<Response> {
+  const endpoint = new URL(pathname, request.url);
+  try {
+    return await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    // 后台调用站内接口失败时补充目标地址和网络原因，避免任务只保存 fetch failed。
+    throw new Error(`${stage}后台接口无法访问（${endpoint.origin}）；${internalFetchError(error)}。请检查线上域名解析、HTTPS、反向代理和服务端进程状态。`);
+  }
+}
+
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({})) as { workspaceKey?: string; taskId?: string };
   const pool = getPool();
@@ -33,11 +65,12 @@ export async function POST(request: NextRequest) {
       // 已保存角色场景后可从分镜阶段继续，避免租约恢复时重复调用 DeepSeek。
       let entities = task.entities;
       if (!entities) {
-        const entityResponse = await fetch(new URL("/api/ai/extract-character-scenes", request.url), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ script: task.script }),
-        });
+        const entityResponse = await fetchInternalEndpoint(
+          request,
+          "/api/ai/extract-character-scenes",
+          { script: task.script },
+          "角色与场景识别",
+        );
         const entityData = await entityResponse.json().catch(() => null) as EntityResponse | null;
         if (!entityResponse.ok || !entityData) throw endpointError(entityData, "角色与场景识别失败");
         entities = {
@@ -48,10 +81,10 @@ export async function POST(request: NextRequest) {
         await saveAutoAnalysisEntities(pool, task.id, workerToken, entities);
       }
 
-      const storyboardResponse = await fetch(new URL("/api/ai/generate-storyboard", request.url), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const storyboardResponse = await fetchInternalEndpoint(
+        request,
+        "/api/ai/generate-storyboard",
+        {
           script: task.script,
           sceneNames: entities.scenes.map((scene) => String(scene.name || "")).filter(Boolean),
           sceneCatalog: entities.scenes.map((scene) => ({ name: String(scene.name || ""), description: String(scene.description || "") })).filter((scene) => scene.name),
@@ -59,8 +92,9 @@ export async function POST(request: NextRequest) {
           propNames: entities.props.map((prop) => String(prop.name || "")).filter(Boolean),
           maxDurationSec: 15,
           visualMode: task.visualMode,
-        }),
-      });
+        },
+        "分镜生成",
+      );
       const storyboardData = await storyboardResponse.json().catch(() => null) as { shots?: Array<Record<string, unknown>> } | null;
       if (!storyboardResponse.ok || !storyboardData) throw endpointError(storyboardData, "分镜生成失败");
       await finishAutoAnalysisTask(pool, task.id, workerToken, { entities, shots: Array.isArray(storyboardData.shots) ? storyboardData.shots : [] });
