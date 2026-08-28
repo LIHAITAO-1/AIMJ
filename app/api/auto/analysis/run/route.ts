@@ -31,13 +31,38 @@ function internalFetchError(error: unknown): string {
   return detail.length ? detail.join(" / ") : "连接被拒绝、中断或超时";
 }
 
+function internalAppOrigin(request: NextRequest): string {
+  const requestUrl = new URL(request.url);
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0].trim();
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0].trim();
+  const configuredBaseUrl = process.env.APP_BASE_URL?.trim();
+  const isLocalHost = (host: string) => host === "localhost" || host.startsWith("localhost:") || host.startsWith("127.") || host.startsWith("[::1]");
+
+  if (forwardedHost && !isLocalHost(forwardedHost)) {
+    return `${forwardedProto || "https"}://${forwardedHost}`;
+  }
+  if (isLocalHost(requestUrl.host)) {
+    if (configuredBaseUrl) {
+      try {
+        const configuredUrl = new URL(configuredBaseUrl);
+        if (!isLocalHost(configuredUrl.host)) return configuredUrl.origin;
+      } catch {
+        // 配置地址格式错误时继续使用本机 HTTP 回调，并在请求失败时返回统一诊断信息。
+      }
+    }
+    // 反向代理可能把原始 HTTPS 传递成 localhost:3000，但 Next.js 本地端口通常只监听 HTTP。
+    return `http://${requestUrl.host}`;
+  }
+  return requestUrl.origin;
+}
+
 async function fetchInternalEndpoint(
   request: NextRequest,
   pathname: string,
   body: Record<string, unknown>,
   stage: string,
 ): Promise<Response> {
-  const endpoint = new URL(pathname, request.url);
+  const endpoint = new URL(pathname, internalAppOrigin(request));
   try {
     return await fetch(endpoint, {
       method: "POST",
