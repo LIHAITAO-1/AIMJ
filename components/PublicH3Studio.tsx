@@ -1,9 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { AutoDLVideoResolution } from "@/lib/autodl-comfyui-types";
 
 type Mode = "text2video" | "image2video-first" | "image2video-first-last" | "reference2video";
 type Ratio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
+type VideoProvider = "h3" | "autodl-h3";
+type H3Quality = "standard" | "high";
+type AutoDLQuality = "480p" | "768p" | "1080p";
 type ImageSlot = string;
 type QueueStatus = {
   running: number;
@@ -16,7 +20,17 @@ type QueueStatus = {
 type StoredH3Task = {
   taskId: string;
   startedAt: number;
+  provider?: VideoProvider;
 };
+
+// 公共 H3 工作台的默认模型与清晰度，AutoDL 任务也通过服务端代理提交。
+const DEFAULT_VIDEO_PROVIDER: VideoProvider = "autodl-h3";
+const DEFAULT_H3_QUALITY: H3Quality = "high";
+const DEFAULT_AUTODL_QUALITY: AutoDLQuality = "768p";
+const VIDEO_PROVIDER_OPTIONS: Array<{ id: VideoProvider; label: string; hint: string }> = [
+  { id: "h3", label: "MiniMax H3", hint: "适合快速预览，单镜头最长 15 秒" },
+  { id: "autodl-h3", label: "AutoDL ComfyUI H3", hint: "直接调用 AutoDL.Art ComfyUI API 生成视频" },
+];
 
 const MODES: Array<{ id: Mode; label: string; hint: string }> = [
   { id: "text2video", label: "文生视频", hint: "由提示词生成镜头" },
@@ -30,6 +44,17 @@ const REFERENCE_LIMIT = 9;
 const VIDEO_REFERENCE_LIMIT = 3;
 const AUDIO_REFERENCE_LIMIT = 3;
 const H3_TASK_STORAGE_KEY = "aimj:h3-task";
+
+function autoDLResolutionFor(ratio: Ratio, quality: AutoDLQuality): AutoDLVideoResolution {
+  const vertical = ratio === "9:16" || ratio === "3:4";
+  if (quality === "480p") return vertical ? "480p竖" : "480p横";
+  if (quality === "1080p") return vertical ? "1080p竖" : "1080p横";
+  return vertical ? "768p竖" : "768p横";
+}
+
+function providerLabel(provider: VideoProvider): string {
+  return provider === "autodl-h3" ? "AutoDL ComfyUI H3" : "MiniMax H3";
+}
 
 function emptyImageSlots(): Record<ImageSlot, string> {
   return { single: "", start: "", end: "" };
@@ -72,7 +97,8 @@ function readStoredH3Task(): StoredH3Task | null {
     if (!value) return null;
     const task = JSON.parse(value) as Partial<StoredH3Task>;
     if (typeof task.taskId !== "string" || !task.taskId || typeof task.startedAt !== "number") return null;
-    return { taskId: task.taskId, startedAt: task.startedAt };
+    const provider = task.provider === "autodl-h3" || task.provider === "h3" ? task.provider : "h3";
+    return { taskId: task.taskId, startedAt: task.startedAt, provider };
   } catch {
     return null;
   }
@@ -87,6 +113,9 @@ function clearStoredH3Task(): void {
 }
 
 export default function PublicH3Studio() {
+  const [provider, setProvider] = useState<VideoProvider>(DEFAULT_VIDEO_PROVIDER);
+  const [h3Quality, setH3Quality] = useState<H3Quality>(DEFAULT_H3_QUALITY);
+  const [autoDLQuality, setAutoDLQuality] = useState<AutoDLQuality>(DEFAULT_AUTODL_QUALITY);
   const [mode, setMode] = useState<Mode>("text2video");
   const [prompt, setPrompt] = useState("");
   const [camera, setCamera] = useState("");
@@ -117,7 +146,7 @@ export default function PublicH3Studio() {
   useEffect(() => {
     const resumeStoredTask = () => {
       const storedTask = readStoredH3Task();
-      if (storedTask) void monitorTask(storedTask.taskId, storedTask.startedAt, true);
+      if (storedTask) void monitorTask(storedTask.taskId, storedTask.startedAt, true, storedTask.provider || "h3");
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") resumeStoredTask();
@@ -213,8 +242,11 @@ export default function PublicH3Studio() {
     setPreviews((prev) => ({ ...prev, [slot]: "" }));
   }
 
-  async function pollResult(id: string): Promise<boolean> {
-    const response = await fetch("/api/public/h3/video/result", {
+  async function pollResult(id: string, taskProvider: VideoProvider): Promise<boolean> {
+    const resultEndpoint = taskProvider === "autodl-h3"
+      ? "/api/public/autodl/video/result"
+      : "/api/public/h3/video/result";
+    const response = await fetch(resultEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ taskId: id }),
@@ -223,7 +255,7 @@ export default function PublicH3Studio() {
     if (!response.ok || !data.ok) throw new Error(data.error || "查询视频状态失败");
     if (data.status === "failed") {
       clearStoredH3Task();
-      throw new Error(data.error || "H3 工作流执行失败");
+      throw new Error(data.error || `${providerLabel(taskProvider)} 工作流执行失败`);
     }
     setQueueStatus(data.queue || null);
     if (data.status === "ready" && data.videoUrl) {
@@ -237,10 +269,10 @@ export default function PublicH3Studio() {
       return true;
     }
     setStatus(data.queue?.isRunning
-      ? `H3 正在生成中，当前队列共 ${data.queue.total} 个任务。`
+      ? `${providerLabel(taskProvider)} 正在生成中，当前队列共 ${data.queue.total} 个任务。`
       : data.queue?.position
         ? `当前排在第 ${data.queue.position} 位，前方还有 ${data.queue.ahead} 个任务。`
-        : "H3 正在生成中，请保持页面打开…");
+        : `${providerLabel(taskProvider)} 正在生成中，请保持页面打开…`);
     return false;
   }
 
@@ -252,10 +284,11 @@ export default function PublicH3Studio() {
     setError(pollError instanceof Error ? pollError.message : "视频生成失败");
   }
 
-  async function monitorTask(id: string, startedAt: number, restoring = false): Promise<void> {
+  async function monitorTask(id: string, startedAt: number, restoring = false, taskProvider: VideoProvider = provider): Promise<void> {
     if (pollRef.current) clearInterval(pollRef.current);
     pollRef.current = null;
     setTaskId(id);
+    setProvider(taskProvider);
     setBusy(true);
     setError("");
     setQueueStatus(null);
@@ -263,10 +296,10 @@ export default function PublicH3Studio() {
     startElapsedTimer(startedAt);
 
     try {
-      const ready = await pollResult(id);
+      const ready = await pollResult(id, taskProvider);
       if (!ready) {
         pollRef.current = setInterval(() => {
-          void pollResult(id).catch(handlePollingError);
+          void pollResult(id, taskProvider).catch(handlePollingError);
         }, 4000);
       }
     } catch (pollError) {
@@ -296,44 +329,68 @@ export default function PublicH3Studio() {
       setError("请至少添加一张参考图、一段参考视频或一段参考音频。 ");
       return;
     }
+    if (provider === "autodl-h3" && referenceVideos.some(Boolean)) {
+      setError("AutoDL ComfyUI H3 当前不支持参考视频，请切换 MiniMax H3 或移除参考视频。 ");
+      return;
+    }
+    if (provider === "autodl-h3" && mode === "reference2video" && !referenceImageUrls.length && !referenceAudios.length) {
+      setError("AutoDL ComfyUI H3 的多媒体参考模式至少需要参考图或参考音频。 ");
+      return;
+    }
     setBusy(true);
     setError("");
     setVideoUrl("");
     setTaskId("");
     setQueueStatus(null);
     clearStoredH3Task();
-    setStatus("正在提交到 AutoDL…");
+    setStatus(`正在提交到 ${providerLabel(provider)}…`);
     const startedAt = Date.now();
     startElapsedTimer(startedAt);
     try {
-      const body: Record<string, unknown> = {
-        mode,
-        prompt: mode === "reference2video"
-          ? convertReferenceAliases(prompt.trim(), referenceImageUrls.length, referenceVideos.length, referenceAudios.length)
-          : prompt.trim(),
-        duration,
-        videoAspectRatio: ratio,
-      };
-      if (mode === "image2video-first") body.imageUrl = images.single;
-      if (mode === "image2video-first-last") {
+      const h3Prompt = mode === "reference2video"
+        ? convertReferenceAliases(prompt.trim(), referenceImageUrls.length, referenceVideos.length, referenceAudios.length)
+        : prompt.trim();
+      const autoDLReferenceImageUrls = mode === "image2video-first"
+        ? [images.single]
+        : mode === "image2video-first-last"
+          ? [images.start, images.end]
+          : referenceImageUrls;
+      // 两种模型共用同一套输入控件，按模型接口分别组装请求体。
+      const body: Record<string, unknown> = provider === "autodl-h3"
+        ? {
+            prompt: [prompt.trim(), camera.trim() ? `运镜补充：${camera.trim()}` : ""].filter(Boolean).join("\n"),
+            duration,
+            resolution: autoDLResolutionFor(ratio, autoDLQuality),
+            referenceImageUrls: autoDLReferenceImageUrls,
+            referenceAudioUrls: mode === "reference2video" ? referenceAudios : [],
+          }
+        : {
+            mode,
+            prompt: h3Prompt,
+            duration,
+            resolution: h3Quality,
+            videoAspectRatio: ratio,
+          };
+      if (provider === "h3" && mode === "image2video-first") body.imageUrl = images.single;
+      if (provider === "h3" && mode === "image2video-first-last") {
         body.startImageUrl = images.start;
         body.endImageUrl = images.end;
       }
-      if (mode === "reference2video") {
+      if (provider === "h3" && mode === "reference2video") {
         body.referenceImageUrls = referenceImageUrls;
         body.referenceVideoUrls = referenceVideos;
         body.referenceAudioUrls = referenceAudios;
       }
-      if (camera.trim()) body.cameraScript = camera.trim();
-      const response = await fetch("/api/public/h3/video", {
+      if (provider === "h3" && camera.trim()) body.cameraScript = camera.trim();
+      const response = await fetch(provider === "autodl-h3" ? "/api/public/autodl/video" : "/api/public/h3/video", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       const data = await response.json();
       if (!response.ok || !data.ok || !data.taskId) throw new Error(data.error || "视频任务提交失败");
-      storeH3Task({ taskId: data.taskId, startedAt });
-      await monitorTask(data.taskId, startedAt);
+      storeH3Task({ taskId: data.taskId, startedAt, provider });
+      await monitorTask(data.taskId, startedAt, false, provider);
     } catch (generationError) {
       stopElapsedTimer();
       setBusy(false);
@@ -444,8 +501,59 @@ export default function PublicH3Studio() {
         <div className="grid overflow-hidden border border-[#1a2744] bg-[#050c1d] xl:grid-cols-[268px_minmax(0,1fr)_330px]">
           <aside className="border-b border-[#1a2744] bg-[#071027] p-3 xl:border-b-0 xl:border-r">
             <div className="mb-4">
-              <label className="mb-1 block text-xs text-[#9fb4df]">模型</label>
-              <div className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-base text-[#e7f0ff]">MiniMax H3（AutoDL RTX 5090）</div>
+              <label className="mb-2 block text-xs text-[#9fb4df]">视频模型</label>
+              {/* 使用模型卡片呈现当前选择，并让默认 AutoDL 状态在页面上清晰可见。 */}
+              <div className="space-y-2">
+                {VIDEO_PROVIDER_OPTIONS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={busy}
+                    className={`flex w-full items-start gap-3 border px-3 py-3 text-left transition ${provider === item.id ? "border-[#63c7db] bg-[#0e3441]" : "border-[#1a2744] bg-[#070f24] hover:border-[#315a78]"} disabled:cursor-not-allowed disabled:opacity-60`}
+                    onClick={() => {
+                      setProvider(item.id);
+                      // MiniMax H3 最短 4 秒，切换模型时避免保留不合法的时长值。
+                      if (item.id === "h3") setDuration((current) => Math.max(4, current));
+                      setError("");
+                      setVideoUrl("");
+                    }}
+                  >
+                    <span className={`mt-1 grid h-3.5 w-3.5 shrink-0 place-items-center rounded-full border ${provider === item.id ? "border-[#4ab4ca] bg-[#4ab4ca]" : "border-[#9fc4d4]"}`}>
+                      {provider === item.id && <span className="h-1.5 w-1.5 rounded-full bg-[#071027]" />}
+                    </span>
+                    <span>
+                      <strong className="block text-sm text-[#e7f0ff]">{item.label}</strong>
+                      <span className="mt-1 block text-xs leading-5 text-[#6f86b6]">{item.hint}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mb-4">
+              <label className="mb-1 block text-xs text-[#9fb4df]">{provider === "autodl-h3" ? "AutoDL 清晰度" : "H3 清晰度"}</label>
+              {provider === "autodl-h3" ? (
+                <select
+                  value={autoDLQuality}
+                  disabled={busy}
+                  onChange={(event) => setAutoDLQuality(event.target.value as AutoDLQuality)}
+                  className="w-full border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm text-[#e7f0ff] outline-none focus:border-[#2c6cff] disabled:opacity-60"
+                >
+                  <option value="480p">480p</option>
+                  <option value="768p">768p</option>
+                  <option value="1080p">1080p</option>
+                </select>
+              ) : (
+                <select
+                  value={h3Quality}
+                  disabled={busy}
+                  onChange={(event) => setH3Quality(event.target.value as H3Quality)}
+                  className="w-full border border-[#1a2744] bg-[#070f24] px-3 py-2 text-sm text-[#e7f0ff] outline-none focus:border-[#2c6cff] disabled:opacity-60"
+                >
+                  <option value="standard">标准</option>
+                  <option value="high">高清</option>
+                </select>
+              )}
             </div>
 
             <div className="mb-4">
@@ -480,8 +588,8 @@ export default function PublicH3Studio() {
 
             <div className="mb-4">
               <div className="mb-1 flex items-center justify-between text-xs text-[#9fb4df]"><span>时长</span><span>{duration}s</span></div>
-              <input type="range" min={4} max={15} value={duration} onChange={(event) => setDuration(Number(event.target.value))} className="w-full accent-[#6fa5ff]" />
-              <p className="mt-1 text-xs leading-5 text-[#60759f]">H3 支持 4-15 秒；帧数和最终尺寸以工作流为准。</p>
+              <input type="range" min={provider === "autodl-h3" ? 1 : 4} max={15} value={duration} onChange={(event) => setDuration(Number(event.target.value))} className="w-full accent-[#6fa5ff]" />
+              <p className="mt-1 text-xs leading-5 text-[#60759f]">{provider === "autodl-h3" ? "AutoDL 支持 1-15 秒；输出尺寸以工作流为准。" : "H3 支持 4-15 秒；帧数和最终尺寸以工作流为准。"}</p>
             </div>
 
             <div className="border-t border-[#1a2744] pt-3">
@@ -492,7 +600,7 @@ export default function PublicH3Studio() {
 
           <section className="flex min-h-[620px] flex-col bg-[#050b1a]">
             <div className="flex items-center justify-between border-b border-[#1a2744] bg-[#071027] px-3 py-2">
-              <div className="flex items-center gap-2 text-sm"><span className="bg-[#2c6cff] px-2 py-1 text-white">视频生成</span><span className="text-[#8fa5cf]">{selectedMode.label}</span></div>
+              <div className="flex items-center gap-2 text-sm"><span className="bg-[#2c6cff] px-2 py-1 text-white">视频生成</span><span className="text-[#8fa5cf]">{providerLabel(provider)} · {selectedMode.label}</span></div>
               {taskId && <span className="max-w-36 truncate text-xs text-[#60759f]">任务 {taskId}</span>}
             </div>
             <div className="flex flex-1 items-center justify-center p-3 sm:p-5">
@@ -503,8 +611,8 @@ export default function PublicH3Studio() {
                   <div className="flex flex-col items-center gap-4 text-center">
                     <span className="h-8 w-8 animate-spin border-2 border-[#74a7ff] border-t-transparent" />
                     <div>
-                      <p className="text-base text-[#e7f0ff]">H3 正在渲染镜头</p>
-                      <p className="mt-1 text-sm text-[#6f86b6]">已运行 {formatElapsed(elapsedSeconds)} · 5090 正在执行 H3 工作流</p>
+                      <p className="text-base text-[#e7f0ff]">{providerLabel(provider)} 正在渲染镜头</p>
+                      <p className="mt-1 text-sm text-[#6f86b6]">已运行 {formatElapsed(elapsedSeconds)} · 正在执行当前模型工作流</p>
                       {queueStatus && (
                         <div className="mt-3 grid grid-cols-3 border border-[#2b416e] bg-[#071027] text-xs text-[#b8cce8]">
                           <div className="border-r border-[#2b416e] px-3 py-2"><span className="block text-[#6f86b6]">前方任务</span><strong className="mt-1 block text-base text-white">{queueStatus.ahead ?? "-"}</strong></div>
@@ -573,7 +681,7 @@ export default function PublicH3Studio() {
                 {videoUrl ? <a href={videoUrl} download className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-center text-sm text-[#dbe9ff] hover:bg-[#18366d]">下载视频</a> : <span className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-center text-sm text-[#52678f]">等待结果</span>}
               </div>
             </div>
-            <div className="mt-4 border border-[#1a2744] bg-[#070f24] px-3 py-2 text-xs leading-5 text-[#6f86b6]">无需登录。生成请求将通过叮咛短剧服务器转发至 AutoDL 的 H3 工作流。</div>
+            <div className="mt-4 border border-[#1a2744] bg-[#070f24] px-3 py-2 text-xs leading-5 text-[#6f86b6]">无需登录。生成请求将通过叮咛短剧服务器转发至当前选择的 H3 工作流。</div>
           </aside>
         </div>
       </div>
