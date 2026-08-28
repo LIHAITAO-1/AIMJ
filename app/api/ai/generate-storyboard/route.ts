@@ -330,6 +330,8 @@ export async function POST(req: NextRequest) {
       const result = await deepseekChatJsonDetailed<Resp>(
         buildStoryboardMessages(batch, sceneCatalog, characterNames, stylePrompt, visualMode),
         { shots: batch },
+        // 分镜批次失败时标明具体批次阶段，便于定位 DeepSeek 网络或响应问题。
+        { operation: `分镜生成（第 ${Math.floor(start / STORYBOARD_BATCH_SIZE) + 1} 批）`, throwOnError: true },
       );
       usedModel = usedModel || result.usedModel;
       const generated = Array.isArray(result.data.shots) ? result.data.shots : [];
@@ -342,6 +344,8 @@ export async function POST(req: NextRequest) {
           const retryResult = await deepseekChatJsonDetailed<Resp>(
             buildStoryboardMessages([fallbackShot], sceneCatalog, characterNames, stylePrompt, visualMode, true),
             { shots: [fallbackShot] },
+            // 重试也使用明确阶段名称，避免重试失败后再次只显示通用错误。
+            { operation: `分镜质量重试（${fallbackShot.sceneNo}-${fallbackShot.shotIndex || 1}）`, throwOnError: true },
           );
           usedModel = usedModel || retryResult.usedModel;
           const retryShots = Array.isArray(retryResult.data.shots) ? retryResult.data.shots : [];

@@ -102,7 +102,9 @@ export async function POST(req: NextRequest) {
           content: `请提取以下剧本：\n${script}`,
         },
       ],
-      fallback
+      fallback,
+      // 角色与场景识别必须把上游网络和接口错误反馈给用户，避免只显示笼统的 fetch failed。
+      { operation: "角色与场景识别", throwOnError: true },
     );
 
     const characters = Array.isArray(result.characters)
