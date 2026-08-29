@@ -10,6 +10,8 @@ type ZealmanResponse = Record<string, unknown>;
 type WorkflowNode = { inputs?: Record<string, unknown>; [key: string]: unknown };
 type WorkflowTemplate = Record<string, WorkflowNode>;
 
+const ZEALMAN_REQUEST_TIMEOUT_MS = 20_000;
+
 const DEFAULT_WORKFLOWS: Record<MiniMaxH3VideoMode, string> = {
   text2video: "U03-minimax_h3_light2v-文生视频加速版API-V2",
   "image2video-first": "U02-minimax_h3_图生视频基础版-V2",
@@ -30,6 +32,21 @@ function getBaseUrl(): string {
   const value = process.env.MINIMAX_H3_ZEALMAN_URL?.trim();
   if (!value) throw new Error("未配置 MINIMAX_H3_ZEALMAN_URL");
   return value.replace(/\/$/, "");
+}
+
+async function fetchWithTimeout(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ZEALMAN_REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`Zealman 请求超过 ${ZEALMAN_REQUEST_TIMEOUT_MS / 1000} 秒未响应`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function isZealmanConfigured(): boolean {
@@ -54,9 +71,18 @@ async function parseResponse(response: Response): Promise<ZealmanResponse> {
 
 function readableError(data: ZealmanResponse, fallback: string): string {
   const detail = data.error || data.message || data.node_errors;
-  if (!detail) return fallback;
+  if (!detail) {
+    const raw = typeof data.raw === "string" ? data.raw.replace(/\s+/g, " ").trim() : "";
+    return raw ? `${fallback}：${raw.slice(0, 500)}` : fallback;
+  }
   const text = typeof detail === "string" ? detail : JSON.stringify(detail);
   return text.length > 5000 ? `${text.slice(0, 5000)}…` : text;
+}
+
+function responseTaskId(data: ZealmanResponse): string | null {
+  const nested = data.data && typeof data.data === "object" ? data.data as ZealmanResponse : null;
+  const candidates = [data.prompt_id, data.task_id, data.id, nested?.prompt_id, nested?.task_id, nested?.id];
+  return candidates.find((value): value is string => typeof value === "string" && value.trim().length > 0)?.trim() || null;
 }
 
 function dimensions(input: MiniMaxH3Request): [number, number] {
@@ -94,7 +120,7 @@ async function uploadImage(baseUrl: string, imageUrl: string): Promise<string> {
     if (!/^https?:$/.test(parsed.protocol) || host === "localhost" || host.endsWith(".localhost") || /^127\.|^10\.|^192\.168\.|^169\.254\./.test(host)) {
       throw new Error("H3 参考图必须是公开的 http(s) URL 或 data:image URL");
     }
-    const response = await fetch(parsed, { cache: "no-store" });
+    const response = await fetchWithTimeout(parsed, { cache: "no-store" });
     if (!response.ok) throw new Error(`下载 H3 参考图失败：HTTP ${response.status}`);
     body = await response.arrayBuffer();
     contentType = response.headers.get("content-type") || contentType;
@@ -104,7 +130,7 @@ async function uploadImage(baseUrl: string, imageUrl: string): Promise<string> {
   const form = new FormData();
   form.append("file", new Blob([body as BlobPart], { type: contentType }), filename);
   form.append("overwrite", "true");
-  const response = await fetch(`${baseUrl}/api/comfy/upload/file`, { method: "POST", body: form, cache: "no-store" });
+  const response = await fetchWithTimeout(`${baseUrl}/api/comfy/upload/file`, { method: "POST", body: form, cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok || typeof data.name !== "string") {
     throw new Error(`上传 H3 参考图失败：${readableError(data, `HTTP ${response.status}`)}`);
@@ -118,13 +144,13 @@ async function uploadMedia(baseUrl: string, mediaUrl: string, filename: string):
   if (!/^https?:$/.test(parsed.protocol) || host === "localhost" || host.endsWith(".localhost") || /^127\.|^10\.|^192\.168\.|^169\.254\./.test(host)) {
     throw new Error("媒体地址必须是公开的 http(s) URL");
   }
-  const response = await fetch(parsed, { cache: "no-store" });
+  const response = await fetchWithTimeout(parsed, { cache: "no-store" });
   if (!response.ok) throw new Error(`下载媒体失败：HTTP ${response.status}`);
   const contentType = response.headers.get("content-type") || "application/octet-stream";
   const form = new FormData();
   form.append("file", new Blob([await response.arrayBuffer()], { type: contentType }), filename);
   form.append("overwrite", "true");
-  const uploadResponse = await fetch(`${baseUrl}/api/comfy/upload/file`, { method: "POST", body: form, cache: "no-store" });
+  const uploadResponse = await fetchWithTimeout(`${baseUrl}/api/comfy/upload/file`, { method: "POST", body: form, cache: "no-store" });
   const data = await parseResponse(uploadResponse);
   if (!uploadResponse.ok || typeof data.name !== "string") {
     throw new Error(`上传媒体失败：${readableError(data, `HTTP ${uploadResponse.status}`)}`);
@@ -143,7 +169,7 @@ type ZealmanWorkflowConfig = {
 };
 
 async function readWorkflowConfig(baseUrl: string, id: string): Promise<ZealmanWorkflowConfig> {
-  const response = await fetch(`${baseUrl}/api/workflow/config/${encodeURIComponent(id)}`, { cache: "no-store" });
+  const response = await fetchWithTimeout(`${baseUrl}/api/workflow/config/${encodeURIComponent(id)}`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (
     !response.ok
@@ -152,6 +178,9 @@ async function readWorkflowConfig(baseUrl: string, id: string): Promise<ZealmanW
     || !data.workflow_template
     || typeof data.workflow_template !== "object"
   ) {
+    if (response.status === 404) {
+      throw new Error(`Zealman 工作流接口返回 HTTP 404，当前地址可能不是 Zealman 服务或端口映射已失效：${baseUrl}`);
+    }
     throw new Error(`读取 Zealman 工作流配置失败：${readableError(data, `HTTP ${response.status}`)}`);
   }
   return {
@@ -254,7 +283,7 @@ async function submitDirectComfyPrompt(
   workflowTemplate: WorkflowTemplate,
   inputValues: Record<string, unknown>,
 ): Promise<MiniMaxH3SubmitResult> {
-  const response = await fetch(`${baseUrl}/prompt`, {
+  const response = await fetchWithTimeout(`${baseUrl}/prompt`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -264,14 +293,15 @@ async function submitDirectComfyPrompt(
     cache: "no-store",
   });
   const data = await parseResponse(response);
-  if (!response.ok || typeof data.prompt_id !== "string") {
+  const taskId = responseTaskId(data);
+  if (!response.ok || !taskId) {
     return {
       raw: data,
       taskId: null,
-      error: `Zealman H3 直连 ComfyUI 提交失败：${readableError(data, `HTTP ${response.status}`)}`,
+      error: `Zealman H3 直连 ComfyUI 提交失败：${readableError(data, `HTTP ${response.status}，响应字段：${Object.keys(data).join(",") || "无"}`)}`,
     };
   }
-  return { raw: { ...data, direct_prompt: true }, taskId: data.prompt_id };
+  return { raw: { ...data, direct_prompt: true }, taskId };
 }
 
 async function submitZealmanWorkflowById(
@@ -280,7 +310,7 @@ async function submitZealmanWorkflowById(
   inputValues: Record<string, unknown>,
   workflowTemplate: WorkflowTemplate,
 ): Promise<MiniMaxH3SubmitResult> {
-  const response = await fetch(`${baseUrl}/api/workflow/generate`, {
+  const response = await fetchWithTimeout(`${baseUrl}/api/workflow/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -291,7 +321,8 @@ async function submitZealmanWorkflowById(
     cache: "no-store",
   });
   const data = await parseResponse(response);
-  if (!response.ok || data.success === false || typeof data.prompt_id !== "string") {
+  const taskId = responseTaskId(data);
+  if (!response.ok || data.success === false || !taskId) {
     const directResult = await submitDirectComfyPrompt(baseUrl, workflowTemplate, inputValues);
     if (directResult.taskId) return directResult;
     return {
@@ -300,11 +331,11 @@ async function submitZealmanWorkflowById(
       error: `Zealman 工作流提交失败：${readableError(data, `HTTP ${response.status}`)}；${directResult.error}`,
     };
   }
-  return { raw: data, taskId: data.prompt_id };
+  return { raw: data, taskId };
 }
 
 async function freeMemory(baseUrl: string): Promise<void> {
-  await fetch(`${baseUrl}/api/comfy/proxy/free`, {
+  await fetchWithTimeout(`${baseUrl}/api/comfy/proxy/free`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ unload_models: true, free_memory: true }),
@@ -373,7 +404,7 @@ export async function cancelZealmanH3VideoTask(taskId: string): Promise<{ cancel
   let cancelled = false;
   for (const request of requests) {
     try {
-      const response = await fetch(baseUrl + request.path, {
+      const response = await fetchWithTimeout(baseUrl + request.path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(request.body),
@@ -394,7 +425,7 @@ export async function cancelZealmanH3VideoTask(taskId: string): Promise<{ cancel
 
 export async function queryZealmanH3VideoResult(taskId: string): Promise<MiniMaxH3PollResult> {
   const baseUrl = getBaseUrl();
-  const response = await fetch(`${baseUrl}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const response = await fetchWithTimeout(`${baseUrl}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: `Zealman H3 查询失败：HTTP ${response.status}` };
   if (data.pending !== false) return { raw: data, filename: null, subfolder: "", type: "output" };
@@ -423,7 +454,7 @@ function outputUrlFromResults(data: ZealmanResponse, kind: "audio" | "video"): s
 }
 
 export async function fetchZealmanOutputUrl(sourceUrl: string): Promise<Response> {
-  return fetch(new URL(sourceUrl, getBaseUrl()), { cache: "no-store" });
+  return fetchWithTimeout(new URL(sourceUrl, getBaseUrl()), { cache: "no-store" });
 }
 
 const DEFAULT_TTS_WORKFLOW = "N2-单人声音克隆FishAudio S2pro";
@@ -499,7 +530,7 @@ export async function submitZealmanLipSyncWorkflow(input: {
 }
 
 export async function queryZealmanAudioResult(taskId: string): Promise<ZealmanAudioPollResult> {
-  const response = await fetch(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const response = await fetchWithTimeout(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok) return { raw: data, sourceUrl: null, failed: true, failMessage: `音频工作流查询失败：HTTP ${response.status}` };
   if (data.error) return { raw: data, sourceUrl: null, failed: true, failMessage: readableError(data, "音频工作流执行失败") };
@@ -510,7 +541,7 @@ export async function queryZealmanAudioResult(taskId: string): Promise<ZealmanAu
 }
 
 export async function queryZealmanLipSyncResult(taskId: string): Promise<{ raw: unknown; sourceUrl: string | null; failed?: boolean; failMessage?: string }> {
-  const response = await fetch(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const response = await fetchWithTimeout(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok) return { raw: data, sourceUrl: null, failed: true, failMessage: `口型同步查询失败：HTTP ${response.status}` };
   if (data.error) return { raw: data, sourceUrl: null, failed: true, failMessage: readableError(data, "口型同步工作流执行失败") };
@@ -521,7 +552,7 @@ export async function queryZealmanLipSyncResult(taskId: string): Promise<{ raw: 
 }
 
 export async function queryZealmanH3Queue(taskId: string): Promise<MiniMaxH3QueueResult> {
-  const response = await fetch(`${getBaseUrl()}/api/comfy/queue-status`, { cache: "no-store" });
+  const response = await fetchWithTimeout(`${getBaseUrl()}/api/comfy/queue-status`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok) throw new Error(`Zealman H3 队列查询失败：HTTP ${response.status}`);
   // 兼容不同 Zealman 版本的队列字段；只有拿到真实排位时才返回位置，避免伪造数据。
@@ -569,7 +600,7 @@ export async function fetchZealmanH3Output(taskId: string, filename: string, sub
   }) as { url: string } | undefined;
   if (!video) return new Response("H3 输出文件不存在", { status: 404 });
   const url = new URL(video.url, getBaseUrl());
-  return fetch(url, { cache: "no-store", headers: range ? { Range: range } : undefined });
+  return fetchWithTimeout(url, { cache: "no-store", headers: range ? { Range: range } : undefined });
 }
 
 export type ZealmanImageWorkflowMode = "character-sheet" | "text2image";
@@ -656,7 +687,7 @@ export async function submitZealmanImageWorkflow(input: {
   });
   if (input.mode === "character-sheet") setImageSize(inputValues, keys, 1536, 1024);
 
-  const response = await fetch(`${baseUrl}/api/workflow/generate`, {
+  const response = await fetchWithTimeout(`${baseUrl}/api/workflow/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -691,7 +722,7 @@ function imageOutputFromResults(data: ZealmanResponse): { filename: string; subf
 }
 
 export async function queryZealmanImageResult(taskId: string): Promise<ZealmanImagePollResult> {
-  const response = await fetch(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+  const response = await fetchWithTimeout(`${getBaseUrl()}/api/workflow/result?prompt_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
   const data = await parseResponse(response);
   if (!response.ok) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: `图片工作流查询失败：HTTP ${response.status}` };
   if (data.error) return { raw: data, filename: null, subfolder: "", type: "output", failed: true, failMessage: readableError(data, "图片工作流执行失败") };
@@ -705,5 +736,5 @@ export async function fetchZealmanImageOutput(taskId: string, filename: string, 
   if (!result.filename || result.filename !== filename || result.subfolder !== subfolder || result.type !== type || !result.sourceUrl) {
     return new Response("图片输出文件不存在", { status: 404 });
   }
-  return fetch(new URL(result.sourceUrl, getBaseUrl()), { cache: "no-store" });
+  return fetchWithTimeout(new URL(result.sourceUrl, getBaseUrl()), { cache: "no-store" });
 }
