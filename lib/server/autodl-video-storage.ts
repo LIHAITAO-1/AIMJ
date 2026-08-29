@@ -13,12 +13,9 @@ export async function persistAutoDLVideoOutput(sourceUrl: string, taskId: string
 
   const pathname = `aimj/auto-videos/autodl-${safeFilename(taskId)}.mp4`;
   try {
-    const existing = await head(pathname);
-    return existing.url;
+    return (await head(pathname)).url;
   } catch (error) {
-    if (!(error instanceof BlobNotFoundError)) {
-      throw error;
-    }
+    if (!(error instanceof BlobNotFoundError)) throw error;
   }
 
   const upstream = await fetchAutoDLVideoSource(sourceUrl);
@@ -26,12 +23,20 @@ export async function persistAutoDLVideoOutput(sourceUrl: string, taskId: string
     throw new Error("AutoDL 视频地址已失效，无法保存");
   }
   const body = await upstream.arrayBuffer();
-  const blob = await put(pathname, body, {
-    access: "public",
-    addRandomSuffix: false,
-    allowOverwrite: false,
-    contentType: upstream.headers.get("content-type") || "video/mp4",
-    cacheControlMaxAge: 31536000,
-  });
-  return blob.url;
+  try {
+    const blob = await put(pathname, body, {
+      access: "public",
+      addRandomSuffix: false,
+      allowOverwrite: false,
+      contentType: upstream.headers.get("content-type") || "video/mp4",
+      cacheControlMaxAge: 31536000,
+    });
+    return blob.url;
+  } catch (error) {
+    try {
+      return (await head(pathname)).url;
+    } catch {
+      throw error;
+    }
+  }
 }

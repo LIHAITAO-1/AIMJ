@@ -17,13 +17,6 @@ type QueueStatus = {
   ahead: number | null;
   isRunning: boolean;
 };
-type StoredH3Task = {
-  taskId: string;
-  startedAt: number;
-  provider?: VideoProvider;
-  videoUrl?: string;
-};
-
 // 公共 H3 工作台的默认模型与清晰度，AutoDL 任务也通过服务端代理提交。
 const DEFAULT_VIDEO_PROVIDER: VideoProvider = "autodl-h3";
 const DEFAULT_H3_QUALITY: H3Quality = "high";
@@ -94,28 +87,6 @@ function readDataUrl(file: File): Promise<string> {
   });
 }
 
-function readStoredH3Task(): StoredH3Task | null {
-  try {
-    const value = window.localStorage.getItem(H3_TASK_STORAGE_KEY);
-    if (!value) return null;
-    const task = JSON.parse(value) as Partial<StoredH3Task>;
-    if (typeof task.taskId !== "string" || !task.taskId || typeof task.startedAt !== "number") return null;
-    const provider = task.provider === "autodl-h3" || task.provider === "h3" ? task.provider : "h3";
-    const videoUrl = typeof task.videoUrl === "string" && task.videoUrl.trim() ? task.videoUrl.trim() : undefined;
-    return { taskId: task.taskId, startedAt: task.startedAt, provider, videoUrl };
-  } catch {
-    return null;
-  }
-}
-
-function storeH3Task(task: StoredH3Task): void {
-  window.localStorage.setItem(H3_TASK_STORAGE_KEY, JSON.stringify(task));
-}
-
-function clearStoredH3Task(): void {
-  window.localStorage.removeItem(H3_TASK_STORAGE_KEY);
-}
-
 export default function PublicH3Studio() {
   const [provider, setProvider] = useState<VideoProvider>(DEFAULT_VIDEO_PROVIDER);
   const [h3Quality, setH3Quality] = useState<H3Quality>(DEFAULT_H3_QUALITY);
@@ -142,34 +113,13 @@ export default function PublicH3Studio() {
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startedAtRef = useRef<number | null>(null);
 
-  useEffect(() => () => {
-    if (pollRef.current) clearInterval(pollRef.current);
-    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
-  }, []);
-
   useEffect(() => {
-    const resumeStoredTask = () => {
-      const storedTask = readStoredH3Task();
-      if (!storedTask) return;
-      if (storedTask.videoUrl) {
-        setTaskId(storedTask.taskId);
-        setProvider(storedTask.provider || "h3");
-        setVideoUrl(storedTask.videoUrl);
-        setBusy(false);
-        setStatus("已恢复上次生成的视频");
-        return;
-      }
-      void monitorTask(storedTask.taskId, storedTask.startedAt, true, storedTask.provider || "h3");
+    // 清除旧版本遗留的任务记录，刷新页面不恢复任何输入或结果。
+    window.localStorage.removeItem(H3_TASK_STORAGE_KEY);
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+      if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
     };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") resumeStoredTask();
-    };
-
-    resumeStoredTask();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-    // monitorTask 仅依赖稳定的 React setter 和 ref。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function stopElapsedTimer(): number {
@@ -267,7 +217,6 @@ export default function PublicH3Studio() {
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || "查询视频状态失败");
     if (data.status === "failed") {
-      clearStoredH3Task();
       throw new Error(data.error || `${providerLabel(taskProvider)} 工作流执行失败`);
     }
     setQueueStatus(data.queue || null);
@@ -277,12 +226,6 @@ export default function PublicH3Studio() {
       const elapsed = stopElapsedTimer();
       setVideoUrl(data.videoUrl);
       setQueueStatus(null);
-      storeH3Task({
-        taskId: id,
-        startedAt: startedAtRef.current || Date.now(),
-        provider: taskProvider,
-        videoUrl: data.videoUrl,
-      });
       setStatus(`视频已生成，运行时间 ${formatElapsed(elapsed)}`);
       setBusy(false);
       return true;
@@ -300,11 +243,10 @@ export default function PublicH3Studio() {
     pollRef.current = null;
     stopElapsedTimer();
     setBusy(false);
-    clearStoredH3Task();
     setError(pollError instanceof Error ? pollError.message : "视频生成失败");
   }
 
-  async function monitorTask(id: string, startedAt: number, restoring = false, taskProvider: VideoProvider = provider): Promise<void> {
+  async function monitorTask(id: string, startedAt: number, taskProvider: VideoProvider = provider): Promise<void> {
     if (pollRef.current) clearInterval(pollRef.current);
     pollRef.current = null;
     setTaskId(id);
@@ -312,7 +254,6 @@ export default function PublicH3Studio() {
     setBusy(true);
     setError("");
     setQueueStatus(null);
-    if (restoring) setStatus("正在恢复上次生成任务…");
     startElapsedTimer(startedAt);
 
     try {
@@ -366,7 +307,6 @@ export default function PublicH3Studio() {
     setVideoUrl("");
     setTaskId("");
     setQueueStatus(null);
-    clearStoredH3Task();
     setStatus(`正在提交到 ${providerLabel(provider)}…`);
     const startedAt = Date.now();
     startElapsedTimer(startedAt);
@@ -414,8 +354,7 @@ export default function PublicH3Studio() {
       });
       const data = await response.json();
       if (!response.ok || !data.ok || !data.taskId) throw new Error(data.error || "视频任务提交失败");
-      storeH3Task({ taskId: data.taskId, startedAt, provider });
-      await monitorTask(data.taskId, startedAt, false, provider);
+      await monitorTask(data.taskId, startedAt, provider);
     } catch (generationError) {
       stopElapsedTimer();
       setBusy(false);
@@ -428,7 +367,6 @@ export default function PublicH3Studio() {
     pollRef.current = null;
     stopElapsedTimer();
     startedAtRef.current = null;
-    clearStoredH3Task();
     setPrompt("");
     setCamera("");
     setImages(emptyImageSlots());
