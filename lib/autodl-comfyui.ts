@@ -58,7 +58,8 @@ function getApiToken(): string {
 }
 
 function getWorkflowId(input: AutoDLVideoRequest): string {
-  if (input.mode === "storyboard2video") {
+  // 公共 H3 页面的多媒体参考与自动分镜共用 15 秒图像音频工作流。
+  if (input.mode === "storyboard2video" || input.mode === "reference2video") {
     return process.env.AUTODL_COMFYUI_STORYBOARD_WORKFLOW_ID?.trim()
       || "minimax_h3_image_audio_to_video_v2_15s";
   }
