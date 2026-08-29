@@ -3045,6 +3045,7 @@ export default function AutoStudio() {
           }
         : isAutoDL
           ? {
+              mode: "storyboard2video",
               prompt: videoPrompt,
               duration: Math.max(1, Math.min(15, Math.round(shot.duration))),
               resolution: autoDLResolutionFor(ratio, autoDLQuality),

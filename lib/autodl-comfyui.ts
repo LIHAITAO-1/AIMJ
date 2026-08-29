@@ -17,7 +17,8 @@ export type AutoDLVideoMode =
   | "text2video"
   | "image2video-first"
   | "image2video-first-last"
-  | "reference2video";
+  | "reference2video"
+  | "storyboard2video";
 
 export type AutoDLVideoRequest = {
   mode?: AutoDLVideoMode;
@@ -57,6 +58,10 @@ function getApiToken(): string {
 }
 
 function getWorkflowId(input: AutoDLVideoRequest): string {
+  if (input.mode === "storyboard2video") {
+    return process.env.AUTODL_COMFYUI_STORYBOARD_WORKFLOW_ID?.trim()
+      || "minimax_h3_image_audio_to_video_v2_15s";
+  }
   if (input.mode === "text2video") {
     return process.env.AUTODL_COMFYUI_TEXT2VIDEO_WORKFLOW_ID?.trim()
       || "minimax_h3_lightx2v_no_pic";

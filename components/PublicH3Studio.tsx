@@ -21,6 +21,7 @@ type StoredH3Task = {
   taskId: string;
   startedAt: number;
   provider?: VideoProvider;
+  videoUrl?: string;
 };
 
 // 公共 H3 工作台的默认模型与清晰度，AutoDL 任务也通过服务端代理提交。
@@ -100,7 +101,8 @@ function readStoredH3Task(): StoredH3Task | null {
     const task = JSON.parse(value) as Partial<StoredH3Task>;
     if (typeof task.taskId !== "string" || !task.taskId || typeof task.startedAt !== "number") return null;
     const provider = task.provider === "autodl-h3" || task.provider === "h3" ? task.provider : "h3";
-    return { taskId: task.taskId, startedAt: task.startedAt, provider };
+    const videoUrl = typeof task.videoUrl === "string" && task.videoUrl.trim() ? task.videoUrl.trim() : undefined;
+    return { taskId: task.taskId, startedAt: task.startedAt, provider, videoUrl };
   } catch {
     return null;
   }
@@ -148,7 +150,16 @@ export default function PublicH3Studio() {
   useEffect(() => {
     const resumeStoredTask = () => {
       const storedTask = readStoredH3Task();
-      if (storedTask) void monitorTask(storedTask.taskId, storedTask.startedAt, true, storedTask.provider || "h3");
+      if (!storedTask) return;
+      if (storedTask.videoUrl) {
+        setTaskId(storedTask.taskId);
+        setProvider(storedTask.provider || "h3");
+        setVideoUrl(storedTask.videoUrl);
+        setBusy(false);
+        setStatus("已恢复上次生成的视频");
+        return;
+      }
+      void monitorTask(storedTask.taskId, storedTask.startedAt, true, storedTask.provider || "h3");
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") resumeStoredTask();
@@ -266,6 +277,12 @@ export default function PublicH3Studio() {
       const elapsed = stopElapsedTimer();
       setVideoUrl(data.videoUrl);
       setQueueStatus(null);
+      storeH3Task({
+        taskId: id,
+        startedAt: startedAtRef.current || Date.now(),
+        provider: taskProvider,
+        videoUrl: data.videoUrl,
+      });
       setStatus(`视频已生成，运行时间 ${formatElapsed(elapsed)}`);
       setBusy(false);
       return true;
@@ -283,6 +300,7 @@ export default function PublicH3Studio() {
     pollRef.current = null;
     stopElapsedTimer();
     setBusy(false);
+    clearStoredH3Task();
     setError(pollError instanceof Error ? pollError.message : "视频生成失败");
   }
 

@@ -17,6 +17,7 @@ function mode(value: unknown): AutoDLVideoMode | undefined {
     "image2video-first",
     "image2video-first-last",
     "reference2video",
+    "storyboard2video",
   ];
   return typeof value === "string" && allowed.includes(value as AutoDLVideoMode)
     ? value as AutoDLVideoMode
