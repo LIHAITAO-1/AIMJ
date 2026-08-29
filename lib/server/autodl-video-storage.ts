@@ -1,4 +1,4 @@
-import { put } from "@vercel/blob";
+import { BlobNotFoundError, head, put } from "@vercel/blob";
 import { fetchAutoDLVideoSource } from "@/lib/autodl-comfyui";
 
 function safeFilename(value: string): string {
@@ -10,20 +10,28 @@ export async function persistAutoDLVideoOutput(sourceUrl: string, taskId: string
   if (!process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
     throw new Error("未配置 BLOB_READ_WRITE_TOKEN");
   }
+
+  const pathname = `aimj/auto-videos/autodl-${safeFilename(taskId)}.mp4`;
+  try {
+    const existing = await head(pathname);
+    return existing.url;
+  } catch (error) {
+    if (!(error instanceof BlobNotFoundError)) {
+      throw error;
+    }
+  }
+
   const upstream = await fetchAutoDLVideoSource(sourceUrl);
   if (!upstream.ok || !upstream.body) {
     throw new Error("AutoDL 视频地址已失效，无法保存");
   }
   const body = await upstream.arrayBuffer();
-  const blob = await put(
-    `aimj/auto-videos/${new Date().toISOString().slice(0, 10)}/autodl-${safeFilename(taskId)}.mp4`,
-    body,
-    {
-      access: "public",
-      addRandomSuffix: true,
-      contentType: upstream.headers.get("content-type") || "video/mp4",
-      cacheControlMaxAge: 31536000,
-    },
-  );
+  const blob = await put(pathname, body, {
+    access: "public",
+    addRandomSuffix: false,
+    allowOverwrite: false,
+    contentType: upstream.headers.get("content-type") || "video/mp4",
+    cacheControlMaxAge: 31536000,
+  });
   return blob.url;
 }
