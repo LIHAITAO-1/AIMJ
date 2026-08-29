@@ -77,6 +77,19 @@ function readableResponse(data: AutoDLResponse, fallback: string): string {
   return detail || fallback;
 }
 
+function submissionDiagnostic(response: Response, data: AutoDLResponse, workflowId: string): string {
+  const requestId = typeof data.request_id === "string" ? data.request_id.trim() : "";
+  const code = typeof data.code === "string" ? data.code.trim() : "";
+  const detail = readableResponse(data, "AutoDL 视频任务提交失败，未返回 task_id");
+  return [
+    detail,
+    `HTTP ${response.status}`,
+    `workflow=${workflowId}`,
+    code && `code=${code}`,
+    requestId && `request_id=${requestId}`,
+  ].filter(Boolean).join("；");
+}
+
 async function parseResponse(response: Response): Promise<AutoDLResponse> {
   const text = await response.text();
   try {
@@ -148,8 +161,9 @@ export async function submitAutoDLVideo(input: AutoDLVideoRequest): Promise<Auto
     });
   }
 
+  const selectedWorkflowId = getWorkflowId(input);
   const response = await fetch(
-    getApiBaseUrl() + "/" + encodeURIComponent(getWorkflowId(input)),
+    getApiBaseUrl() + "/" + encodeURIComponent(selectedWorkflowId),
     {
     method: "POST",
     headers: requestHeaders(),
@@ -161,10 +175,17 @@ export async function submitAutoDLVideo(input: AutoDLVideoRequest): Promise<Auto
   const task = taskFromResponse(data);
   const taskId = typeof task?.task_id === "string" ? task.task_id.trim() : "";
   if (!response.ok || data.code !== "Success" || !taskId) {
+    console.error("AutoDL video submission failed", {
+      httpStatus: response.status,
+      workflowId: selectedWorkflowId,
+      responseCode: data.code,
+      requestId: data.request_id,
+      dataKeys: task ? Object.keys(task) : [],
+    });
     return {
       raw: data,
       taskId: null,
-      error: readableResponse(data, "AutoDL 视频任务提交失败，未返回 task_id"),
+      error: submissionDiagnostic(response, data, selectedWorkflowId),
     };
   }
   return { raw: data, taskId };
