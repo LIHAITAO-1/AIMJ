@@ -9,6 +9,7 @@ out
 build
 dist
 tmp
+public/uploads/
 
 # env
 .env
