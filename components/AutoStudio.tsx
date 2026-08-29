@@ -28,6 +28,10 @@ type ShotStatus =
 type ImageTaskAction = "character-sheet" | "character-text" | "scene" | "prop";
 type CharacterBatchAction = "character-text" | "character-sheet" | null;
 type CharacterType = "individual" | "group";
+type ImageGenerationOptions = {
+  silent?: boolean;
+  onFailure?: (message: string) => void;
+};
 
 type PendingImageTask = {
   taskId: string;
@@ -3690,7 +3694,7 @@ export default function AutoStudio() {
 
   async function generateCharacterSheet(
     character: Character | null = selectedCharacter,
-    options: { silent?: boolean } = {},
+    options: ImageGenerationOptions = {},
   ): Promise<boolean> {
     if (!character) return false;
     if (isGroupCharacter(character)) {
@@ -3726,12 +3730,13 @@ export default function AutoStudio() {
         setNotice("角色四视图已生成，总览图已更新");
       return true;
     } catch (generationError) {
+      updateCharacterImageTask(projectId, character.id, undefined);
+      const message = generationError instanceof Error
+        ? generationError.message
+        : "角色四视图生成失败";
+      options.onFailure?.(message);
       if (!options.silent && isCurrentProject(projectId))
-        setError(
-          generationError instanceof Error
-            ? generationError.message
-            : "角色四视图生成失败",
-        );
+        setError(message);
       return false;
     } finally {
       stopImageGeneration(generationKey);
@@ -3740,7 +3745,7 @@ export default function AutoStudio() {
 
   async function generateCharacterTextImage(
     character: Character | null = selectedCharacter,
-    options: { silent?: boolean } = {},
+    options: ImageGenerationOptions = {},
   ): Promise<boolean> {
     if (!character) return false;
     const projectId = activeProjectId;
@@ -3764,12 +3769,13 @@ export default function AutoStudio() {
         setNotice("角色图片已生成，总览图已更新");
       return true;
     } catch (generationError) {
+      updateCharacterImageTask(projectId, character.id, undefined);
+      const message = generationError instanceof Error
+        ? generationError.message
+        : "角色图片生成失败";
+      options.onFailure?.(message);
       if (!options.silent && isCurrentProject(projectId))
-        setError(
-          generationError instanceof Error
-            ? generationError.message
-            : "角色图片生成失败",
-        );
+        setError(message);
       return false;
     } finally {
       stopImageGeneration(generationKey);
@@ -3778,7 +3784,7 @@ export default function AutoStudio() {
 
   async function generateSceneImage(
     scene: Scene | null = selectedScene,
-    options: { silent?: boolean } = {},
+    options: ImageGenerationOptions = {},
   ): Promise<boolean> {
     if (!scene) return false;
     const projectId = activeProjectId;
@@ -3802,12 +3808,13 @@ export default function AutoStudio() {
         setNotice("场景图片已生成，总览图已更新");
       return true;
     } catch (generationError) {
+      updateSceneImageTask(projectId, scene.id, undefined);
+      const message = generationError instanceof Error
+        ? generationError.message
+        : "场景图片生成失败";
+      options.onFailure?.(message);
       if (!options.silent && isCurrentProject(projectId))
-        setError(
-          generationError instanceof Error
-            ? generationError.message
-            : "场景图片生成失败",
-        );
+        setError(message);
       return false;
     } finally {
       stopImageGeneration(generationKey);
@@ -3816,7 +3823,7 @@ export default function AutoStudio() {
 
   async function generatePropImage(
     prop: Prop | null = selectedProp,
-    options: { silent?: boolean } = {},
+    options: ImageGenerationOptions = {},
   ): Promise<boolean> {
     if (!prop) return false;
     const projectId = activeProjectId;
@@ -3835,19 +3842,19 @@ export default function AutoStudio() {
       return true;
     } catch (generationError) {
       updatePropImageTask(projectId, prop.id, undefined);
+      const message = generationError instanceof Error
+        ? generationError.message
+        : "道具图片生成失败";
+      options.onFailure?.(message);
       if (!options.silent && isCurrentProject(projectId))
-        setError(
-          generationError instanceof Error
-            ? generationError.message
-            : "道具图片生成失败",
-        );
+        setError(message);
       return false;
     } finally {
       stopImageGeneration(generationKey);
     }
   }
 
-  // 批量任务逐个绑定实体 ID，单个任务失败不会中断其他角色或场景的生成。
+  // 图片工作流会共享显存和文件输出目录，批量任务按顺序提交，避免互相释放或覆盖资源。
   async function generateAllCharacterImages() {
     if (characterBatchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
@@ -3860,14 +3867,19 @@ export default function AutoStudio() {
     setCharacterBatchAction("character-text");
     setError("");
     try {
-      const results = await Promise.all(
-        targets.map((character) =>
-          generateCharacterTextImage(character, { silent: true }),
-        ),
-      );
+      const failures: string[] = [];
+      const results: boolean[] = [];
+      for (const character of targets) {
+        results.push(await generateCharacterTextImage(character, {
+          silent: true,
+          onFailure: (message) => failures.push(`${character.name}：${message}`),
+        }));
+      }
       const successCount = results.filter(Boolean).length;
-      if (isCurrentProject(projectId))
+      if (isCurrentProject(projectId)) {
         setNotice(`角色图片批量生成完成：${successCount}/${targets.length}`);
+        if (failures.length) setError(`失败角色：${failures.slice(0, 5).join("；")}${failures.length > 5 ? `；另有 ${failures.length - 5} 个失败` : ""}`);
+      }
     } finally {
       characterBatchActionRef.current = null;
       setCharacterBatchAction(null);
@@ -3900,21 +3912,26 @@ export default function AutoStudio() {
     setCharacterBatchAction("character-sheet");
     setError("");
     try {
-      const results = await Promise.all(
-        targets.map((character) =>
-          generateCharacterSheet(character, { silent: true }),
-        ),
-      );
+      const failures: string[] = [];
+      const results: boolean[] = [];
+      for (const character of targets) {
+        results.push(await generateCharacterSheet(character, {
+          silent: true,
+          onFailure: (message) => failures.push(`${character.name}：${message}`),
+        }));
+      }
       const successCount = results.filter(Boolean).length;
       const skippedMessages = [
         groupCount ? `${groupCount} 个群像角色已跳过` : "",
         missingReferenceCount ? `${missingReferenceCount} 个角色没有有效参考图已跳过` : "",
       ].filter(Boolean);
       const skippedMessage = skippedMessages.length ? `，${skippedMessages.join("，")}` : "";
-      if (isCurrentProject(projectId))
+      if (isCurrentProject(projectId)) {
         setNotice(
           `角色四视图批量生成完成：${successCount}/${characters.length}${skippedMessage}`,
         );
+        if (failures.length) setError(`失败角色：${failures.slice(0, 5).join("；")}${failures.length > 5 ? `；另有 ${failures.length - 5} 个失败` : ""}`);
+      }
     } finally {
       characterBatchActionRef.current = null;
       setCharacterBatchAction(null);
@@ -3933,12 +3950,19 @@ export default function AutoStudio() {
     setSceneBatchRunning(true);
     setError("");
     try {
-      const results = await Promise.all(
-        targets.map((scene) => generateSceneImage(scene, { silent: true })),
-      );
+      const failures: string[] = [];
+      const results: boolean[] = [];
+      for (const scene of targets) {
+        results.push(await generateSceneImage(scene, {
+          silent: true,
+          onFailure: (message) => failures.push(`${scene.name}：${message}`),
+        }));
+      }
       const successCount = results.filter(Boolean).length;
-      if (isCurrentProject(projectId))
+      if (isCurrentProject(projectId)) {
         setNotice(`场景图片批量生成完成：${successCount}/${targets.length}`);
+        if (failures.length) setError(`失败场景：${failures.slice(0, 5).join("；")}${failures.length > 5 ? `；另有 ${failures.length - 5} 个失败` : ""}`);
+      }
     } finally {
       sceneBatchRunningRef.current = false;
       setSceneBatchRunning(false);
@@ -3957,12 +3981,19 @@ export default function AutoStudio() {
     setPropBatchRunning(true);
     setError("");
     try {
-      const results = await Promise.all(
-        targets.map((prop) => generatePropImage(prop, { silent: true })),
-      );
+      const failures: string[] = [];
+      const results: boolean[] = [];
+      for (const prop of targets) {
+        results.push(await generatePropImage(prop, {
+          silent: true,
+          onFailure: (message) => failures.push(`${prop.name}：${message}`),
+        }));
+      }
       const successCount = results.filter(Boolean).length;
-      if (isCurrentProject(projectId))
+      if (isCurrentProject(projectId)) {
         setNotice(`道具图片批量生成完成：${successCount}/${targets.length}`);
+        if (failures.length) setError(`失败道具：${failures.slice(0, 5).join("；")}${failures.length > 5 ? `；另有 ${failures.length - 5} 个失败` : ""}`);
+      }
     } finally {
       propBatchRunningRef.current = false;
       setPropBatchRunning(false);

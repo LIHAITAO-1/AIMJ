@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { releaseZealmanMemory } from "@/lib/minimax-h3-zealman";
 import { persistAutoImageOutput } from "@/lib/server/auto-image-storage";
 
 export const dynamic = "force-dynamic";
@@ -23,13 +22,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    let url: string;
-    try {
-      url = await persistAutoImageOutput({ taskId, filename, subfolder, type });
-    } finally {
-      // 旧地址迁移完成后再释放资源，避免迁移过程读取不到原文件。
-      await releaseZealmanMemory();
-    }
+    const url = await persistAutoImageOutput({ taskId, filename, subfolder, type });
     return NextResponse.json({ ok: true, url });
   } catch (error) {
     console.error("Persist Auto image failed:", error);
