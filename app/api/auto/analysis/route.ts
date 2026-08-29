@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { POST as runAutoAnalysis } from "@/app/api/auto/analysis/run/route";
 import { createAutoAnalysisTask } from "@/lib/server/auto-analysis";
 import { getPool } from "@/lib/server/members";
 
@@ -16,12 +17,11 @@ export async function POST(request: NextRequest) {
   try {
     const task = await createAutoAnalysisTask(getPool(), body);
     // 创建成功后立即由服务端发起执行，浏览器刷新不会取消这次内部请求。
-    const runUrl = new URL("/api/auto/analysis/run", request.url);
-    void fetch(runUrl, {
+    void runAutoAnalysis(new NextRequest("http://internal.local/api/auto/analysis/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ workspaceKey: task.workspaceKey, taskId: task.id }),
-    }).catch((error) => console.error("Start Auto analysis task failed:", error));
+    })).catch((error) => console.error("Start Auto analysis task failed:", error));
     return NextResponse.json({ ok: true, task: { id: task.id, script: task.script, visualMode: task.visualMode, startedAt: task.startedAt, status: task.status } });
   } catch (error) {
     console.error("Create Auto analysis task failed:", error);

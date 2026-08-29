@@ -419,7 +419,7 @@ const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
 // 仅用于兼容旧版前端残留代码；实际任务超时与恢复由服务端租约控制。
-const ANALYSIS_TASK_TIMEOUT_MS = 2 * 60 * 1000;
+const ANALYSIS_TASK_TIMEOUT_MS = 45 * 60 * 1000;
 // 视频任务每 3.5 秒查询一次，最长按任务创建时间等待 24 小时。
 const VIDEO_POLL_INTERVAL_MS = 3_500;
 const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
@@ -1256,6 +1256,9 @@ export default function AutoStudio() {
   const [analyzingProjects, setAnalyzingProjects] = useState<
     Record<string, boolean>
   >({});
+  const [cancellingProjects, setCancellingProjects] = useState<
+    Record<string, boolean>
+  >({});
   const [notice, setNotice] = useState("已载入示例剧本，可直接调整后生成");
   const [error, setError] = useState("");
   const [batchAction, setBatchAction] = useState<"generate" | "regenerate" | null>(null);
@@ -1270,6 +1273,8 @@ export default function AutoStudio() {
   // 让异步视频批处理始终读取最新的角色音色资产。
   charactersRef.current = characters;
   const analysisTaskPollers = useRef(new Set<string>());
+  const analysisCancelledTasks = useRef(new Set<string>());
+  const analysisPollAbortControllers = useRef(new Map<string, AbortController>());
   const analysisRequestIds = useRef(new Map<string, string>());
   const generating = useRef(new Set<string>());
   const stopped = useRef(new Set<string>());
@@ -1847,16 +1852,22 @@ export default function AutoStudio() {
   async function resumeAnalysisTask(projectId: string, task: PendingAnalysisTask) {
     if (!workspaceKey || analysisTaskPollers.current.has(task.id)) return;
     analysisTaskPollers.current.add(task.id);
+    const pollController = new AbortController();
+    analysisPollAbortControllers.current.set(task.id, pollController);
     setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
     try {
+      if (analysisCancelledTasks.current.has(task.id)) return;
       // 即使创建接口的内部执行请求因服务器重启丢失，刷新后的页面也会安全地重新领取同一任务。
       void fetch("/api/auto/analysis/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ workspaceKey, taskId: task.id }),
-      });
+      }).catch(() => undefined);
       for (;;) {
-        const response = await fetch(`/api/auto/analysis/result?workspaceKey=${encodeURIComponent(workspaceKey)}&taskId=${encodeURIComponent(task.id)}`);
+        if (analysisCancelledTasks.current.has(task.id)) return;
+        const response = await fetch(`/api/auto/analysis/result?workspaceKey=${encodeURIComponent(workspaceKey)}&taskId=${encodeURIComponent(task.id)}`, {
+          signal: pollController.signal,
+        });
         const data = await response.json() as {
           ok?: boolean;
           error?: string;
@@ -1872,13 +1883,62 @@ export default function AutoStudio() {
           if (isCurrentProject(projectId)) setError(data.task.error || "AI 识别失败，请重试。");
           return;
         }
+        if (data.task.status === "cancelled") {
+          updateProjectAnalysisTask(projectId, undefined, task.startedAt);
+          analysisCancelledTasks.current.delete(task.id);
+          if (isCurrentProject(projectId)) setNotice("识别已取消");
+          return;
+        }
         await new Promise<void>((resolve) => window.setTimeout(resolve, 2_500));
       }
     } catch (error) {
-      if (isCurrentProject(projectId)) setError(error instanceof Error ? error.message : "识别任务恢复失败");
+      if (!analysisCancelledTasks.current.has(task.id) && (error as { name?: string })?.name !== "AbortError" && isCurrentProject(projectId)) {
+        setError(error instanceof Error ? error.message : "识别任务恢复失败");
+      }
     } finally {
       analysisTaskPollers.current.delete(task.id);
+      analysisPollAbortControllers.current.delete(task.id);
       setAnalyzingProjects((current) => {
+        const next = { ...current };
+        delete next[projectId];
+        return next;
+      });
+    }
+  }
+
+  async function cancelAnalysisTask(projectId: string, task: PendingAnalysisTask) {
+    if (!workspaceKey || cancellingProjects[projectId]) return;
+    analysisCancelledTasks.current.add(task.id);
+    analysisPollAbortControllers.current.get(task.id)?.abort();
+    setCancellingProjects((current) => ({ ...current, [projectId]: true }));
+    try {
+      const response = await fetch("/api/auto/analysis/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceKey, taskId: task.id }),
+      });
+      const data = await response.json().catch(() => ({})) as {
+        ok?: boolean;
+        error?: string;
+        task?: { status?: string };
+      };
+      if (!response.ok || !data.ok) throw new Error(data.error || "取消识别任务失败");
+      if (data.task?.status === "cancelled") {
+        updateProjectAnalysisTask(projectId, undefined, task.startedAt);
+        if (isCurrentProject(projectId)) {
+          setError("");
+          setNotice("识别已取消");
+        }
+      } else {
+        // 任务可能在点击取消的同时已完成，交还给正常轮询处理终态。
+        analysisCancelledTasks.current.delete(task.id);
+        if (data.task?.status === "ready") void resumeAnalysisTask(projectId, task);
+      }
+    } catch (error) {
+      analysisCancelledTasks.current.delete(task.id);
+      if (isCurrentProject(projectId)) setError(error instanceof Error ? error.message : "取消识别任务失败");
+    } finally {
+      setCancellingProjects((current) => {
         const next = { ...current };
         delete next[projectId];
         return next;
@@ -4419,25 +4479,42 @@ export default function AutoStudio() {
                 />
                 <div className="auto-panel-footer">
                   <span>{script ? "内容已准备好" : "等待输入"}</span>
-                  <button
-                    type="button"
-                    className="auto-primary-button"
-                    disabled={
-                      Boolean(analyzingProjects[activeProjectId]) ||
-                      analysisPending ||
-                      !script.trim()
-                    }
-                    onClick={() => void analyzeScript()}
-                  >
-                    {analyzingProjects[activeProjectId] || analysisPending ? (
-                      <>
+                  {analysisPending ? (
+                    <>
+                      <button
+                        type="button"
+                        className="auto-primary-button"
+                        disabled
+                      >
                         <span className="auto-button-spinner" aria-hidden="true" />
                         AI 识别中...
-                      </>
-                    ) : (
-                      "✦ 识别角色与场景"
-                    )}
-                  </button>
+                      </button>
+                      <button
+                        type="button"
+                        className="auto-outline-button auto-cancel-button"
+                        disabled={Boolean(cancellingProjects[activeProjectId])}
+                        onClick={() => void cancelAnalysisTask(activeProjectId, analysisTask!)}
+                      >
+                        {cancellingProjects[activeProjectId] ? "取消中..." : "取消识别"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="auto-primary-button"
+                      disabled={Boolean(analyzingProjects[activeProjectId]) || !script.trim()}
+                      onClick={() => void analyzeScript()}
+                    >
+                      {analyzingProjects[activeProjectId] ? (
+                        <>
+                          <span className="auto-button-spinner" aria-hidden="true" />
+                          AI 识别中...
+                        </>
+                      ) : (
+                        "✦ 识别角色与场景"
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="auto-panel auto-flow-panel">

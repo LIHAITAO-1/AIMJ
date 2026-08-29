@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 
-export type AutoAnalysisStatus = "queued" | "processing" | "ready" | "failed";
+export type AutoAnalysisStatus = "queued" | "processing" | "ready" | "failed" | "cancelled";
 
 export type AutoAnalysisEntities = {
   characters: Array<Record<string, unknown>>;
@@ -42,6 +42,30 @@ type TaskRow = {
 };
 
 let schemaReady: Promise<void> | null = null;
+const activeAnalysisControllers = new Map<string, AbortController>();
+
+export class AutoAnalysisCancelledError extends Error {
+  constructor() {
+    super("识别任务已取消");
+    this.name = "AutoAnalysisCancelledError";
+  }
+}
+
+export function isAutoAnalysisCancelledError(error: unknown): boolean {
+  return error instanceof AutoAnalysisCancelledError;
+}
+
+export function registerAutoAnalysisController(taskId: string, controller: AbortController): void {
+  activeAnalysisControllers.set(taskId, controller);
+}
+
+export function unregisterAutoAnalysisController(taskId: string, controller: AbortController): void {
+  if (activeAnalysisControllers.get(taskId) === controller) activeAnalysisControllers.delete(taskId);
+}
+
+export function abortAutoAnalysisTask(taskId: string): void {
+  activeAnalysisControllers.get(taskId)?.abort();
+}
 
 function normalizeWorkspaceKey(value: unknown): string {
   const key = String(value || "").trim();
@@ -118,7 +142,7 @@ export async function ensureAutoAnalysisSchema(pool: Pool): Promise<void> {
         project_id text not null,
         script text not null,
         visual_mode text not null default 'live-action',
-        status text not null default 'queued' check (status in ('queued', 'processing', 'ready', 'failed')),
+        status text not null default 'queued' check (status in ('queued', 'processing', 'ready', 'failed', 'cancelled')),
         entities_json jsonb,
         result_json jsonb,
         error_message text,
@@ -127,6 +151,9 @@ export async function ensureAutoAnalysisSchema(pool: Pool): Promise<void> {
         created_at timestamptz not null default now(),
         updated_at timestamptz not null default now()
       );
+      alter table auto_analysis_tasks drop constraint if exists auto_analysis_tasks_status_check;
+      alter table auto_analysis_tasks add constraint auto_analysis_tasks_status_check
+        check (status in ('queued', 'processing', 'ready', 'failed', 'cancelled'));
       create unique index if not exists auto_analysis_tasks_active_project_idx
         on auto_analysis_tasks(workspace_key, project_id)
         where status in ('queued', 'processing');
@@ -198,6 +225,37 @@ export async function getAutoAnalysisTask(pool: Pool, workspaceKeyInput: unknown
   return result.rows[0] ? toTask(result.rows[0]) : null;
 }
 
+export async function isAutoAnalysisTaskCancelled(pool: Pool, taskIdInput: unknown): Promise<boolean> {
+  const taskId = normalizeTaskId(taskIdInput);
+  const result = await pool.query<{ status: AutoAnalysisStatus }>(
+    `select status from auto_analysis_tasks where id = $1`,
+    [taskId],
+  );
+  return result.rows[0]?.status === "cancelled";
+}
+
+export async function cancelAutoAnalysisTask(
+  pool: Pool,
+  workspaceKeyInput: unknown,
+  taskIdInput: unknown,
+): Promise<AutoAnalysisTask | null> {
+  await ensureAutoAnalysisSchema(pool);
+  const workspaceKey = normalizeWorkspaceKey(workspaceKeyInput);
+  const taskId = normalizeTaskId(taskIdInput);
+  const result = await pool.query<TaskRow>(
+    `update auto_analysis_tasks
+     set status = 'cancelled', error_message = null, worker_token = null, lease_expires_at = null, updated_at = now()
+     where workspace_key = $1 and id = $2 and status in ('queued', 'processing')
+     returning id, workspace_key, project_id, script, visual_mode, status, entities_json, result_json, error_message, worker_token, created_at`,
+    [workspaceKey, taskId],
+  );
+  if (result.rows[0]) {
+    abortAutoAnalysisTask(taskId);
+    return toTask(result.rows[0]);
+  }
+  return getAutoAnalysisTask(pool, workspaceKey, taskId);
+}
+
 export async function claimAutoAnalysisTask(pool: Pool, workspaceKeyInput: unknown, taskIdInput: unknown): Promise<{ task: AutoAnalysisTask; workerToken: string } | null> {
   await ensureAutoAnalysisSchema(pool);
   const workspaceKey = normalizeWorkspaceKey(workspaceKeyInput);
@@ -221,6 +279,16 @@ export async function saveAutoAnalysisEntities(pool: Pool, taskIdInput: unknown,
     `update auto_analysis_tasks set entities_json = $2::jsonb, updated_at = now()
      where id = $1 and status = 'processing' and worker_token = $3`,
     [taskId, JSON.stringify(entities), workerToken],
+  );
+}
+
+export async function renewAutoAnalysisLease(pool: Pool, taskIdInput: unknown, workerToken: string): Promise<void> {
+  const taskId = normalizeTaskId(taskIdInput);
+  await pool.query(
+    `update auto_analysis_tasks
+     set lease_expires_at = now() + interval '20 minutes', updated_at = now()
+     where id = $1 and status = 'processing' and worker_token = $2`,
+    [taskId, workerToken],
   );
 }
 

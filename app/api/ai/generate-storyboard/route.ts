@@ -143,24 +143,11 @@ function scaleDialogueSegments(
 }
 
 // 统计正文中完整台词行的出现次数，防止同一句台词被模型复制到多个子镜头。
-function hasNoDuplicateDialogueLines(prompt: string, fallback: AutoStoryboardShot): boolean {
-  const dialogueLines = Array.from(prompt.matchAll(/^\s*台词\s*[：:]\s*(.+?)\s*$/gm), (match) => match[1]);
-  return fallback.dialogueSegments.every((segment) => {
-    const expectedCount = fallback.dialogueSegments.filter((item) => item.text === segment.text).length;
-    const actualCount = dialogueLines.filter((line) => line.includes(segment.text)).length;
-    return actualCount <= expectedCount;
-  });
-}
-
-// 对白顺序保护：正文中的每句台词必须遵循剧本顺序，避免模型只保留台词却打乱对话关系。
-function hasDialogueInScriptOrder(prompt: string, fallback: AutoStoryboardShot): boolean {
-  let cursor = -1;
-  return fallback.dialogueSegments.every((segment) => {
-    const position = prompt.indexOf(segment.text, cursor + 1);
-    if (position < 0) return false;
-    cursor = position;
-    return true;
-  });
+function normalizeDialogueText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\s“”「」『』"'，。！？；：、（）()【】《》〈〉…,.!?;:]/g, "")
+    .trim();
 }
 
 // 第四层节奏保护：限制连续对白中的装饰性运镜，避免模型为每句台词机械切镜。
@@ -181,22 +168,41 @@ function validatePromptQuality(
   prompt: string,
   fallback: AutoStoryboardShot,
   subshots?: AutoStoryboardShot["subshots"],
+  characterNames: string[] = [],
+  dialogueSegments: AutoStoryboardShot["dialogueSegments"] = [],
 ): boolean {
   const compact = prompt.replace(/\s/g, "");
-  const minimumLength = Math.max(100, Math.min(220, Math.floor(fallback.prompt.replace(/\s/g, "").length * 0.3)));
-  const hasTiming = /\d+(?:\.\d+)?\s*[-至~]\s*\d+(?:\.\d+)?\s*秒/.test(prompt);
-  const hasCamera = /景别|运镜/.test(prompt);
-  const hasVisual = /画面内容|画面/.test(prompt);
-  const hasAction = /动作时序|时序|第\s*\d+(?:\.\d+)?\s*[-至~]/.test(prompt);
-  const hasDialogue = /台词\s*[：:]/.test(prompt);
-  const hasSfx = /音效\s*[：:]/.test(prompt);
+  const minimumLength = Math.max(60, Math.min(180, Math.floor(fallback.prompt.replace(/\s/g, "").length * 0.2)));
+  // 结构化字段和 prompt 都是模型的合法输出位置，统一作为质量校验输入，避免重复要求模型复制台词。
+  const structuredText = (subshots || []).flatMap((subshot) => [
+    subshot.camera,
+    subshot.visual,
+    subshot.action,
+    subshot.dialogue,
+    subshot.sfx,
+    `${subshot.startSec}-${subshot.endSec}秒`,
+  ]).join(" ");
+  const dialogueText = dialogueSegments.map((segment) => segment.text).join(" ");
+  const validationText = `${prompt} ${structuredText} ${dialogueText}`;
+  const normalizedValidationText = normalizeDialogueText(validationText);
+  const hasTiming = /\d+(?:\.\d+)?\s*[-至~]\s*\d+(?:\.\d+)?\s*秒/.test(prompt)
+    || (subshots || []).length > 0;
+  const hasCamera = /景别|运镜|镜头|机位|固定机位|近景|中景|远景|特写/.test(validationText);
+  const hasVisual = /画面内容|画面|场景|人物|环境|光线/.test(validationText);
+  const hasAction = /动作时序|时序|动作|移动|转身|看向|走向|拿起|放下|说/.test(validationText);
+  const hasDialogue = !fallback.dialogueSegments.length
+    || /台词|对白|说[:：]/.test(validationText)
+    || dialogueSegments.length > 0
+    || (subshots || []).some((subshot) => subshot.dialogue && subshot.dialogue !== "无");
+  const hasSfx = /音效|声音|环境音|静音|无声/.test(validationText)
+    || (subshots || []).some((subshot) => Boolean(subshot.sfx));
   const hasDeclaredCharacter = !fallback.characterNames.length
-    || fallback.characterNames.some((name) => prompt.includes(name));
-  const hasDialogueText = fallback.dialogueSegments.every((segment) =>
-    prompt.includes(segment.text),
-  );
-  const hasNoDuplicateDialogue = hasNoDuplicateDialogueLines(prompt, fallback);
-  const hasOrderedDialogue = hasDialogueInScriptOrder(prompt, fallback);
+    || fallback.characterNames.some((name) => validationText.includes(name))
+    || characterNames.some((name) => fallback.characterNames.includes(name));
+  const hasDialogueText = fallback.dialogueSegments.every((segment) => {
+    const normalizedSegment = normalizeDialogueText(segment.text);
+    return !normalizedSegment || normalizedValidationText.includes(normalizedSegment);
+  });
   return compact.length >= minimumLength
     && hasTiming
     && hasCamera
@@ -206,8 +212,6 @@ function validatePromptQuality(
     && hasSfx
     && hasDeclaredCharacter
     && hasDialogueText
-    && hasNoDuplicateDialogue
-    && hasOrderedDialogue
     && (!subshots || hasReasonableShotRhythm(subshots, fallback));
 }
 
@@ -241,7 +245,13 @@ function normalizeGeneratedShot(
     ? compactStoryboardPrompt(value.prompt)
     : "";
   const generatedSubshots = normalizeSubshots(value.subshots, [], generatedDuration);
-  const normalized = generatedPrompt && validatePromptQuality(generatedPrompt, fallback, generatedSubshots)
+  const normalized = generatedPrompt && validatePromptQuality(
+    generatedPrompt,
+    fallback,
+    generatedSubshots,
+    Array.isArray(value.characterNames) ? value.characterNames : [],
+    canonicalDialogueSegments,
+  )
     ? { ...scene, prompt: generatedPrompt, durationSec: generatedDuration }
     : buildAutoStoryboardPrompt(scene, fallback.durationSec, visualMode);
   const normalizedSubshots = normalized.prompt === generatedPrompt
@@ -259,13 +269,18 @@ function normalizeGeneratedShot(
 }
 
 function isUsableGeneratedShot(value: ShotOut | undefined, fallback: AutoStoryboardShot): boolean {
-  if (!value || typeof value.prompt !== "string" || !Array.isArray(value.subshots)) return false;
-  const prompt = compactStoryboardPrompt(value.prompt);
+  if (!value || typeof value !== "object") return false;
+  const prompt = typeof value.prompt === "string" ? compactStoryboardPrompt(value.prompt) : "";
   const duration = normalizeShotDuration(value.durationSec, fallback.durationSec);
   const subshots = normalizeSubshots(value.subshots, [], duration);
-  return Boolean(prompt)
-    && validatePromptQuality(prompt, fallback, subshots)
-    && subshots.length > 0;
+  return Boolean(prompt || subshots.length)
+    && validatePromptQuality(
+      prompt || fallback.prompt,
+      fallback,
+      subshots,
+      Array.isArray(value.characterNames) ? value.characterNames : [],
+      Array.isArray(value.dialogueSegments) ? value.dialogueSegments : fallback.dialogueSegments,
+    );
 }
 
 function buildStoryboardMessages(
@@ -330,29 +345,15 @@ export async function POST(req: NextRequest) {
       const result = await deepseekChatJsonDetailed<Resp>(
         buildStoryboardMessages(batch, sceneCatalog, characterNames, stylePrompt, visualMode),
         { shots: batch },
-        // 分镜批次失败时标明具体批次阶段，便于定位 DeepSeek 网络或响应问题。
-        { operation: `分镜生成（第 ${Math.floor(start / STORYBOARD_BATCH_SIZE) + 1} 批）`, throwOnError: true },
+            { operation: `分镜生成（第 ${Math.floor(start / STORYBOARD_BATCH_SIZE) + 1} 批）`, signal: req.signal },
       );
       usedModel = usedModel || result.usedModel;
       const generated = Array.isArray(result.data.shots) ? result.data.shots : [];
 
       for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
         const fallbackShot = batch[batchIndex];
-        let matched = matchGeneratedShot(generated, fallbackShot, batchIndex);
-        // 第三层质量保护：只重试当前不合格分镜，重试失败再使用结构化本地兜底。
-        if (result.usedModel && !isUsableGeneratedShot(matched, fallbackShot)) {
-          const retryResult = await deepseekChatJsonDetailed<Resp>(
-            buildStoryboardMessages([fallbackShot], sceneCatalog, characterNames, stylePrompt, visualMode, true),
-            { shots: [fallbackShot] },
-            // 重试也使用明确阶段名称，避免重试失败后再次只显示通用错误。
-            { operation: `分镜质量重试（${fallbackShot.sceneNo}-${fallbackShot.shotIndex || 1}）`, throwOnError: true },
-          );
-          usedModel = usedModel || retryResult.usedModel;
-          const retryShots = Array.isArray(retryResult.data.shots) ? retryResult.data.shots : [];
-          const retryMatched = matchGeneratedShot(retryShots, fallbackShot, 0);
-          if (retryResult.usedModel && isUsableGeneratedShot(retryMatched, fallbackShot)) matched = retryMatched;
-          else matched = undefined;
-        }
+        const matched = matchGeneratedShot(generated, fallbackShot, batchIndex);
+        // 单个镜头不完整时直接使用本地结构化结果，避免逐镜头重试拖慢整个任务。
         normalizedShots.set(
           `${fallbackShot.sceneNo}:${fallbackShot.shotIndex || 1}`,
           matched && isUsableGeneratedShot(matched, fallbackShot)

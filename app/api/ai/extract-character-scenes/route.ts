@@ -103,8 +103,7 @@ export async function POST(req: NextRequest) {
         },
       ],
       fallback,
-      // 角色与场景识别必须把上游网络和接口错误反馈给用户，避免只显示笼统的 fetch failed。
-      { operation: "角色与场景识别", throwOnError: true },
+      { operation: "角色与场景识别", signal: req.signal },
     );
 
     const characters = Array.isArray(result.characters)

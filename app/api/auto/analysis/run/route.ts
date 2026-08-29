@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { POST as extractCharacterScenes } from "@/app/api/ai/extract-character-scenes/route";
+import { POST as generateStoryboard } from "@/app/api/ai/generate-storyboard/route";
 import {
   claimAutoAnalysisTask,
   failAutoAnalysisTask,
   finishAutoAnalysisTask,
   getAutoAnalysisTask,
+  renewAutoAnalysisLease,
   saveAutoAnalysisEntities,
+  isAutoAnalysisTaskCancelled,
+  registerAutoAnalysisController,
+  unregisterAutoAnalysisController,
+  AutoAnalysisCancelledError,
+  isAutoAnalysisCancelledError,
   type AutoAnalysisEntities,
 } from "@/lib/server/auto-analysis";
 import { getPool } from "@/lib/server/members";
@@ -31,47 +39,31 @@ function internalFetchError(error: unknown): string {
   return detail.length ? detail.join(" / ") : "连接被拒绝、中断或超时";
 }
 
-function internalAppOrigin(request: NextRequest): string {
-  const requestUrl = new URL(request.url);
-  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0].trim();
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0].trim();
-  const configuredBaseUrl = process.env.APP_BASE_URL?.trim();
-  const isLocalHost = (host: string) => host === "localhost" || host.startsWith("localhost:") || host.startsWith("127.") || host.startsWith("[::1]");
-
-  if (forwardedHost && !isLocalHost(forwardedHost)) {
-    return `${forwardedProto || "https"}://${forwardedHost}`;
-  }
-  if (isLocalHost(requestUrl.host)) {
-    if (configuredBaseUrl) {
-      try {
-        const configuredUrl = new URL(configuredBaseUrl);
-        if (!isLocalHost(configuredUrl.host)) return configuredUrl.origin;
-      } catch {
-        // 配置地址格式错误时继续使用本机 HTTP 回调，并在请求失败时返回统一诊断信息。
-      }
-    }
-    // 反向代理可能把原始 HTTPS 传递成 localhost:3000，但 Next.js 本地端口通常只监听 HTTP。
-    return `http://${requestUrl.host}`;
-  }
-  return requestUrl.origin;
-}
-
-async function fetchInternalEndpoint(
-  request: NextRequest,
+async function callInternalEndpoint(
   pathname: string,
   body: Record<string, unknown>,
   stage: string,
+  signal: AbortSignal,
 ): Promise<Response> {
-  const endpoint = new URL(pathname, internalAppOrigin(request));
   try {
-    return await fetch(endpoint, {
+    const handler = pathname === "/api/ai/extract-character-scenes"
+      ? extractCharacterScenes
+      : generateStoryboard;
+    // 直接调用同进程处理器，避免长时间 DeepSeek 任务被内部 HTTP 的 headers timeout 中断。
+    return await handler(new NextRequest(`http://internal.local${pathname}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
+      signal,
+    }));
   } catch (error) {
-    // 后台调用站内接口失败时补充目标地址和网络原因，避免任务只保存 fetch failed。
-    throw new Error(`${stage}后台接口无法访问（${endpoint.origin}）；${internalFetchError(error)}。请检查线上域名解析、HTTPS、反向代理和服务端进程状态。`);
+    throw new Error(`${stage}处理失败；${internalFetchError(error)}。`);
+  }
+}
+
+async function throwIfAutoAnalysisCancelled(pool: ReturnType<typeof getPool>, taskId: string, signal: AbortSignal) {
+  if (signal.aborted || await isAutoAnalysisTaskCancelled(pool, taskId)) {
+    throw new AutoAnalysisCancelledError();
   }
 }
 
@@ -86,16 +78,25 @@ export async function POST(request: NextRequest) {
     }
 
     const { task, workerToken } = claimed;
+    const controller = new AbortController();
+    registerAutoAnalysisController(task.id, controller);
+    const leaseHeartbeat = setInterval(() => {
+      void renewAutoAnalysisLease(pool, task.id, workerToken).catch((error) => {
+        console.error("Renew Auto analysis task lease failed:", error);
+      });
+    }, 60_000);
     try {
+      await throwIfAutoAnalysisCancelled(pool, task.id, controller.signal);
       // 已保存角色场景后可从分镜阶段继续，避免租约恢复时重复调用 DeepSeek。
       let entities = task.entities;
       if (!entities) {
-        const entityResponse = await fetchInternalEndpoint(
-          request,
+        const entityResponse = await callInternalEndpoint(
           "/api/ai/extract-character-scenes",
           { script: task.script },
           "角色与场景识别",
+          controller.signal,
         );
+        await throwIfAutoAnalysisCancelled(pool, task.id, controller.signal);
         const entityData = await entityResponse.json().catch(() => null) as EntityResponse | null;
         if (!entityResponse.ok || !entityData) throw endpointError(entityData, "角色与场景识别失败");
         entities = {
@@ -106,8 +107,8 @@ export async function POST(request: NextRequest) {
         await saveAutoAnalysisEntities(pool, task.id, workerToken, entities);
       }
 
-      const storyboardResponse = await fetchInternalEndpoint(
-        request,
+      await throwIfAutoAnalysisCancelled(pool, task.id, controller.signal);
+      const storyboardResponse = await callInternalEndpoint(
         "/api/ai/generate-storyboard",
         {
           script: task.script,
@@ -119,14 +120,22 @@ export async function POST(request: NextRequest) {
           visualMode: task.visualMode,
         },
         "分镜生成",
+        controller.signal,
       );
+      await throwIfAutoAnalysisCancelled(pool, task.id, controller.signal);
       const storyboardData = await storyboardResponse.json().catch(() => null) as { shots?: Array<Record<string, unknown>> } | null;
       if (!storyboardResponse.ok || !storyboardData) throw endpointError(storyboardData, "分镜生成失败");
       await finishAutoAnalysisTask(pool, task.id, workerToken, { entities, shots: Array.isArray(storyboardData.shots) ? storyboardData.shots : [] });
       return NextResponse.json({ ok: true, status: "ready" });
     } catch (error) {
+      if (controller.signal.aborted || isAutoAnalysisCancelledError(error)) {
+        return NextResponse.json({ ok: true, status: "cancelled" });
+      }
       await failAutoAnalysisTask(pool, task.id, workerToken, error);
       throw error;
+    } finally {
+      clearInterval(leaseHeartbeat);
+      unregisterAutoAnalysisController(task.id, controller);
     }
   } catch (error) {
     console.error("Run Auto analysis task failed:", error);
