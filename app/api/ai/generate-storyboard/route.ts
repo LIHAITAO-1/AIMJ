@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { deepseekChatJsonDetailed } from "@/lib/deepseek";
+import { languageModelChatJson } from "@/lib/language-model";
+import { normalizeLanguageModel } from "@/lib/language-model-types";
 import {
   AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
@@ -19,6 +20,7 @@ type Req = {
   targetDurationSec?: number;
   maxDurationSec?: number;
   visualMode?: "live-action" | "anime";
+  languageModel?: unknown;
 };
 
 type ShotOut = Partial<AutoStoryboardShot> & {
@@ -326,6 +328,7 @@ export async function POST(req: NextRequest) {
     const sceneCatalog = Array.isArray(body.sceneCatalog) ? body.sceneCatalog : [];
     const characterNames = Array.isArray(body.characterNames) ? body.characterNames : [];
     const stylePrompt = (body.stylePrompt || "").trim();
+    const languageModel = normalizeLanguageModel(body.languageModel);
     // 兼容旧字段，但语义统一为单行最大时长，不把它当作固定目标时长。
     const maxDurationSec = clampDuration(body.maxDurationSec ?? body.targetDurationSec);
     const visualMode = body.visualMode === "anime" ? "anime" : "live-action";
@@ -342,10 +345,11 @@ export async function POST(req: NextRequest) {
     let usedModel = false;
     for (let start = 0; start < fallbackShots.length; start += STORYBOARD_BATCH_SIZE) {
       const batch = fallbackShots.slice(start, start + STORYBOARD_BATCH_SIZE);
-      const result = await deepseekChatJsonDetailed<Resp>(
+      const result = await languageModelChatJson<Resp>(
+        languageModel,
         buildStoryboardMessages(batch, sceneCatalog, characterNames, stylePrompt, visualMode),
         { shots: batch },
-            { operation: `分镜生成（第 ${Math.floor(start / STORYBOARD_BATCH_SIZE) + 1} 批）`, signal: req.signal },
+        { operation: `分镜生成（第 ${Math.floor(start / STORYBOARD_BATCH_SIZE) + 1} 批）`, signal: req.signal },
       );
       usedModel = usedModel || result.usedModel;
       const generated = Array.isArray(result.data.shots) ? result.data.shots : [];
@@ -366,7 +370,7 @@ export async function POST(req: NextRequest) {
     const shots = fallbackShots.map((fallbackShot) =>
       normalizedShots.get(`${fallbackShot.sceneNo}:${fallbackShot.shotIndex || 1}`) || fallbackShot,
     );
-    return NextResponse.json({ shots, provider: usedModel ? "deepseek" : "fallback" });
+    return NextResponse.json({ shots, provider: usedModel ? languageModel : "fallback", languageModel });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "分镜生成失败" }, { status: 500 });
   }

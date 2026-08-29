@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
+import {
+  normalizeLanguageModel,
+  type LanguageModelKey,
+} from "@/lib/language-model-types";
 
 export type AutoAnalysisStatus = "queued" | "processing" | "ready" | "failed" | "cancelled";
 
@@ -20,6 +24,7 @@ export type AutoAnalysisTask = {
   projectId: string;
   script: string;
   visualMode: "live-action" | "anime";
+  languageModel: LanguageModelKey;
   status: AutoAnalysisStatus;
   entities?: AutoAnalysisEntities;
   result?: AutoAnalysisResult;
@@ -33,6 +38,7 @@ type TaskRow = {
   project_id: string;
   script: string;
   visual_mode: "live-action" | "anime";
+  language_model: LanguageModelKey;
   status: AutoAnalysisStatus;
   entities_json: unknown;
   result_json: unknown;
@@ -125,6 +131,7 @@ function toTask(row: TaskRow): AutoAnalysisTask {
     projectId: row.project_id,
     script: row.script,
     visualMode: row.visual_mode === "anime" ? "anime" : "live-action",
+    languageModel: normalizeLanguageModel(row.language_model),
     status: row.status,
     entities: parseEntities(row.entities_json),
     result: parseResult(row.result_json),
@@ -142,6 +149,7 @@ export async function ensureAutoAnalysisSchema(pool: Pool): Promise<void> {
         project_id text not null,
         script text not null,
         visual_mode text not null default 'live-action',
+        language_model text not null default 'deepseek-v4-flash',
         status text not null default 'queued' check (status in ('queued', 'processing', 'ready', 'failed', 'cancelled')),
         entities_json jsonb,
         result_json jsonb,
@@ -154,6 +162,7 @@ export async function ensureAutoAnalysisSchema(pool: Pool): Promise<void> {
       alter table auto_analysis_tasks drop constraint if exists auto_analysis_tasks_status_check;
       alter table auto_analysis_tasks add constraint auto_analysis_tasks_status_check
         check (status in ('queued', 'processing', 'ready', 'failed', 'cancelled'));
+      alter table auto_analysis_tasks add column if not exists language_model text not null default 'deepseek-v4-flash';
       create unique index if not exists auto_analysis_tasks_active_project_idx
         on auto_analysis_tasks(workspace_key, project_id)
         where status in ('queued', 'processing');
@@ -172,6 +181,7 @@ export async function createAutoAnalysisTask(pool: Pool, input: {
   projectId?: unknown;
   script?: unknown;
   visualMode?: unknown;
+  languageModel?: unknown;
 }): Promise<AutoAnalysisTask> {
   await ensureAutoAnalysisSchema(pool);
   const workspaceKey = normalizeWorkspaceKey(input.workspaceKey);
@@ -180,9 +190,10 @@ export async function createAutoAnalysisTask(pool: Pool, input: {
   if (!script) throw new Error("AUTO_ANALYSIS_SCRIPT_EMPTY");
   if (script.length > 5_000_000) throw new Error("AUTO_ANALYSIS_SCRIPT_TOO_LARGE");
   const visualMode = input.visualMode === "anime" ? "anime" : "live-action";
+  const languageModel = normalizeLanguageModel(input.languageModel);
 
   const active = await pool.query<TaskRow>(
-    `select id, workspace_key, project_id, script, visual_mode, status, entities_json, result_json, error_message, worker_token, created_at
+    `select id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at
      from auto_analysis_tasks
      where workspace_key = $1 and project_id = $2 and status in ('queued', 'processing')
      limit 1`,
@@ -192,17 +203,17 @@ export async function createAutoAnalysisTask(pool: Pool, input: {
 
   try {
     const created = await pool.query<TaskRow>(
-      `insert into auto_analysis_tasks (id, workspace_key, project_id, script, visual_mode)
-       values ($1, $2, $3, $4, $5)
-       returning id, workspace_key, project_id, script, visual_mode, status, entities_json, result_json, error_message, worker_token, created_at`,
-      [randomUUID(), workspaceKey, projectId, script, visualMode],
+      `insert into auto_analysis_tasks (id, workspace_key, project_id, script, visual_mode, language_model)
+       values ($1, $2, $3, $4, $5, $6)
+       returning id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at`,
+      [randomUUID(), workspaceKey, projectId, script, visualMode, languageModel],
     );
     return toTask(created.rows[0]);
   } catch (error) {
     // 并发点击时由唯一索引保证只保留一个进行中的任务。
     if ((error as { code?: string }).code !== "23505") throw error;
     const existing = await pool.query<TaskRow>(
-      `select id, workspace_key, project_id, script, visual_mode, status, entities_json, result_json, error_message, worker_token, created_at
+      `select id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at
        from auto_analysis_tasks
        where workspace_key = $1 and project_id = $2 and status in ('queued', 'processing')
        limit 1`,
@@ -218,7 +229,7 @@ export async function getAutoAnalysisTask(pool: Pool, workspaceKeyInput: unknown
   const workspaceKey = normalizeWorkspaceKey(workspaceKeyInput);
   const taskId = normalizeTaskId(taskIdInput);
   const result = await pool.query<TaskRow>(
-    `select id, workspace_key, project_id, script, visual_mode, status, entities_json, result_json, error_message, worker_token, created_at
+    `select id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at
      from auto_analysis_tasks where workspace_key = $1 and id = $2`,
     [workspaceKey, taskId],
   );
@@ -246,7 +257,7 @@ export async function cancelAutoAnalysisTask(
     `update auto_analysis_tasks
      set status = 'cancelled', error_message = null, worker_token = null, lease_expires_at = null, updated_at = now()
      where workspace_key = $1 and id = $2 and status in ('queued', 'processing')
-     returning id, workspace_key, project_id, script, visual_mode, status, entities_json, result_json, error_message, worker_token, created_at`,
+     returning id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at`,
     [workspaceKey, taskId],
   );
   if (result.rows[0]) {
@@ -267,7 +278,7 @@ export async function claimAutoAnalysisTask(pool: Pool, workspaceKeyInput: unkno
      set status = 'processing', worker_token = $3, lease_expires_at = now() + interval '20 minutes', updated_at = now()
      where workspace_key = $1 and id = $2
        and (status = 'queued' or (status = 'processing' and lease_expires_at < now()))
-     returning id, workspace_key, project_id, script, visual_mode, status, entities_json, result_json, error_message, worker_token, created_at`,
+     returning id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at`,
     [workspaceKey, taskId, workerToken],
   );
   return result.rows[0] ? { task: toTask(result.rows[0]), workerToken } : null;

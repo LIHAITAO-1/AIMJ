@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ workspaceKey: task.workspaceKey, taskId: task.id }),
     })).catch((error) => console.error("Start Auto analysis task failed:", error));
-    return NextResponse.json({ ok: true, task: { id: task.id, script: task.script, visualMode: task.visualMode, startedAt: task.startedAt, status: task.status } });
+    return NextResponse.json({ ok: true, task: { id: task.id, script: task.script, visualMode: task.visualMode, languageModel: task.languageModel, startedAt: task.startedAt, status: task.status } });
   } catch (error) {
     console.error("Create Auto analysis task failed:", error);
     return errorResponse(error);

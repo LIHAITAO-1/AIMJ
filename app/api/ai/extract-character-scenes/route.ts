@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { deepseekChatJson } from "@/lib/deepseek";
 import { extractCharactersAndScenes } from "@/lib/aiExtract";
+import { languageModelChatJson } from "@/lib/language-model";
+import { normalizeLanguageModel } from "@/lib/language-model-types";
 
 type CharacterOut = {
   name: string;
@@ -65,7 +66,7 @@ function normalizeSceneDescription(text: string) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as { script?: string };
+    const body = (await req.json()) as { script?: string; languageModel?: unknown };
     const script = (body.script || "").trim();
     if (!script) {
       return NextResponse.json({ error: "剧本为空" }, { status: 400 });
@@ -90,7 +91,9 @@ export async function POST(req: NextRequest) {
       })),
     };
 
-    const result = await deepseekChatJson<ExtractResp>(
+    const languageModel = normalizeLanguageModel(body.languageModel);
+    const result = await languageModelChatJson<ExtractResp>(
+      languageModel,
       [
         {
           role: "system",
@@ -106,18 +109,18 @@ export async function POST(req: NextRequest) {
       { operation: "角色与场景识别", signal: req.signal },
     );
 
-    const characters = Array.isArray(result.characters)
-      ? result.characters
+    const characters = Array.isArray(result.data.characters)
+      ? result.data.characters
           .filter((x) => x?.name)
           .map((x) => ({ ...x, description: normalizeCharacterDescription(x.description || "") }))
       : [];
-    const scenes = Array.isArray(result.scenes)
-      ? result.scenes
+    const scenes = Array.isArray(result.data.scenes)
+      ? result.data.scenes
           .filter((x) => x?.name)
           .map((x) => ({ ...x, description: normalizeSceneDescription(x.description || "") }))
       : [];
-    const props = Array.isArray(result.props)
-      ? result.props
+    const props = Array.isArray(result.data.props)
+      ? result.data.props
           .filter((x) => x?.name)
           .map((x) => ({
             name: String(x.name).trim(),
@@ -129,7 +132,8 @@ export async function POST(req: NextRequest) {
       characters: characters.length ? characters : fallback.characters.map((x) => ({ ...x, description: normalizeCharacterDescription(x.description || "") })),
       scenes: scenes.length ? scenes : fallback.scenes.map((x) => ({ ...x, description: normalizeSceneDescription(x.description || "") })),
       props: props.length ? props : fallback.props,
-      provider: characters.length || scenes.length || props.length ? "deepseek" : "fallback",
+      provider: result.usedModel ? result.model : "fallback",
+      languageModel,
     });
   } catch (e) {
     return NextResponse.json(

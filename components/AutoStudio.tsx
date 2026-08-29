@@ -11,6 +11,10 @@ import {
   type AutoSubshot,
 } from "@/lib/auto-storyboard";
 import type { AutoDLVideoResolution } from "@/lib/autodl-comfyui-types";
+import {
+  normalizeLanguageModel,
+  type LanguageModelKey,
+} from "@/lib/language-model-types";
 
 type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
 type ModelKey = "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
@@ -44,6 +48,7 @@ type PendingAnalysisTask = {
   script: string;
   startedAt: number;
   visualMode: "live-action" | "anime";
+  languageModel: LanguageModelKey;
 };
 
 type Character = {
@@ -171,6 +176,7 @@ function normalizeAnalysisTask(value: unknown): PendingAnalysisTask | undefined 
     script: item.script,
     startedAt: item.startedAt,
     visualMode: item.visualMode === "anime" ? "anime" : "live-action",
+    languageModel: normalizeLanguageModel(item.languageModel),
   };
 }
 
@@ -275,6 +281,7 @@ type StudioProject = {
   shots: Shot[];
   analysisTask?: PendingAnalysisTask;
   model: ModelKey;
+  languageModel: LanguageModelKey;
   ratio: string;
   autoDownload: boolean;
   inheritPreviousShot: boolean;
@@ -997,6 +1004,7 @@ function makeEmptyProject(
     props: [],
     shots: [],
     model: "h3",
+    languageModel: "deepseek-v4-flash",
     ratio: "9:16",
     autoDownload: true,
     inheritPreviousShot: false,
@@ -1163,6 +1171,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
       source.model === "seedance-pro"
         ? source.model
         : "h3",
+    languageModel: normalizeLanguageModel(source.languageModel),
     ratio:
       typeof source.ratio === "string" && source.ratio !== "16:9"
         ? source.ratio
@@ -1244,6 +1253,7 @@ export default function AutoStudio() {
     {},
   );
   const [model, setModel] = useState<ModelKey>("h3");
+  const [languageModel, setLanguageModel] = useState<LanguageModelKey>("deepseek-v4-flash");
   const [ratio, setRatio] = useState("9:16");
   const [autoDownload, setAutoDownload] = useState(true);
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
@@ -1385,6 +1395,7 @@ export default function AutoStudio() {
               }));
         setShots(migratedShots);
         setModel(activeProject.model);
+        setLanguageModel(activeProject.languageModel);
         setRatio(activeProject.ratio);
         setAutoDownload(activeProject.autoDownload);
         setInheritPreviousShot(
@@ -1465,6 +1476,7 @@ export default function AutoStudio() {
           setProps(activeProject.props);
           setShots(activeProject.shots);
           setModel(activeProject.model);
+          setLanguageModel(activeProject.languageModel);
           setRatio(activeProject.ratio);
           setAutoDownload(activeProject.autoDownload);
           setInheritPreviousShot(activeProject.inheritPreviousShot);
@@ -1505,6 +1517,7 @@ export default function AutoStudio() {
               props,
               shots,
               model,
+              languageModel,
               ratio,
               autoDownload,
               inheritPreviousShot,
@@ -1541,6 +1554,7 @@ export default function AutoStudio() {
     props,
     shots,
     model,
+    languageModel,
     ratio,
     autoDownload,
     inheritPreviousShot,
@@ -1849,7 +1863,7 @@ export default function AutoStudio() {
     const resultShots = enrichedShots.length ? enrichedShots : nextShots;
     commitProjectAnalysis(projectId, sourceCharacters, sourceScenes, sourceProps, resultShots);
     if (!isCurrentProject(projectId)) return;
-    setNotice(`识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${resultShots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由 DeepSeek 补充" : ""}`);
+    setNotice(`识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${resultShots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由语言模型补充" : ""}`);
     setTab("storyboard");
   }
 
@@ -1954,12 +1968,12 @@ export default function AutoStudio() {
     const response = await fetch("/api/auto/analysis", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceKey, projectId, script: scriptSnapshot, visualMode }),
+      body: JSON.stringify({ workspaceKey, projectId, script: scriptSnapshot, visualMode, languageModel }),
     });
     const data = await response.json() as {
       ok?: boolean;
       error?: string;
-      task?: { id?: string; script?: string; startedAt?: number; visualMode?: "live-action" | "anime" };
+      task?: { id?: string; script?: string; startedAt?: number; visualMode?: "live-action" | "anime"; languageModel?: LanguageModelKey };
     };
     if (!response.ok || !data.ok || !data.task?.id || !data.task.script || !data.task.startedAt) {
       throw new Error(data.error || "创建识别任务失败");
@@ -1969,6 +1983,7 @@ export default function AutoStudio() {
       script: data.task.script,
       startedAt: data.task.startedAt,
       visualMode: data.task.visualMode === "anime" ? "anime" : "live-action",
+      languageModel: normalizeLanguageModel(data.task.languageModel),
     };
     updateProjectAnalysisTask(projectId, task);
     const project = projects.find((item) => item.id === projectId);
@@ -2040,6 +2055,7 @@ export default function AutoStudio() {
       script: scriptSnapshot,
       startedAt,
       visualMode,
+      languageModel,
     });
     setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
     setError("");
@@ -2047,7 +2063,7 @@ export default function AutoStudio() {
       const entityResponse = await fetch("/api/ai/extract-character-scenes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ script: scriptSnapshot }),
+        body: JSON.stringify({ script: scriptSnapshot, languageModel }),
       });
       const entityData = await entityResponse.json();
       if (!entityResponse.ok)
@@ -2128,9 +2144,10 @@ export default function AutoStudio() {
                   (character) => character.name,
                 ),
                 propNames: sourceProps.map((prop) => prop.name),
-                 // 15 秒只是单行上限，具体时长由 AI 根据对白、动作和反应估算。
-                 maxDurationSec: 15,
+                // 15 秒只是单行上限，具体时长由 AI 根据对白、动作和反应估算。
+                maxDurationSec: 15,
                 visualMode,
+                languageModel,
               }),
             },
           );
@@ -2221,7 +2238,7 @@ export default function AutoStudio() {
       );
       if (!isCurrentProject(projectId)) return;
       setNotice(
-        `识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${resultShots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由 DeepSeek 补充" : ""}`,
+        `识别完成：${sourceCharacters.length} 个角色、${sourceScenes.length} 个场景、${resultShots.length} 个分镜${cameraDescriptionReady ? "，镜头描述已由语言模型补充" : ""}`,
       );
       setTab("storyboard");
     } catch (analyzeError) {
@@ -4043,6 +4060,7 @@ export default function AutoStudio() {
     setProps(project.props);
     setShots(project.shots);
     setModel(project.model);
+    setLanguageModel(project.languageModel);
     setRatio(project.ratio);
     setAutoDownload(project.autoDownload);
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
@@ -4073,6 +4091,7 @@ export default function AutoStudio() {
               props,
               shots,
               model,
+              languageModel,
               ratio,
               autoDownload,
               inheritPreviousShot,
@@ -4105,6 +4124,7 @@ export default function AutoStudio() {
               props,
               shots,
               model,
+              languageModel,
               ratio,
               autoDownload,
               inheritPreviousShot,
@@ -5125,6 +5145,45 @@ export default function AutoStudio() {
         {tab === "settings" && (
           <section className="auto-content">
             <div className="auto-settings-grid">
+              <div className="auto-panel">
+                <div className="auto-panel-title">
+                  <span>语言大模型</span>
+                  <span className="auto-file-hint">用于角色、场景与分镜识别</span>
+                </div>
+                <div className="model-option-list">
+                  {(
+                    [
+                      [
+                        "deepseek-v4-flash",
+                        "DeepSeek V4 Flash",
+                        "当前默认语言模型，响应速度快",
+                        "DeepSeek",
+                      ],
+                      [
+                        "gpt-5.6-luna-high",
+                        "GPT-5.6 Luna · high",
+                        "高推理强度，适合复杂剧本识别",
+                        "OpenAI-compatible",
+                      ],
+                    ] as [LanguageModelKey, string, string, string][]
+                  ).map(([key, name, desc, tag]) => (
+                    <button
+                      type="button"
+                      key={key}
+                      className={`model-option ${languageModel === key ? "is-selected" : ""}`}
+                      onClick={() => setLanguageModel(key)}
+                      aria-pressed={languageModel === key}
+                    >
+                      <span className="model-radio" />
+                      <div>
+                        <strong>{name}</strong>
+                        <small>{desc}</small>
+                      </div>
+                      <em>{tag}</em>
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="auto-panel">
                 <div className="auto-panel-title">
                   <span>视频模型</span>

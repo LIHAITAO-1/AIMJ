@@ -1,4 +1,8 @@
 import type { Pool } from "pg";
+import {
+  normalizeLanguageModel,
+  type LanguageModelKey,
+} from "@/lib/language-model-types";
 
 export type AutoProjectInput = {
   id: string;
@@ -13,8 +17,10 @@ export type AutoProjectInput = {
     script: string;
     startedAt: number;
     visualMode: "live-action" | "anime";
+    languageModel: LanguageModelKey;
   };
   model: "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
+  languageModel: LanguageModelKey;
   ratio: string;
   autoDownload: boolean;
   inheritPreviousShot: boolean;
@@ -38,6 +44,7 @@ type AutoProjectRow = {
   shots_json: unknown;
   analysis_task_json: unknown;
   model: AutoProjectInput["model"];
+  language_model: LanguageModelKey;
   ratio: string;
   auto_download: boolean;
   inherit_previous_shot: boolean;
@@ -62,6 +69,7 @@ export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
         props_json jsonb not null default '[]'::jsonb,
         shots_json jsonb not null default '[]'::jsonb,
         model text not null default 'h3',
+        language_model text not null default 'deepseek-v4-flash',
         ratio text not null default '9:16',
         auto_download boolean not null default true,
         inherit_previous_shot boolean not null default false,
@@ -78,6 +86,7 @@ export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
       alter table auto_projects add column if not exists auto_dl_quality text not null default '768p';
       alter table auto_projects add column if not exists props_json jsonb not null default '[]'::jsonb;
       alter table auto_projects add column if not exists analysis_task_json jsonb;
+      alter table auto_projects add column if not exists language_model text not null default 'deepseek-v4-flash';
       create index if not exists auto_projects_workspace_idx on auto_projects(workspace_key, updated_at desc);
     `).then(() => undefined).catch((error) => {
       // 初始化失败时允许下一次请求重新连接数据库并创建表。
@@ -125,6 +134,7 @@ function parseAnalysisTask(value: unknown): AutoProjectInput["analysisTask"] {
         script: task.script,
         startedAt: task.startedAt,
         visualMode: task.visualMode === "anime" ? "anime" : "live-action",
+        languageModel: normalizeLanguageModel(task.languageModel),
       }
     : undefined;
 }
@@ -140,6 +150,7 @@ function toProject(row: AutoProjectRow): AutoProjectRecord {
     shots: parseJsonArray(row.shots_json),
     analysisTask: parseAnalysisTask(row.analysis_task_json),
     model: row.model === "autodl-h3" || row.model === "seedance-mini" || row.model === "seedance-pro" ? row.model : "h3",
+    languageModel: normalizeLanguageModel(row.language_model),
     ratio: row.ratio || "9:16",
     autoDownload: row.auto_download,
     inheritPreviousShot: row.inherit_previous_shot,
@@ -181,6 +192,7 @@ export function normalizeAutoProject(value: unknown): AutoProjectInput {
     shots,
     analysisTask,
     model: source.model === "autodl-h3" || source.model === "seedance-mini" || source.model === "seedance-pro" ? source.model : "h3",
+    languageModel: normalizeLanguageModel(source.languageModel),
     ratio: String(source.ratio || "9:16").slice(0, 20),
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
@@ -195,7 +207,7 @@ export async function listAutoProjects(pool: Pool, workspaceKey: string): Promis
   await ensureAutoProjectSchema(pool);
   const key = normalizeKey(workspaceKey);
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
+    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
     [key],
   );
   return result.rows.map(toProject);
@@ -214,8 +226,8 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
       `
         insert into auto_projects (
           id, workspace_key, title, script, characters_json, scenes_json, props_json, shots_json,
-          analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, updated_at
-        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,now())
+          analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, updated_at
+        ) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,now())
         on conflict (id) do update set
           title = excluded.title,
           script = excluded.script,
@@ -225,6 +237,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
           shots_json = excluded.shots_json,
           analysis_task_json = excluded.analysis_task_json,
           model = excluded.model,
+          language_model = excluded.language_model,
           ratio = excluded.ratio,
           auto_download = excluded.auto_download,
           inherit_previous_shot = excluded.inherit_previous_shot,
@@ -244,6 +257,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
         JSON.stringify(project.shots),
         project.analysisTask ? JSON.stringify(project.analysisTask) : null,
         project.model,
+        project.languageModel,
         project.ratio,
         project.autoDownload,
         project.inheritPreviousShot,
@@ -261,7 +275,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
   }
 
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, updated_at from auto_projects where id = $1 and workspace_key = $2",
+    "select id, title, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, updated_at from auto_projects where id = $1 and workspace_key = $2",
     [project.id, key],
   );
   if (!result.rows[0]) throw new Error("AUTO_PROJECT_NOT_FOUND");

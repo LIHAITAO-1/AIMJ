@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
       if (!entities) {
         const entityResponse = await callInternalEndpoint(
           "/api/ai/extract-character-scenes",
-          { script: task.script },
+          { script: task.script, languageModel: task.languageModel },
           "角色与场景识别",
           controller.signal,
         );
@@ -118,6 +118,7 @@ export async function POST(request: NextRequest) {
           propNames: entities.props.map((prop) => String(prop.name || "")).filter(Boolean),
           maxDurationSec: 15,
           visualMode: task.visualMode,
+          languageModel: task.languageModel,
         },
         "分镜生成",
         controller.signal,
