@@ -10,7 +10,7 @@ type ZealmanResponse = Record<string, unknown>;
 type WorkflowNode = { inputs?: Record<string, unknown>; [key: string]: unknown };
 type WorkflowTemplate = Record<string, WorkflowNode>;
 
-const ZEALMAN_REQUEST_TIMEOUT_MS = 20_000;
+const ZEALMAN_REQUEST_TIMEOUT_MS = 100_000;
 
 const DEFAULT_WORKFLOWS: Record<MiniMaxH3VideoMode, string> = {
   text2video: "U03-minimax_h3_light2v-文生视频加速版API-V2",
