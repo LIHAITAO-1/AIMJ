@@ -14,6 +14,12 @@ type LanguageModelResponse = {
       content?: string;
     };
   }>;
+  output_text?: string;
+  output?: Array<{
+    content?: Array<{
+      text?: string;
+    }>;
+  }>;
 };
 
 export type LanguageModelJsonResult<T> = {
@@ -35,6 +41,7 @@ function modelConfig(model: LanguageModelKey) {
       baseUrl: process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1",
       model: process.env.OPENAI_MODEL?.trim() || "gpt-5.6-luna",
       reasoningEffort: process.env.OPENAI_REASONING_EFFORT?.trim() || "high",
+      wireApi: process.env.OPENAI_WIRE_API?.trim().toLowerCase() === "responses" ? "responses" as const : "chat-completions" as const,
     };
   }
   return {
@@ -42,6 +49,7 @@ function modelConfig(model: LanguageModelKey) {
     baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com",
     model: process.env.DEEPSEEK_MODEL?.trim() || "deepseek-v4-flash",
     reasoningEffort: "",
+    wireApi: "chat-completions" as const,
   };
 }
 
@@ -97,6 +105,17 @@ function extractJsonValue(text: string): string {
   return source;
 }
 
+function extractResponseText(data: LanguageModelResponse, wireApi: "responses" | "chat-completions"): string {
+  if (wireApi === "responses") {
+    if (typeof data.output_text === "string") return data.output_text;
+    return data.output
+      ?.flatMap((item) => item.content || [])
+      .map((part) => part.text || "")
+      .join("") || "";
+  }
+  return data.choices?.[0]?.message?.content || "";
+}
+
 function fallbackResult<T>(model: LanguageModelKey, message: string, fallback: T): LanguageModelJsonResult<T> {
   console.error(message);
   return { data: fallback, usedModel: false, model, error: message };
@@ -127,15 +146,23 @@ export async function languageModelChatJson<T>(
   }
 
   try {
-    const body: Record<string, unknown> = {
-      model: config.model,
-      response_format: { type: "json_object" },
-      messages,
-    };
-    if (config.reasoningEffort) body.reasoning_effort = config.reasoningEffort;
-    else body.temperature = 0.2;
+    // 根据供应商配置选择 Responses 或 Chat Completions 协议。
+    const body: Record<string, unknown> = config.wireApi === "responses"
+      ? {
+          model: config.model,
+          input: messages,
+          text: { format: { type: "json_object" } },
+          reasoning: { effort: config.reasoningEffort },
+        }
+      : {
+          model: config.model,
+          response_format: { type: "json_object" },
+          messages,
+          temperature: 0.2,
+        };
+    const endpoint = config.wireApi === "responses" ? "/responses" : "/chat/completions";
 
-    const response = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+    const response = await fetch(`${config.baseUrl.replace(/\/$/, "")}${endpoint}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -155,7 +182,7 @@ export async function languageModelChatJson<T>(
     }
 
     const data = (await response.json()) as LanguageModelResponse;
-    const raw = data.choices?.[0]?.message?.content || "";
+    const raw = extractResponseText(data, config.wireApi);
     if (!raw) return fallbackResult(modelKey, `${operationLabel(options)}${config.model} 没有返回有效内容。`, fallback);
     try {
       return { data: JSON.parse(extractJsonValue(raw)) as T, usedModel: true, model: modelKey };
