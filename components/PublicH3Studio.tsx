@@ -7,7 +7,7 @@ type Mode = "text2video" | "image2video-first" | "image2video-first-last" | "ref
 type Ratio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
 type VideoProvider = "h3" | "autodl-h3";
 type H3Quality = "standard" | "high";
-type AutoDLQuality = "480p" | "768p" | "1080p";
+type AutoDLQuality = "480p" | "768p";
 type ImageSlot = string;
 type QueueStatus = {
   running: number;
@@ -45,10 +45,12 @@ const VIDEO_REFERENCE_LIMIT = 3;
 const AUDIO_REFERENCE_LIMIT = 3;
 const H3_TASK_STORAGE_KEY = "aimj:h3-task";
 
-function autoDLResolutionFor(ratio: Ratio, quality: AutoDLQuality): AutoDLVideoResolution {
+function autoDLResolutionFor(ratio: Ratio, quality: AutoDLQuality, mode: Mode): AutoDLVideoResolution {
+  if (ratio === "1:1" && mode === "text2video") {
+    return quality === "480p" ? "480p(1:1)" : "768p(1:1)";
+  }
   const vertical = ratio === "9:16" || ratio === "3:4";
   if (quality === "480p") return vertical ? "480p竖" : "480p横";
-  if (quality === "1080p") return vertical ? "1080p竖" : "1080p横";
   return vertical ? "768p竖" : "768p横";
 }
 
@@ -320,6 +322,10 @@ export default function PublicH3Studio() {
       setError("首尾帧模式需要首帧和尾帧两张图片");
       return;
     }
+    if (provider === "autodl-h3" && mode === "image2video-first-last" && ratio === "1:1") {
+      setError("AutoDL 首尾帧模式仅支持横版或竖版分辨率，不支持 1:1。");
+      return;
+    }
     const referenceImageUrls = Array.from({ length: referenceCount }, (_, index) => images[referenceSlotId(index)] || "");
     if (mode === "reference2video" && (referenceImageUrls.some((url) => !url) || referenceVideos.some((url) => !url) || referenceAudios.some((url) => !url))) {
       setError("请先上传每一项已添加的参考资源，或移除空的卡片。 ");
@@ -359,8 +365,9 @@ export default function PublicH3Studio() {
       const body: Record<string, unknown> = provider === "autodl-h3"
         ? {
             prompt: [prompt.trim(), camera.trim() ? `运镜补充：${camera.trim()}` : ""].filter(Boolean).join("\n"),
+            mode,
             duration,
-            resolution: autoDLResolutionFor(ratio, autoDLQuality),
+            resolution: autoDLResolutionFor(ratio, autoDLQuality, mode),
             referenceImageUrls: autoDLReferenceImageUrls,
             referenceAudioUrls: mode === "reference2video" ? referenceAudios : [],
           }
@@ -541,7 +548,6 @@ export default function PublicH3Studio() {
                 >
                   <option value="480p">480p</option>
                   <option value="768p">768p</option>
-                  <option value="1080p">1080p</option>
                 </select>
               ) : (
                 <select
@@ -593,7 +599,7 @@ export default function PublicH3Studio() {
               <label className="mb-1 block text-xs text-[#9fb4df]">画幅比例</label>
               <div className="flex flex-wrap gap-1">
                 {RATIOS.map((item) => (
-                  <button key={item} type="button" className={`px-2 py-1 text-sm ${ratio === item ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`} onClick={() => setRatio(item)}>{item}</button>
+                  <button key={item} type="button" disabled={provider === "autodl-h3" && mode === "image2video-first-last" && item === "1:1"} className={`px-2 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${ratio === item ? "bg-[#1b4ea4] text-white" : "bg-[#12264f] text-[#b8cce8] hover:bg-[#18366d]"}`} onClick={() => setRatio(item)}>{item}</button>
                 ))}
               </div>
             </div>

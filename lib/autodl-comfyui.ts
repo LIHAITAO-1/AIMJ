@@ -13,7 +13,14 @@ type AutoDLTask = {
   results?: unknown;
 };
 
+export type AutoDLVideoMode =
+  | "text2video"
+  | "image2video-first"
+  | "image2video-first-last"
+  | "reference2video";
+
 export type AutoDLVideoRequest = {
+  mode?: AutoDLVideoMode;
   prompt: string;
   duration?: number;
   resolution?: AutoDLVideoResolution;
@@ -49,8 +56,16 @@ function getApiToken(): string {
   return token;
 }
 
-function getWorkflowId(hasAudio: boolean): string {
-  if (hasAudio) {
+function getWorkflowId(input: AutoDLVideoRequest): string {
+  if (input.mode === "text2video") {
+    return process.env.AUTODL_COMFYUI_TEXT2VIDEO_WORKFLOW_ID?.trim()
+      || "minimax_h3_lightx2v_no_pic";
+  }
+  if (input.mode === "image2video-first-last") {
+    return process.env.AUTODL_COMFYUI_FIRST_LAST_WORKFLOW_ID?.trim()
+      || "minimax_h3_lightx2v";
+  }
+  if (input.referenceAudioUrls?.length) {
     return process.env.AUTODL_COMFYUI_AUDIO_WORKFLOW_ID?.trim()
       || "minimax_h3_image_audio_to_video_v2";
   }
@@ -117,15 +132,24 @@ export async function submitAutoDLVideo(input: AutoDLVideoRequest): Promise<Auto
     duration: Math.max(1, Math.min(15, Math.round(input.duration || 5))),
     resolution: input.resolution || "768p竖",
   };
-  (input.referenceImageUrls || []).slice(0, 9).forEach((url, index) => {
-    body[`ref_image_${index}`] = url;
-  });
-  (input.referenceAudioUrls || []).slice(0, 3).forEach((url, index) => {
-    body[`ref_audio_${index}`] = url;
-  });
+  const images = (input.referenceImageUrls || []).slice(0, 9);
+  if (input.mode === "image2video-first-last") {
+    if (images.length !== 2) {
+      return { raw: null, taskId: null, error: "AutoDL 首尾帧模式需要首帧和尾帧图片" };
+    }
+    body.first_frame = images[0];
+    body.last_frame = images[1];
+  } else {
+    images.forEach((url, index) => {
+      body[`ref_image_${index}`] = url;
+    });
+    (input.referenceAudioUrls || []).slice(0, 3).forEach((url, index) => {
+      body[`ref_audio_${index}`] = url;
+    });
+  }
 
   const response = await fetch(
-    getApiBaseUrl() + "/" + encodeURIComponent(getWorkflowId(Boolean(input.referenceAudioUrls?.length))),
+    getApiBaseUrl() + "/" + encodeURIComponent(getWorkflowId(input)),
     {
     method: "POST",
     headers: requestHeaders(),

@@ -5,4 +5,6 @@ export type AutoDLVideoResolution =
   | "1080p竖"
   | "480p横"
   | "768p横"
-  | "1080p横";
+  | "1080p横"
+  | "480p(1:1)"
+  | "768p(1:1)";
