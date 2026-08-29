@@ -168,7 +168,8 @@ export default function PublicH3Studio() {
       setImages((prev) => ({ ...prev, [slot]: data.url }));
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : "图片上传失败");
-      setImages((prev) => ({ ...prev, [slot]: dataUrl }));
+      // data URL 只用于本地预览，不能作为 H3 的公网参考图地址提交。
+      setImages((prev) => ({ ...prev, [slot]: "" }));
     }
   }
 
