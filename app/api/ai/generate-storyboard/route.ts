@@ -5,10 +5,12 @@ import {
   AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
   compactStoryboardPrompt,
+  parseAutoScript,
   parseAutoScriptScenes,
   splitAutoScriptScenes,
   type AutoStoryboardShot,
 } from "@/lib/auto-storyboard";
+import { STORYBOARD_DIRECTOR_CONTRACT, hasExactBeatIds } from "@/lib/storyboard-director-skill";
 
 type Req = {
   script: string;
@@ -24,6 +26,8 @@ type Req = {
 };
 
 type ShotOut = Partial<AutoStoryboardShot> & {
+  scriptSceneId?: string;
+  beatIds?: string[];
   scriptLine?: string;
   cameraNote?: string;
   storyDescription?: string;
@@ -231,15 +235,20 @@ function normalizeGeneratedShot(
   const scene = {
     ...fallback,
     ...value,
-    sceneNo: typeof value.sceneNo === "string" && value.sceneNo ? value.sceneNo : fallback.sceneNo,
-    sceneName: typeof value.sceneName === "string" && value.sceneName ? value.sceneName : fallback.sceneName,
-    time: typeof value.time === "string" && value.time ? value.time : fallback.time,
-    sourceText: typeof value.sourceText === "string" && value.sourceText ? value.sourceText : fallback.sourceText,
-    // 合并而不是替换剧本声明角色，避免模型漏掉没有台词的静默角色。
-    characterNames: uniqueStrings([
-      ...fallback.characterNames,
-      ...(Array.isArray(value.characterNames) ? value.characterNames : []),
-    ]),
+    // 剧本解析层生成的定位字段不可被模型改写，避免异步批次回写错位。
+    episodeNo: fallback.episodeNo,
+    episodeId: fallback.episodeId,
+    scriptSceneId: fallback.scriptSceneId,
+    sortKey: fallback.sortKey,
+    formatMode: fallback.formatMode,
+    sceneNo: fallback.sceneNo,
+    sceneName: fallback.sceneName,
+    sceneNames: fallback.sceneNames,
+    time: fallback.time,
+    sourceText: fallback.sourceText,
+    beats: fallback.beats,
+    // 角色归属由解析层冻结，模型不得增删或替换。
+    characterNames: fallback.characterNames,
     // 台词以剧本解析结果为唯一来源，避免模型改写、补写或重复对白影响后续配音。
     dialogueSegments: canonicalDialogueSegments,
   };
@@ -272,6 +281,16 @@ function normalizeGeneratedShot(
 
 function isUsableGeneratedShot(value: ShotOut | undefined, fallback: AutoStoryboardShot): boolean {
   if (!value || typeof value !== "object") return false;
+  if (value.scriptSceneId !== fallback.scriptSceneId) return false;
+  if (value.sceneNo !== fallback.sceneNo || Number(value.shotIndex || 0) !== Number(fallback.shotIndex || 0)) return false;
+  if (!hasExactBeatIds(value.beatIds, fallback.beats.map((beat) => beat.beatId))) return false;
+  const generatedCharacterNames = Array.isArray(value.characterNames)
+    ? value.characterNames.map((name) => name.trim())
+    : [];
+  if (
+    generatedCharacterNames.length !== fallback.characterNames.length
+    || generatedCharacterNames.some((name, index) => name !== fallback.characterNames[index])
+  ) return false;
   const prompt = typeof value.prompt === "string" ? compactStoryboardPrompt(value.prompt) : "";
   const duration = normalizeShotDuration(value.durationSec, fallback.durationSec);
   const subshots = normalizeSubshots(value.subshots, [], duration);
@@ -295,11 +314,11 @@ function buildStoryboardMessages(
 ) {
   const sceneNames = uniqueStrings(scenes.map((scene) => scene.sceneName));
   // 将切镜与运镜分开约束，避免模型把每句对白都写成新的运动镜头。
-  const systemPrompt = `你是专业短剧分镜导演。严格输出 JSON：{ shots: [{ sceneNo, shotIndex, shotCount, time, sceneName, sourceText, characterNames, durationSec, prompt, subshots, dialogueSegments, imagePrompt, videoPrompt }] }。
+  const systemPrompt = `你是专业短剧分镜导演。严格输出 JSON：{ shots: [{ scriptSceneId, sceneNo, shotIndex, beatIds, durationSec, prompt, subshots, dialogueSegments, imagePrompt, videoPrompt }] }。
 每个 shots 对应一个连续分镜行。durationSec 必须根据该行实际承载的对白、动作、停顿和反应估算，不得默认填写 11 秒，也不得默认填写 15 秒；${MIN_SHOT_DURATION}-${MAX_SHOT_DURATION} 秒仅表示当前视频接口的可用范围，15 秒是单行上限。只有剧情实际超过 15 秒时才拆成同一 sceneNo 的下一镜，未超过时必须合并为一行。
 镜头节奏：先用一个连续镜头承载自然对白；两句以内的连续对白默认保持同一摄影方案和空间关系，但多人对话可在说话人变化、关键反应或情绪转折时切到对应人物的过肩、近景或反应镜头，不要仅因换了一句台词就强制切镜。切镜不等于运镜，固定机位、过肩、正反打和轻微跟焦都可以成立；没有明确叙事作用时不要推、拉、摇、移、环绕或跟拍。每个子镜头最多安排一个主要运镜，禁止连续堆叠装饰性运镜。
-prompt 只输出简洁的分镜正文，不重复场景时间、出镜人物、人物声音等结构化字段，也不要写“@音频”或分镜教程。简洁只代表去除冗余元数据，不能删减动作、画面、对白和声音细节。正文必须包含连续性、镜头时间段、景别运镜、画面内容、动作时序、台词和音效；画面内容要写清人物空间关系、手部动作、道具位置、镜头焦点和重要表情；动作时序按秒或小时间段展开，但不要为了凑时长重复“承接上一镜头”或泛化动作。characterNames 必须包含剧本声明的全部出场人物，即使没有台词；大型场景需要远景人物、群像或环境人物时可以根据剧情自然补充。dialogueSegments 必须逐条绑定说话角色、原台词和时间，供后续按角色复用音色。${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}${stylePrompt ? `\n全局风格：${stylePrompt}` : ""}${retry ? "\n这是一次质量重试：不得用概括性短句代替动作时序，必须逐项写出可执行的镜头细节，同时优先保持对白节奏自然。" : ""}`;
-  const userPrompt = `待生成场次：\n${scenes.map((scene) => `- 场次${scene.sceneNo} 第${scene.shotIndex || 1}镜（本地边界预估${scene.durationSec}秒，AI可重新估算但不得超过${MAX_SHOT_DURATION}秒）：${scene.sourceText}\n  剧本角色：${scene.characterNames.join("、") || "无"}\n  原始台词：${scene.dialogueSegments.map((item) => `${item.characterName}：${item.text}`).join("；") || "无"}`).join("\n")}\n\n可用角色：${characterNames.join("、") || "无"}\n场景详情：\n${sceneCatalog.filter((item) => sceneNames.includes(item.name)).map((item) => `- ${item.name}：${item.description || "无描述"}`).join("\n") || "无"}\n单行最大时长：${MAX_SHOT_DURATION}秒（上限，不是目标时长）`;
+prompt 只输出简洁的分镜正文，不重复场景时间、出镜人物、人物声音等结构化字段，也不要写“@音频”或分镜教程。简洁只代表去除冗余元数据，不能删减动作、画面、对白和声音细节。正文必须包含连续性、镜头时间段、景别运镜、画面内容、动作时序、台词和音效；画面内容要写清人物空间关系、手部动作、道具位置、镜头焦点和重要表情；动作时序按秒或小时间段展开，但不要为了凑时长重复“承接上一镜头”或泛化动作。characterNames 必须包含剧本声明的全部出场人物，即使没有台词。dialogueSegments 必须逐条绑定说话角色、原台词和时间，供后续按角色复用音色。${STORYBOARD_DIRECTOR_CONTRACT}\n${visualMode === "anime" ? "当前为动漫模式：使用二维线稿、赛璐璐光影、稳定角色比例、表情变化、眨眼、口型、发丝和衣物有限动画；禁止真人皮肤和摄影写实描述。" : "当前为通用电影视频模式：保持角色、服装、空间和光影连续。"}${stylePrompt ? `\n全局风格：${stylePrompt}` : ""}${retry ? "\n这是一次质量重试：不得用概括性短句代替动作时序，必须逐项写出可执行的镜头细节，同时优先保持对白节奏自然。" : ""}`;
+  const userPrompt = `待生成场次：\n${scenes.map((scene) => `- scriptSceneId=${scene.scriptSceneId}，场次${scene.sceneNo} 第${scene.shotIndex || 1}镜，beatIds=[${scene.beats.map((beat) => beat.beatId).join(",")}](必须原样返回)\n  地点资产：${scene.sceneNames.join("、")}\n  本地边界预估${scene.durationSec}秒：${scene.sourceText}\n  剧本角色：${scene.characterNames.join("、") || "无"}\n  原始台词：${scene.dialogueSegments.map((item) => `${item.characterName}：${item.text}`).join("；") || "无"}`).join("\n")}\n\n可用角色：${characterNames.join("、") || "无"}\n场景详情：\n${sceneCatalog.filter((item) => sceneNames.includes(item.name)).map((item) => `- ${item.name}：${item.description || "无描述"}`).join("\n") || "无"}\n单行最大时长：${MAX_SHOT_DURATION}秒（上限，不是目标时长）`;
   const guardedSystemPrompt = [
     systemPrompt,
     "每句完整台词只能在一个子镜头的“台词”字段中出现一次，后续镜头只能写承接动作或反应，不得重复整句台词。",
@@ -311,11 +330,12 @@ prompt 只输出简洁的分镜正文，不重复场景时间、出镜人物、�
   ];
 }
 
-function matchGeneratedShot(generated: ShotOut[], fallback: AutoStoryboardShot, index: number): ShotOut | undefined {
+function matchGeneratedShot(generated: ShotOut[], fallback: AutoStoryboardShot): ShotOut | undefined {
   return generated.find((shot) =>
-    shot?.sceneNo === fallback.sceneNo
+    shot?.scriptSceneId === fallback.scriptSceneId
+    && shot?.sceneNo === fallback.sceneNo
     && Number(shot.shotIndex || 0) === Number(fallback.shotIndex || 0),
-  ) || generated[index];
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -329,6 +349,10 @@ export async function POST(req: NextRequest) {
     const characterNames = Array.isArray(body.characterNames) ? body.characterNames : [];
     const stylePrompt = (body.stylePrompt || "").trim();
     const languageModel = normalizeLanguageModel(body.languageModel);
+    const parsedScript = parseAutoScript(script, characterNames);
+    if (parsedScript.formatMode === "strict" && parsedScript.issues.length) {
+      return NextResponse.json({ error: "剧本格式校验失败", issues: parsedScript.issues }, { status: 400 });
+    }
     // 兼容旧字段，但语义统一为单行最大时长，不把它当作固定目标时长。
     const maxDurationSec = clampDuration(body.maxDurationSec ?? body.targetDurationSec);
     const visualMode = body.visualMode === "anime" ? "anime" : "live-action";
@@ -356,7 +380,7 @@ export async function POST(req: NextRequest) {
 
       for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
         const fallbackShot = batch[batchIndex];
-        const matched = matchGeneratedShot(generated, fallbackShot, batchIndex);
+        const matched = matchGeneratedShot(generated, fallbackShot);
         // 单个镜头不完整时直接使用本地结构化结果，避免逐镜头重试拖慢整个任务。
         normalizedShots.set(
           `${fallbackShot.sceneNo}:${fallbackShot.shotIndex || 1}`,

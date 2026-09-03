@@ -18,6 +18,8 @@ export type AutoSubshot = {
 };
 
 export type AutoSceneBeat = {
+  beatId: string;
+  sortKey: string;
   text: string;
   startSec: number;
   endSec: number;
@@ -25,9 +27,15 @@ export type AutoSceneBeat = {
 };
 
 export type ParsedAutoScene = {
+  episodeNo: number;
+  episodeId: string;
+  scriptSceneId: string;
+  sortKey: string;
+  formatMode: "strict" | "compat";
   sceneNo: string;
   time: string;
   sceneName: string;
+  sceneNames: string[];
   sourceText: string;
   characterNames: string[];
   dialogueSegments: AutoDialogueSegment[];
@@ -35,6 +43,17 @@ export type ParsedAutoScene = {
   estimatedDurationSec: number;
   shotIndex?: number;
   shotCount?: number;
+};
+
+export type AutoScriptParseIssue = {
+  line: number;
+  message: string;
+};
+
+export type AutoScriptParseResult = {
+  formatMode: "strict" | "compat";
+  scenes: ParsedAutoScene[];
+  issues: AutoScriptParseIssue[];
 };
 
 export type AutoStoryboardShot = ParsedAutoScene & {
@@ -67,6 +86,43 @@ function unique(values: string[]): string[] {
   return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
 }
 
+function slug(value: string): string {
+  return value
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/[^\w\u4e00-\u9fff-]/g, "")
+    .slice(0, 80) || "untitled";
+}
+
+function chineseNumber(value: string): number | null {
+  if (/^\d+$/.test(value)) return Number(value);
+  const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  if (value === "十") return 10;
+  if (/^[一二三四五六七八九]十[一二三四五六七八九]?$/.test(value)) {
+    const [ten, one] = value.split("十");
+    return digits[ten] * 10 + (one ? digits[one] : 0);
+  }
+  if (/^十[一二三四五六七八九]$/.test(value)) return 10 + digits[value[1]];
+  return null;
+}
+
+function normalizeCharacterName(value: string): string {
+  return value
+    .replace(/[（(][^)）]*[）)]/g, "")
+    .replace(/^(画外|VO|OS)\s*/i, "")
+    .trim();
+}
+
+function sceneNamesFromHeader(value: string): string[] {
+  return unique(value
+    .split(/[\/／]/)
+    .map((part) => part
+      .replace(/[（(][^)）]*(交叉|蒙太奇|闪回|回忆)[^)）]*[）)]/g, "")
+      .replace(/^\s*(蒙太奇|闪回|回忆|交叉)\s*/g, "")
+      .trim())
+    .filter(Boolean));
+}
+
 function cleanLine(value: string): string {
   return value.replace(/^[-*]\s*/, "").trim();
 }
@@ -96,57 +152,198 @@ function estimateBeatDuration(line: string, dialogue: { name: string; text: stri
 }
 
 // 解析场景标题中的编号、时间和地点，兼容没有标准标题的旧剧本。
-function parseSceneHeader(header: string, fallbackIndex: number): Omit<ParsedAutoScene, "sourceText" | "characterNames" | "dialogueSegments" | "beats" | "estimatedDurationSec" | "shotIndex" | "shotCount"> {
+function parseSceneHeader(header: string, fallbackIndex: number): Pick<ParsedAutoScene, "sceneNo" | "time" | "sceneName" | "sceneNames"> {
   const sceneNo = header.match(/(\d+[-－]\d+)/)?.[1] || `1-${fallbackIndex + 1}`;
-  const time = header.match(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/)?.[0]?.replace(/\s+/g, " ") || "日 / 内";
-  const sceneName = header
+  const timeMatch = header.match(/(日|夜|黄昏|清晨|傍晚)\s*[\/／]?\s*(内|外)/);
+  const time = timeMatch ? `${timeMatch[1]} / ${timeMatch[2]}` : "日 / 内";
+  const locationText = header
     .replace(sceneNo, "")
-    .replace(/(日|夜|黄昏|清晨|傍晚)\s*\/\s*(内|外)/, "")
-    .trim() || "未命名场景";
-  return { sceneNo, time, sceneName };
+    .replace(/(日|夜|黄昏|清晨|傍晚)\s*[\/／]?\s*(内|外)/, "")
+    .trim();
+  const sceneNames = sceneNamesFromHeader(locationText);
+  return { sceneNo, time, sceneName: sceneNames[0] || "未命名场景", sceneNames: sceneNames.length ? sceneNames : ["未命名场景"] };
 }
 
-export function parseAutoScriptScenes(script: string, knownSceneNames: string[] = [], knownCharacterNames: string[] = []): ParsedAutoScene[] {
+function buildScene(input: {
+  episodeNo: number;
+  sceneNo: string;
+  time: string;
+  sceneNames: string[];
+  sourceText: string;
+  characterNames: string[];
+  bodyLines: Array<{ text: string; line: number }>;
+  formatMode: "strict" | "compat";
+  sceneIndex: number;
+}): ParsedAutoScene {
+  const episodeId = `E${String(input.episodeNo).padStart(3, "0")}`;
+  const scriptSceneId = `${episodeId}-${input.sceneNo}`;
+  const [sceneMajorRaw, sceneMinorRaw] = input.sceneNo.split("-");
+  const sceneMajor = Number(sceneMajorRaw);
+  const sceneMinor = Number(sceneMinorRaw);
+  const sortKey = `${String(input.episodeNo).padStart(4, "0")}:${String(Number.isFinite(sceneMajor) ? sceneMajor : input.sceneIndex).padStart(4, "0")}:${String(Number.isFinite(sceneMinor) ? sceneMinor : input.sceneIndex).padStart(4, "0")}:${String(input.sceneIndex).padStart(4, "0")}`;
+  const dialogueSegments: AutoDialogueSegment[] = [];
+  const beats: AutoSceneBeat[] = [];
+  let cursor = 0;
+  for (let index = 0; index < input.bodyLines.length; index += 1) {
+    const line = input.bodyLines[index].text;
+    const parsed = parseSpeaker(line, input.characterNames);
+    const seconds = estimateBeatDuration(line, parsed);
+    const dialogue = parsed
+      ? { characterName: parsed.name, text: parsed.text, startSec: cursor, endSec: cursor + seconds }
+      : undefined;
+    if (dialogue) dialogueSegments.push(dialogue);
+    beats.push({
+      beatId: `${scriptSceneId}-B${String(index + 1).padStart(3, "0")}`,
+      sortKey: `${sortKey}:${String(index + 1).padStart(4, "0")}`,
+      text: line,
+      startSec: cursor,
+      endSec: cursor + seconds,
+      dialogue,
+    });
+    cursor += seconds;
+  }
+  return {
+    episodeNo: input.episodeNo,
+    episodeId,
+    scriptSceneId,
+    sortKey,
+    formatMode: input.formatMode,
+    sceneNo: input.sceneNo,
+    time: input.time,
+    sceneName: input.sceneNames[0] || "未命名场景",
+    sceneNames: input.sceneNames,
+    sourceText: input.sourceText || "根据剧本补充分镜内容。",
+    characterNames: unique(input.characterNames),
+    dialogueSegments,
+    beats,
+    estimatedDurationSec: Math.max(4, cursor),
+  };
+}
+
+const EPISODE_HEADER = /^\s*第\s*([\d一二三四五六七八九十两]+)\s*集(?:\s*[（(].*[）)])?\s*$/;
+const SCRIPT_SCENE_HEADER = /^\s*(\d+)\s*[-－]\s*(\d+)\s+(日|夜|黄昏|清晨|傍晚)\s*[\/／]?\s*(内|外)\s+(.+)$/;
+
+export function parseAutoScript(script: string, knownCharacterNames: string[] = []): AutoScriptParseResult {
+  const lines = script.replace(/\r\n/g, "\n").split("\n");
+  const strictCandidate = lines.some((line) => EPISODE_HEADER.test(line)) || lines.some((line) => SCRIPT_SCENE_HEADER.test(line));
+  if (!strictCandidate) return parseCompatibleScript(script, knownCharacterNames);
+
+  const issues: AutoScriptParseIssue[] = [];
+  const scenes: ParsedAutoScene[] = [];
+  const seen = new Set<string>();
+  let episodeNo: number | null = null;
+  let current: {
+    sceneNo: string;
+    time: string;
+    sceneNames: string[];
+    bodyLines: Array<{ text: string; line: number }>;
+    declaredCharacters: string[];
+    startLine: number;
+  } | null = null;
+
+  const flush = () => {
+    if (!current || episodeNo === null) return;
+    const key = `${episodeNo}:${current.sceneNo}`;
+    if (seen.has(key)) issues.push({ line: current.startLine, message: `第 ${episodeNo} 集场次 ${current.sceneNo} 重复` });
+    else seen.add(key);
+    if (!current.bodyLines.length) issues.push({ line: current.startLine, message: `场次 ${current.sceneNo} 缺少 ▲ 剧情节拍` });
+    scenes.push(buildScene({
+      episodeNo,
+      sceneNo: current.sceneNo,
+      time: current.time,
+      sceneNames: current.sceneNames,
+      sourceText: current.bodyLines.map((item) => item.text).join("\n"),
+      characterNames: unique([...current.declaredCharacters, ...knownCharacterNames.filter((name) => current?.bodyLines.some((item) => item.text.includes(name)))]),
+      bodyLines: current.bodyLines,
+      formatMode: "strict",
+      sceneIndex: scenes.length + 1,
+    }));
+    current = null;
+  };
+
+  lines.forEach((raw, index) => {
+    const lineNo = index + 1;
+    const episodeMatch = raw.match(EPISODE_HEADER);
+    if (episodeMatch) {
+      flush();
+      const parsed = chineseNumber(episodeMatch[1]);
+      if (!parsed) issues.push({ line: lineNo, message: "无法识别集数" });
+      else episodeNo = parsed;
+      return;
+    }
+    const sceneMatch = raw.match(SCRIPT_SCENE_HEADER);
+    if (sceneMatch) {
+      flush();
+      if (episodeNo === null) issues.push({ line: lineNo, message: "场次必须位于“第 N 集”标题之后" });
+      const sceneNo = `${sceneMatch[1]}-${sceneMatch[2]}`;
+      const sceneNames = sceneNamesFromHeader(sceneMatch[5]);
+      if (!sceneNames.length) issues.push({ line: lineNo, message: `场次 ${sceneNo} 缺少地点` });
+      current = {
+        sceneNo,
+        time: `${sceneMatch[3]} / ${sceneMatch[4]}`,
+        sceneNames: sceneNames.length ? sceneNames : ["未命名场景"],
+        bodyLines: [],
+        declaredCharacters: [],
+        startLine: lineNo,
+      };
+      return;
+    }
+    if (!current) return;
+    const cast = raw.match(/^\s*出场人物\s*[:：]\s*(.+)$/);
+    if (cast) {
+      current.declaredCharacters = unique(cast[1].split(/[、,，]/).map(normalizeCharacterName));
+      return;
+    }
+    const beat = raw.match(/^\s*▲\s*(.+)$/);
+    if (beat) current.bodyLines.push({ text: beat[1].trim(), line: lineNo });
+  });
+  flush();
+  if (!scenes.length) issues.push({ line: 1, message: "未解析到有效场次" });
+  return { formatMode: "strict", scenes, issues };
+}
+
+function parseCompatibleScript(script: string, knownCharacterNames: string[] = [], knownSceneNames: string[] = []): AutoScriptParseResult {
   const blocks = script
     .split(/(?=^###\s)/m)
     .map((block) => block.trim())
     .filter((block) => block.startsWith("### "));
   const source = blocks.length ? blocks : [script.trim()];
 
-  return source.map((block, index) => {
+  const scenes = source.map((block, index) => {
     const lines = block.split(/\r?\n/).map(cleanLine).filter(Boolean);
     const header = parseSceneHeader(lines.shift()?.replace(/^###\s+/, "") || "", index);
     const castLine = lines.find((line) => /^出场人物\s*[:：]/.test(line));
     const declaredCharacters = castLine
-      ? castLine.replace(/^出场人物\s*[:：]/, "").split(/[、,，\s]+/)
+      ? castLine.replace(/^出场人物\s*[:：]/, "").split(/[、,，\s]+/).map(normalizeCharacterName)
       : [];
     const bodyLines = lines.filter((line) => !/^出场人物\s*[:：]/.test(line) && !line.startsWith("#"));
     const sourceText = bodyLines.join("\n").trim() || "根据剧本补充分镜内容。";
     const mentionedCharacters = knownCharacterNames.filter((name) => sourceText.includes(name));
     const characterNames = unique([...declaredCharacters, ...mentionedCharacters]);
-    const dialogueSegments: AutoDialogueSegment[] = [];
-    const beats: AutoSceneBeat[] = [];
-    let cursor = 0;
-    for (const line of bodyLines) {
-      const parsed = parseSpeaker(line, characterNames.length ? characterNames : knownCharacterNames);
-      const seconds = estimateBeatDuration(line, parsed);
-      const dialogue = parsed
-        ? { characterName: parsed.name, text: parsed.text, startSec: cursor, endSec: cursor + seconds }
-        : undefined;
-      if (dialogue) dialogueSegments.push(dialogue);
-      beats.push({ text: line, startSec: cursor, endSec: cursor + seconds, dialogue });
-      cursor += seconds;
-    }
     const sceneName = knownSceneNames.find((name) => name === header.sceneName || header.sceneName.includes(name)) || header.sceneName;
-    return {
-      ...header,
-      sceneName,
+    const episodeNo = Number(header.sceneNo.split("-")[0]) || 1;
+    return buildScene({
+      episodeNo,
+      sceneNo: header.sceneNo,
+      time: header.time,
+      sceneNames: unique([sceneName, ...header.sceneNames]),
       sourceText,
       characterNames,
-      dialogueSegments,
-      beats,
-      estimatedDurationSec: Math.max(4, cursor),
-    };
+      bodyLines: bodyLines.map((text, bodyIndex) => ({ text, line: bodyIndex + 1 })),
+      formatMode: "compat",
+      sceneIndex: index + 1,
+    });
+  });
+  return { formatMode: "compat", scenes, issues: [] };
+}
+
+export function parseAutoScriptScenes(script: string, knownSceneNames: string[] = [], knownCharacterNames: string[] = []): ParsedAutoScene[] {
+  const parsed = parseAutoScript(script, knownCharacterNames);
+  return parsed.scenes.map((scene) => {
+    const mappedNames = scene.sceneNames.map((name) =>
+      knownSceneNames.find((known) => name === known || name.includes(known)) || name,
+    );
+    return { ...scene, sceneNames: unique(mappedNames), sceneName: mappedNames[0] || scene.sceneName };
   });
 }
 
@@ -155,7 +352,13 @@ export function splitAutoScriptScene(scene: ParsedAutoScene, maxDurationSec = 15
   const limit = Math.max(4, Math.min(15, Math.round(maxDurationSec || 15)));
   const sourceBeats = scene.beats.length
     ? scene.beats
-    : [{ text: scene.sourceText, startSec: 0, endSec: scene.estimatedDurationSec }];
+    : [{
+        beatId: `${scene.scriptSceneId}-B001`,
+        sortKey: `${scene.sortKey}:0001`,
+        text: scene.sourceText,
+        startSec: 0,
+        endSec: scene.estimatedDurationSec,
+      }];
   const groups: AutoSceneBeat[][] = [];
   let current: AutoSceneBeat[] = [];
   let currentDuration = 0;

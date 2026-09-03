@@ -15,5 +15,18 @@ module.exports = {
         PORT: "3000",
       },
     },
+    {
+      name: "aimj-auto-analysis-worker",
+      cwd: __dirname,
+      script: "scripts/auto-analysis-worker.mjs",
+      instances: 3,
+      exec_mode: "fork",
+      autorestart: true,
+      watch: false,
+      env: {
+        NODE_ENV: "production",
+        AUTO_ANALYSIS_WORKER_URL: "http://127.0.0.1:3000",
+      },
+    },
   ],
 };

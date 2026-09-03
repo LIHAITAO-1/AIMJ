@@ -4,6 +4,7 @@ import {
   normalizeLanguageModel,
   type LanguageModelKey,
 } from "@/lib/language-model-types";
+import { splitScriptToEpisodes } from "@/lib/episodeSplit";
 
 export type AutoAnalysisStatus = "queued" | "processing" | "ready" | "failed" | "cancelled";
 
@@ -32,6 +33,21 @@ export type AutoAnalysisTask = {
   startedAt: number;
 };
 
+export type AutoAnalysisJobKind = "entities" | "episode";
+export type AutoAnalysisJobStatus = "queued" | "processing" | "ready" | "failed" | "cancelled";
+
+export type AutoAnalysisJob = {
+  id: string;
+  taskId: string;
+  kind: AutoAnalysisJobKind;
+  episodeNo?: number;
+  sortKey: string;
+  script: string;
+  status: AutoAnalysisJobStatus;
+  result?: { shots?: Array<Record<string, unknown>> };
+  error?: string;
+};
+
 type TaskRow = {
   id: string;
   workspace_key: string;
@@ -45,6 +61,18 @@ type TaskRow = {
   error_message: string | null;
   worker_token: string | null;
   created_at: Date | string;
+};
+
+type JobRow = {
+  id: string;
+  task_id: string;
+  kind: AutoAnalysisJobKind;
+  episode_no: number | null;
+  sort_key: string;
+  script: string;
+  status: AutoAnalysisJobStatus;
+  result_json: unknown;
+  error_message: string | null;
 };
 
 let schemaReady: Promise<void> | null = null;
@@ -140,6 +168,27 @@ function toTask(row: TaskRow): AutoAnalysisTask {
   };
 }
 
+function parseJobResult(value: unknown): AutoAnalysisJob["result"] {
+  const source = parseObject(value);
+  return source && Array.isArray(source.shots)
+    ? { shots: source.shots.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item))) }
+    : undefined;
+}
+
+function toJob(row: JobRow): AutoAnalysisJob {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    kind: row.kind,
+    episodeNo: row.episode_no ?? undefined,
+    sortKey: row.sort_key,
+    script: row.script,
+    status: row.status,
+    result: parseJobResult(row.result_json),
+    error: row.error_message || undefined,
+  };
+}
+
 export async function ensureAutoAnalysisSchema(pool: Pool): Promise<void> {
   if (!schemaReady) {
     schemaReady = pool.query(`
@@ -168,6 +217,27 @@ export async function ensureAutoAnalysisSchema(pool: Pool): Promise<void> {
         where status in ('queued', 'processing');
       create index if not exists auto_analysis_tasks_lookup_idx
         on auto_analysis_tasks(workspace_key, id);
+      create table if not exists auto_analysis_jobs (
+        id text primary key,
+        task_id text not null references auto_analysis_tasks(id) on delete cascade,
+        kind text not null check (kind in ('entities', 'episode')),
+        episode_no integer,
+        sort_key text not null,
+        script text not null,
+        status text not null default 'queued' check (status in ('queued', 'processing', 'ready', 'failed', 'cancelled')),
+        result_json jsonb,
+        error_message text,
+        worker_token text,
+        lease_expires_at timestamptz,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      create unique index if not exists auto_analysis_jobs_entity_idx
+        on auto_analysis_jobs(task_id) where kind = 'entities';
+      create unique index if not exists auto_analysis_jobs_episode_idx
+        on auto_analysis_jobs(task_id, episode_no) where kind = 'episode';
+      create index if not exists auto_analysis_jobs_claim_idx
+        on auto_analysis_jobs(status, kind, sort_key);
     `).then(() => undefined).catch((error) => {
       schemaReady = null;
       throw error;
@@ -199,7 +269,11 @@ export async function createAutoAnalysisTask(pool: Pool, input: {
      limit 1`,
     [workspaceKey, projectId],
   );
-  if (active.rows[0]) return toTask(active.rows[0]);
+  if (active.rows[0]) {
+    const task = toTask(active.rows[0]);
+    await ensureAutoAnalysisJobs(pool, task);
+    return task;
+  }
 
   try {
     const created = await pool.query<TaskRow>(
@@ -208,7 +282,9 @@ export async function createAutoAnalysisTask(pool: Pool, input: {
        returning id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at`,
       [randomUUID(), workspaceKey, projectId, script, visualMode, languageModel],
     );
-    return toTask(created.rows[0]);
+    const task = toTask(created.rows[0]);
+    await ensureAutoAnalysisJobs(pool, task);
+    return task;
   } catch (error) {
     // 并发点击时由唯一索引保证只保留一个进行中的任务。
     if ((error as { code?: string }).code !== "23505") throw error;
@@ -220,7 +296,9 @@ export async function createAutoAnalysisTask(pool: Pool, input: {
       [workspaceKey, projectId],
     );
     if (!existing.rows[0]) throw error;
-    return toTask(existing.rows[0]);
+    const task = toTask(existing.rows[0]);
+    await ensureAutoAnalysisJobs(pool, task);
+    return task;
   }
 }
 
@@ -261,6 +339,11 @@ export async function cancelAutoAnalysisTask(
     [workspaceKey, taskId],
   );
   if (result.rows[0]) {
+    await pool.query(
+      `update auto_analysis_jobs set status = 'cancelled', worker_token = null, lease_expires_at = null, updated_at = now()
+       where task_id = $1 and status in ('queued', 'processing')`,
+      [taskId],
+    );
     abortAutoAnalysisTask(taskId);
     return toTask(result.rows[0]);
   }
@@ -321,5 +404,158 @@ export async function failAutoAnalysisTask(pool: Pool, taskIdInput: unknown, wor
      set status = 'failed', error_message = $2, worker_token = null, lease_expires_at = null, updated_at = now()
      where id = $1 and status = 'processing' and worker_token = $3`,
     [taskId, message, workerToken],
+  );
+}
+
+export async function getAutoAnalysisTaskById(pool: Pool, taskIdInput: unknown): Promise<AutoAnalysisTask | null> {
+  await ensureAutoAnalysisSchema(pool);
+  const taskId = normalizeTaskId(taskIdInput);
+  const result = await pool.query<TaskRow>(
+    `select id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at
+     from auto_analysis_tasks where id = $1`,
+    [taskId],
+  );
+  return result.rows[0] ? toTask(result.rows[0]) : null;
+}
+
+export async function ensureAutoAnalysisJobs(pool: Pool, task: AutoAnalysisTask): Promise<void> {
+  await ensureAutoAnalysisSchema(pool);
+  const episodes = splitScriptToEpisodes(task.script);
+  const rows: Array<{ kind: AutoAnalysisJobKind; episodeNo: number | null; sortKey: string; script: string }> = [
+    { kind: "entities", episodeNo: null, sortKey: "0000:entities", script: task.script },
+    ...episodes.map((episode, index) => ({
+      kind: "episode" as const,
+      episodeNo: index + 1,
+      sortKey: `${String(index + 1).padStart(4, "0")}:episode`,
+      script: episode.content,
+    })),
+  ];
+  await Promise.all(rows.map((row) => pool.query(
+    `insert into auto_analysis_jobs (id, task_id, kind, episode_no, sort_key, script)
+     values ($1, $2, $3, $4, $5, $6)
+     on conflict do nothing`,
+    [randomUUID(), task.id, row.kind, row.episodeNo, row.sortKey, row.script],
+  )));
+}
+
+export async function listAutoAnalysisJobs(pool: Pool, taskIdInput: unknown): Promise<AutoAnalysisJob[]> {
+  await ensureAutoAnalysisSchema(pool);
+  const taskId = normalizeTaskId(taskIdInput);
+  const result = await pool.query<JobRow>(
+    `select id, task_id, kind, episode_no, sort_key, script, status, result_json, error_message
+     from auto_analysis_jobs where task_id = $1 order by sort_key`,
+    [taskId],
+  );
+  return result.rows.map(toJob);
+}
+
+export async function getAutoAnalysisJob(pool: Pool, jobIdInput: unknown): Promise<AutoAnalysisJob | null> {
+  await ensureAutoAnalysisSchema(pool);
+  const jobId = normalizeTaskId(jobIdInput);
+  const result = await pool.query<JobRow>(
+    `select id, task_id, kind, episode_no, sort_key, script, status, result_json, error_message
+     from auto_analysis_jobs where id = $1`,
+    [jobId],
+  );
+  return result.rows[0] ? toJob(result.rows[0]) : null;
+}
+
+export async function claimNextAutoAnalysisJob(pool: Pool): Promise<{ job: AutoAnalysisJob; workerToken: string } | null> {
+  await ensureAutoAnalysisSchema(pool);
+  const workerToken = randomUUID();
+  const result = await pool.query<JobRow>(
+    `with candidate as (
+       select jobs.id
+       from auto_analysis_jobs jobs
+       join auto_analysis_tasks tasks on tasks.id = jobs.task_id
+       where tasks.status in ('queued', 'processing')
+         and (jobs.status = 'queued' or (jobs.status = 'processing' and jobs.lease_expires_at < now()))
+         and (jobs.kind = 'entities' or tasks.entities_json is not null)
+       order by case jobs.kind when 'entities' then 0 else 1 end, jobs.sort_key
+       for update of jobs skip locked
+       limit 1
+     )
+     update auto_analysis_jobs jobs
+     set status = 'processing', worker_token = $1, lease_expires_at = now() + interval '20 minutes', updated_at = now()
+     from candidate
+     where jobs.id = candidate.id
+     returning jobs.id, jobs.task_id, jobs.kind, jobs.episode_no, jobs.sort_key, jobs.script, jobs.status, jobs.result_json, jobs.error_message`,
+    [workerToken],
+  );
+  if (!result.rows[0]) return null;
+  await pool.query(`update auto_analysis_tasks set status = 'processing', updated_at = now() where id = $1 and status = 'queued'`, [result.rows[0].task_id]);
+  return { job: toJob(result.rows[0]), workerToken };
+}
+
+export async function saveAutoAnalysisJobEntities(pool: Pool, jobIdInput: unknown, workerToken: string, entities: AutoAnalysisEntities): Promise<void> {
+  const jobId = normalizeTaskId(jobIdInput);
+  await pool.query(
+    `update auto_analysis_tasks tasks set entities_json = $3::jsonb, updated_at = now()
+     from auto_analysis_jobs jobs
+     where jobs.id = $1 and jobs.task_id = tasks.id and jobs.kind = 'entities'
+       and jobs.status = 'processing' and jobs.worker_token = $2 and tasks.status = 'processing'`,
+    [jobId, workerToken, JSON.stringify(entities)],
+  );
+  await pool.query(
+    `update auto_analysis_jobs set status = 'ready', result_json = $3::jsonb, worker_token = null, lease_expires_at = null, updated_at = now()
+     where id = $1 and status = 'processing' and worker_token = $2`,
+    [jobId, workerToken, JSON.stringify({})],
+  );
+}
+
+export async function finishAutoAnalysisEpisodeJob(pool: Pool, jobIdInput: unknown, workerToken: string, result: { shots: Array<Record<string, unknown>> }): Promise<void> {
+  const jobId = normalizeTaskId(jobIdInput);
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const updated = await client.query<JobRow>(
+      `update auto_analysis_jobs set status = 'ready', result_json = $3::jsonb, worker_token = null, lease_expires_at = null, updated_at = now()
+       where id = $1 and kind = 'episode' and status = 'processing' and worker_token = $2
+       returning id, task_id, kind, episode_no, sort_key, script, status, result_json, error_message`,
+      [jobId, workerToken, JSON.stringify(result)],
+    );
+    if (!updated.rows[0]) throw new Error("AUTO_ANALYSIS_JOB_CLAIM_LOST");
+    const taskId = updated.rows[0].task_id;
+    const jobs = await client.query<JobRow>(
+      `select id, task_id, kind, episode_no, sort_key, script, status, result_json, error_message
+       from auto_analysis_jobs where task_id = $1 and kind = 'episode' order by sort_key`,
+      [taskId],
+    );
+    if (jobs.rows.length && jobs.rows.every((job) => job.status === 'ready')) {
+      const taskResult = await client.query<TaskRow>(
+        `select id, workspace_key, project_id, script, visual_mode, language_model, status, entities_json, result_json, error_message, worker_token, created_at
+         from auto_analysis_tasks where id = $1 for update`,
+        [taskId],
+      );
+      const task = taskResult.rows[0] ? toTask(taskResult.rows[0]) : null;
+      if (!task?.entities) throw new Error("AUTO_ANALYSIS_ENTITIES_MISSING");
+      const shots = jobs.rows.flatMap((job) => parseJobResult(job.result_json)?.shots || []);
+      await client.query(
+        `update auto_analysis_tasks set status = 'ready', result_json = $2::jsonb, error_message = null, worker_token = null, lease_expires_at = null, updated_at = now()
+         where id = $1 and status = 'processing'`,
+        [taskId, JSON.stringify({ entities: task.entities, shots })],
+      );
+    }
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function failAutoAnalysisJob(pool: Pool, jobIdInput: unknown, workerToken: string, error: unknown): Promise<void> {
+  const jobId = normalizeTaskId(jobIdInput);
+  const message = error instanceof Error ? error.message.slice(0, 2000) : "识别任务失败";
+  const result = await pool.query<{ task_id: string }>(
+    `update auto_analysis_jobs set status = 'failed', error_message = $3, worker_token = null, lease_expires_at = null, updated_at = now()
+     where id = $1 and status = 'processing' and worker_token = $2 returning task_id`,
+    [jobId, workerToken, message],
+  );
+  if (result.rows[0]) await pool.query(
+    `update auto_analysis_tasks set status = 'failed', error_message = $2, worker_token = null, lease_expires_at = null, updated_at = now()
+     where id = $1 and status = 'processing'`,
+    [result.rows[0].task_id, message],
   );
 }

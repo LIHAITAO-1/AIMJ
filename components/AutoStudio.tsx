@@ -199,7 +199,9 @@ type Shot = {
   shotIndex?: number;
   shotCount?: number;
   time: string;
+  // sceneId 保留为旧项目兼容的主场景；新逻辑始终读取有序 sceneIds。
   sceneId: string;
+  sceneIds: string[];
   characterIds: string[];
   propIds: string[];
   duration: number;
@@ -235,6 +237,7 @@ type VideoQueueInfo = {
 };
 
 type GeneratedStoryboardShot = {
+  scriptSceneId?: string;
   sceneNo?: string;
   shotIndex?: number;
   shotCount?: number;
@@ -499,10 +502,34 @@ function safeIdList(value: unknown): string[] {
     : [];
 }
 
+function isUsableVisualAsset(value?: string): boolean {
+  const source = value?.trim() || "";
+  if (!source) return false;
+  try {
+    const url = new URL(source, "http://auto.local");
+    return !url.pathname.startsWith("/styles/");
+  } catch {
+    return false;
+  }
+}
+
+function normalizeSceneIds(value: unknown, legacySceneId: unknown, fallbackId = ""): string[] {
+  const sceneIds = safeIdList(value);
+  if (sceneIds.length) return sceneIds;
+  const legacy = typeof legacySceneId === "string" ? legacySceneId.trim() : "";
+  return legacy ? [legacy] : fallbackId ? [fallbackId] : [];
+}
+
+function primarySceneId(shot: Pick<Shot, "sceneId" | "sceneIds">): string {
+  return shot.sceneIds[0] || shot.sceneId;
+}
+
 function normalizeShotForRender(shot: Shot): Shot {
   // 兼容固定道具功能上线前保存的旧分镜，避免异常字段中断整张分镜表渲染。
   return {
     ...shot,
+    sceneIds: normalizeSceneIds(shot.sceneIds, shot.sceneId),
+    sceneId: primarySceneId({ ...shot, sceneIds: normalizeSceneIds(shot.sceneIds, shot.sceneId) }),
     characterIds: safeIdList(shot.characterIds),
     propIds: safeIdList(shot.propIds),
     error: shot.status === "failed"
@@ -681,7 +708,11 @@ function scriptShotsFromText(
     15,
   );
   return parsedScenes.map((scene, index) => {
-    const resolvedScene = sourceScenes.find((item) => item.name === scene.sceneName) || sourceScenes[index % Math.max(1, sourceScenes.length)];
+    const resolvedSceneIds = Array.from(new Set(scene.sceneNames
+      .map((sceneName) => sourceScenes.find((item) => item.name === sceneName)?.id)
+      .filter((id): id is string => Boolean(id))));
+    const resolvedScene = sourceScenes.find((item) => item.id === resolvedSceneIds[0]) || sourceScenes[index % Math.max(1, sourceScenes.length)];
+    const sceneIds = resolvedSceneIds.length ? resolvedSceneIds : resolvedScene?.id ? [resolvedScene.id] : [];
     const generatedPrompt = buildAutoStoryboardPrompt(scene, scene.estimatedDurationSec, visualMode);
     const characterIds = sourceCharacters
       .filter((character) => scene.characterNames.includes(character.name))
@@ -697,7 +728,8 @@ function scriptShotsFromText(
       shotIndex: scene.shotIndex,
       shotCount: scene.shotCount,
       time: scene.time,
-      sceneId: resolvedScene?.id || sourceScenes[0]?.id || "",
+      sceneId: sceneIds[0] || "",
+      sceneIds,
       characterIds,
       propIds,
       duration: scene.estimatedDurationSec,
@@ -1089,10 +1121,8 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
               ? item.shotCount
               : undefined,
           time: typeof item.time === "string" ? item.time : "日 / 内",
-          sceneId:
-            typeof item.sceneId === "string"
-              ? item.sceneId
-              : scenes[0]?.id || "",
+          sceneIds: normalizeSceneIds(item.sceneIds, item.sceneId, scenes[0]?.id || ""),
+          sceneId: normalizeSceneIds(item.sceneIds, item.sceneId, scenes[0]?.id || "")[0] || "",
           characterIds: safeIdList(item.characterIds),
           duration: Number(item.duration) || 8,
           continuity: item.continuity === true,
@@ -1766,6 +1796,7 @@ export default function AutoStudio() {
     task: PendingAnalysisTask,
     entityData: Record<string, unknown>,
     generatedShots: GeneratedStoryboardShot[],
+    complete = true,
   ) {
     const project = projects.find((item) => item.id === projectId);
     if (!project || project.analysisTask?.id !== task.id) return;
@@ -1817,25 +1848,51 @@ export default function AutoStudio() {
     const sourceProps = Array.from(
       new Map([...project.props, ...(nextProps.length ? nextProps : fallback.props)].map((prop) => [prop.name, prop])).values(),
     );
+    if (!complete) {
+      setProjects((current) => current.map((item) => item.id === projectId
+        ? {
+            ...item,
+            characters: sourceCharacters,
+            scenes: sourceScenes,
+            props: sourceProps,
+            updatedAt: new Date().toISOString(),
+          }
+        : item));
+      if (isCurrentProject(projectId)) {
+        setCharacters(sourceCharacters);
+        setScenes(sourceScenes);
+        setProps(sourceProps);
+      }
+      return;
+    }
     const nextShots = scriptShotsFromText(task.script, sourceCharacters, sourceScenes, task.visualMode, sourceProps);
     let cameraDescriptionReady = false;
     const enrichedShots = generatedShots.length
-      ? nextShots.map((shot, index) => {
+      ? nextShots.map((shot) => {
+          const scriptSceneId = `E${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(3, "0")}-${shot.sceneNo}`;
           const matched = generatedShots.find((item) =>
-            item.sceneNo === shot.sceneNo && Number(item.shotIndex || 0) === Number(shot.shotIndex || 0),
-          ) || generatedShots[index];
+            item.scriptSceneId === scriptSceneId
+            && item.sceneNo === shot.sceneNo
+            && Number(item.shotIndex || 0) === Number(shot.shotIndex || 0),
+          );
           if (!matched) return shot;
           const camera = generatedCameraDescription(matched);
           if (camera) cameraDescriptionReady = true;
-          const sceneName = sourceScenes.find((scene) => scene.id === shot.sceneId)?.name || "未命名场景";
+          const sceneName = sourceScenes.find((scene) => scene.id === primarySceneId(shot))?.name || "未命名场景";
           const generatedDuration = Number(matched.durationSec);
           const shotDuration = Number.isFinite(generatedDuration) ? Math.max(4, Math.min(15, Math.round(generatedDuration))) : shot.duration;
           const fallbackScene = {
+            episodeNo: Number(shot.sceneNo.split("-")[0]) || 1,
+            episodeId: `E${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(3, "0")}`,
+            scriptSceneId: `E${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(3, "0")}-${shot.sceneNo}`,
+            sortKey: `${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(4, "0")}:${shot.sceneNo}`,
+            formatMode: "compat" as const,
             sceneNo: shot.sceneNo,
             shotIndex: shot.shotIndex,
             shotCount: shot.shotCount,
             time: shot.time,
             sceneName,
+            sceneNames: shot.sceneIds.map((id) => sourceScenes.find((scene) => scene.id === id)?.name || "").filter(Boolean),
             sourceText: shot.story,
             characterNames: shot.characterIds.map((id) => sourceCharacters.find((character) => character.id === id)?.name || "").filter(Boolean),
             dialogueSegments: shot.dialogueSegments || [],
@@ -1871,6 +1928,7 @@ export default function AutoStudio() {
     if (!workspaceKey || analysisTaskPollers.current.has(task.id)) return;
     analysisTaskPollers.current.add(task.id);
     const pollController = new AbortController();
+    let entitiesApplied = false;
     analysisPollAbortControllers.current.set(task.id, pollController);
     setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
     try {
@@ -1889,9 +1947,25 @@ export default function AutoStudio() {
         const data = await response.json() as {
           ok?: boolean;
           error?: string;
-          task?: { status?: string; result?: { entities?: Record<string, unknown>; shots?: GeneratedStoryboardShot[] }; error?: string };
+          task?: {
+            status?: string;
+            entities?: Record<string, unknown>;
+            result?: { entities?: Record<string, unknown>; shots?: GeneratedStoryboardShot[] };
+            error?: string;
+          };
+          jobs?: Array<{ kind?: string; episodeNo?: number; status?: string }>;
         };
         if (!response.ok || !data.ok || !data.task) throw new Error(data.error || "读取识别任务失败");
+        if (data.task.entities && !entitiesApplied) {
+          await applyAnalysisResult(projectId, task, data.task.entities, [], false);
+          entitiesApplied = true;
+        }
+        const episodeJobs = (data.jobs || []).filter((job) => job.kind === "episode");
+        if (episodeJobs.length && isCurrentProject(projectId)) {
+          const completedEpisodes = episodeJobs.filter((job) => job.status === "ready").length;
+          const entityProgress = data.task.entities ? "角色、场景、道具已识别" : "正在识别角色、场景、道具";
+          setNotice(`${entityProgress}；分镜 ${completedEpisodes}/${episodeJobs.length} 集完成`);
+        }
         if (data.task.status === "ready" && data.task.result?.entities) {
           await applyAnalysisResult(projectId, task, data.task.result.entities, Array.isArray(data.task.result.shots) ? data.task.result.shots : []);
           return;
@@ -2168,17 +2242,23 @@ export default function AutoStudio() {
               if (matchedByScene) {
                 const camera = generatedCameraDescription(matchedByScene);
                 if (camera) cameraDescriptionReady = true;
-                const sceneName = sourceScenes.find((scene) => scene.id === shot.sceneId)?.name || "未命名场景";
+                const sceneName = sourceScenes.find((scene) => scene.id === primarySceneId(shot))?.name || "未命名场景";
                 const generatedDuration = Number(matchedByScene.durationSec);
                 const shotDuration = Number.isFinite(generatedDuration)
                   ? Math.max(4, Math.min(15, Math.round(generatedDuration)))
                   : shot.duration;
                 const fallbackScene = {
+                  episodeNo: Number(shot.sceneNo.split("-")[0]) || 1,
+                  episodeId: `E${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(3, "0")}`,
+                  scriptSceneId: `E${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(3, "0")}-${shot.sceneNo}`,
+                  sortKey: `${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(4, "0")}:${shot.sceneNo}`,
+                  formatMode: "compat" as const,
                   sceneNo: shot.sceneNo,
                   shotIndex: shot.shotIndex,
                   shotCount: shot.shotCount,
                   time: shot.time,
                   sceneName,
+                  sceneNames: shot.sceneIds.map((id) => sourceScenes.find((scene) => scene.id === id)?.name || "").filter(Boolean),
                   sourceText: shot.story,
                   characterNames: shot.characterIds
                     .map((id) => sourceCharacters.find((character) => character.id === id)?.name || "")
@@ -2324,7 +2404,7 @@ export default function AutoStudio() {
   function addShot() {
     const lastShot = shots[shots.length - 1];
     const sceneNo = lastShot?.sceneNo || "1-1";
-    const scene = sceneMap.get(lastShot?.sceneId || "") || scenes[0];
+    const scene = lastShot ? sceneMap.get(primarySceneId(lastShot)) : scenes[0];
     const nextNumber = shots.length + 1;
     setShots((current) => [
       ...current,
@@ -2334,6 +2414,7 @@ export default function AutoStudio() {
         sceneNo,
         time: scene?.time || "日 / 内",
         sceneId: scene?.id || "",
+        sceneIds: scene?.id ? [scene.id] : [],
         characterIds: [],
         propIds: [],
         duration: 8,
@@ -2351,7 +2432,8 @@ export default function AutoStudio() {
   }
 
   function promptForShot(shot: Shot) {
-    const scene = sceneMap.get(shot.sceneId);
+    const shotScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
+    const scene = shotScenes[0];
     const cast = shot.characterIds
       .map((id) => characterMap.get(id))
       .filter(Boolean) as Character[];
@@ -2374,8 +2456,8 @@ export default function AutoStudio() {
       ? "二维动漫表现，清晰线稿、赛璐璐光影、稳定角色比例，强调表情、眨眼、口型、发丝和衣物的有限动画，避免真人皮肤和摄影质感。"
       : "电影化视频表现，保持角色形象、服装、空间和光影连续。";
     return [
-      `场景基础信息：${shot.time}，${scene?.name || "未命名场景"}`,
-      `场景环境：${scene?.description || "保持当前环境连续"}`,
+      `场景基础信息：${shot.time}，${shotScenes.map((item) => item.name).join("、") || "未命名场景"}`,
+      `场景环境：${shotScenes.map((item) => `${item.name}：${item.description}`).join("；") || "保持当前环境连续"}`,
       `主要角色资料：${characterPrompt || "根据剧情安排角色出镜"}`,
       `固定道具资料：${propPrompt || "根据当前分镜剧情保持必要道具连续"}`,
       `视觉风格：${stylePromptFor(scene?.style)}。${visualModePrompt}`,
@@ -2901,6 +2983,12 @@ export default function AutoStudio() {
       shot.status === "queued"
     )
       return;
+    const assetIssue = videoAssetReadiness(shot);
+    if (assetIssue) {
+      updateProjectShot(projectId, shot.id, { status: "idle", error: assetIssue });
+      if (isCurrentProject(projectId)) setError(assetIssue);
+      return;
+    }
     const queueKey = taskKey;
     const isH3 = model === "h3";
     const isAutoDL = model === "autodl-h3";
@@ -2926,7 +3014,8 @@ export default function AutoStudio() {
       audioError: undefined,
     });
     try {
-      const scene = sceneMap.get(shot.sceneId);
+      const shotScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
+      const scene = shotScenes[0];
       const previousShot = shot.continuity ? previousShotFor(projectId, shot) : undefined;
       let previousFrameUrl = "";
       if (previousShot) {
@@ -2947,9 +3036,10 @@ export default function AutoStudio() {
         previousFrameUrl
           ? { image: previousFrameUrl, label: "上一镜尾帧（本镜首帧）" }
           : null,
-        scene?.image
-          ? { image: scene.image, label: `场景参考图：${scene.name}` }
-          : null,
+        ...shotScenes.filter((item) => Boolean(item.image)).map((item) => ({
+          image: item.image,
+          label: `场景参考图：${item.name}`,
+        })),
         ...cast.map((character) => ({
           image: character.image,
           label: `角色参考图：${character.name}`,
@@ -3542,6 +3632,53 @@ export default function AutoStudio() {
       return next;
     });
     setSelectedScene(null);
+  }
+
+  function deleteScene(sceneId: string) {
+    const removedScene = scenes.find((scene) => scene.id === sceneId);
+    if (!removedScene) return;
+    if (!window.confirm(`删除场景“${removedScene.name}”？关联分镜将保留，但会移除该场景引用并暂时无法生成视频。`)) return;
+    const stripScene = (shot: Shot): Shot => {
+      const sceneIds = shot.sceneIds.filter((id) => id !== sceneId);
+      return { ...shot, sceneIds, sceneId: sceneIds[0] || "" };
+    };
+    setProjects((current) => current.map((project) => project.id === activeProjectId
+      ? {
+          ...project,
+          scenes: project.scenes.filter((scene) => scene.id !== sceneId),
+          shots: project.shots.map(stripScene),
+          updatedAt: new Date().toISOString(),
+        }
+      : project));
+    setScenes((current) => current.filter((scene) => scene.id !== sceneId));
+    setShots((current) => current.map(stripScene));
+    setSceneDrafts((current) => {
+      const next = { ...current };
+      delete next[sceneId];
+      return next;
+    });
+    setSelectedScene(null);
+    setNotice(`已删除场景“${removedScene.name}”，并移除关联分镜中的场景引用`);
+  }
+
+  function videoAssetReadiness(shot: Shot): string | null {
+    const missingCharacters = shot.characterIds
+      .map((id) => characterMap.get(id))
+      .filter((character): character is Character => Boolean(character))
+      .filter((character) => !character.description.trim() || !isUsableVisualAsset(character.image))
+      .map((character) => character.name);
+    const missingSceneReferences = shot.sceneIds.filter((id) => !sceneMap.has(id));
+    const referencedScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
+    const missingScenes = referencedScenes
+      .filter((scene) => !scene.description.trim() || !isUsableVisualAsset(scene.image))
+      .map((scene) => scene.name);
+    if (!referencedScenes.length) return "请至少关联一个已生成图片和提示词的场景";
+    if (missingSceneReferences.length) return "关联场景已删除，请重新关联场景资产";
+    const reasons = [
+      missingCharacters.length ? `角色资产未就绪：${missingCharacters.join("、")}` : "",
+      missingScenes.length ? `场景资产未就绪：${missingScenes.join("、")}` : "",
+    ].filter(Boolean);
+    return reasons.length ? reasons.join("；") : null;
   }
 
   function updatePropImageTask(projectId: string, id: string, imageTask: PendingImageTask | undefined) {
@@ -4724,7 +4861,7 @@ export default function AutoStudio() {
                     <div className="auto-tag-row">
                       <span>
                         {
-                          shots.filter((shot) => shot.sceneId === scene.id)
+                          shots.filter((shot) => shot.sceneIds.includes(scene.id))
                             .length
                         }{" "}
                         个镜头
@@ -4733,7 +4870,7 @@ export default function AutoStudio() {
                         {
                           new Set(
                             shots
-                              .filter((shot) => shot.sceneId === scene.id)
+                              .filter((shot) => shot.sceneIds.includes(scene.id))
                               .flatMap((shot) => shot.characterIds),
                           ).size
                         }{" "}
@@ -4874,8 +5011,9 @@ export default function AutoStudio() {
                 </thead>
                 <tbody>
                   {renderShots.length ? renderShots.map((shot) => {
-                    const scene = sceneMap.get(shot.sceneId);
+                    const shotScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
                     const queueInfo = videoQueues[`${activeProjectId}:${shot.id}`];
+                    const assetIssue = videoAssetReadiness(shot);
                     const cast = shot.characterIds
                       .map((id) => characterMap.get(id))
                       .filter(Boolean) as Character[];
@@ -4894,14 +5032,47 @@ export default function AutoStudio() {
                           <span className="time-badge">{shot.time}</span>
                         </td>
                         <td className="col-scene">
-                          <button
-                            type="button"
-                            className="table-scene"
-                            onClick={() => scene && openScene(scene)}
-                          >
-                            <LoadingImage src={scene?.image} alt="" />
-                            <span>{scene?.name || "未命名"}</span>
-                          </button>
+                          <div className="table-scene-list">
+                            {shotScenes.map((scene) => (
+                              <div className="table-scene-item" key={scene.id}>
+                                <button
+                                  type="button"
+                                  className="table-scene"
+                                  onClick={() => openScene(scene)}
+                                >
+                                  <LoadingImage src={scene.image} alt="" />
+                                  <span>{scene.name}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="cast-chip-remove"
+                                  aria-label={`从当前分镜移除${scene.name}`}
+                                  title="从当前分镜移除"
+                                  onClick={() => {
+                                    const sceneIds = shot.sceneIds.filter((id) => id !== scene.id);
+                                    updateShot(shot.id, { sceneIds, sceneId: sceneIds[0] || "" });
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                            <select
+                              aria-label="添加场景"
+                              value=""
+                              onChange={(event) => {
+                                const sceneId = event.target.value;
+                                if (!sceneId || shot.sceneIds.includes(sceneId)) return;
+                                const sceneIds = [...shot.sceneIds, sceneId];
+                                updateShot(shot.id, { sceneIds, sceneId: sceneIds[0] || "" });
+                              }}
+                            >
+                              <option value="">＋ 场景</option>
+                              {scenes.filter((scene) => !shot.sceneIds.includes(scene.id)).map((scene) => (
+                                <option key={scene.id} value={scene.id}>{scene.name}</option>
+                              ))}
+                            </select>
+                          </div>
                         </td>
                         <td className="col-cast">
                           <div className="cast-list">
@@ -5039,6 +5210,8 @@ export default function AutoStudio() {
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={Boolean(assetIssue)}
+                                      title={assetIssue || "重新生成视频"}
                                       onClick={() => void generateShot(shot)}
                                     >
                                       重新生成
@@ -5098,6 +5271,8 @@ export default function AutoStudio() {
                                 <div className="result-actions">
                                   <button
                                     type="button"
+                                    disabled={Boolean(assetIssue)}
+                                    title={assetIssue || "重新生成视频"}
                                     onClick={() => void generateShot(shot)}
                                   >
                                     重新生成
@@ -5117,6 +5292,8 @@ export default function AutoStudio() {
                                 <div className="result-actions">
                                   <button
                                     type="button"
+                                    disabled={Boolean(assetIssue)}
+                                    title={assetIssue || "生成视频"}
                                     onClick={() => void generateShot(shot)}
                                   >
                                     {shot.status === "stopped"
@@ -5648,6 +5825,13 @@ export default function AutoStudio() {
               </div>
             </div>
             <div className="auto-drawer-foot">
+              <button
+                type="button"
+                className="auto-project-delete"
+                onClick={() => deleteScene(selectedScene.id)}
+              >
+                删除场景
+              </button>
               <button
                 type="button"
                 className="auto-outline-button"

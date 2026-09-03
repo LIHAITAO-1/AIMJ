@@ -18,7 +18,7 @@ npm run db:init
 echo "[4/5] Build production bundle..."
 npm run build
 
-echo "[5/5] Restart PM2 app..."
-pm2 restart aimj
+echo "[5/5] Reload PM2 app and analysis worker..."
+pm2 startOrReload ecosystem.config.cjs
 
 echo "Done."

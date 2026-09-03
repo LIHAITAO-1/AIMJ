@@ -187,6 +187,13 @@
 .table-scene { width: 100%; gap: 4px; font-size: 12px; text-align: left; }
 .table-scene img { width: 34px; height: 34px; flex: none; }
 .table-scene span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.table-scene-list { display: flex; flex-direction: column; gap: 4px; }
+.table-scene-item { position: relative; display: flex; min-width: 0; align-items: center; }
+.table-scene-item .table-scene { min-width: 0; flex: 1; }
+.table-scene-item .cast-chip-remove { top: -4px; right: -4px; }
+.table-scene-item:hover .cast-chip-remove, .table-scene-item:focus-within .cast-chip-remove { opacity: 1; pointer-events: auto; transform: scale(1); }
+.table-scene-list select { min-width: 0; max-width: 100%; min-height: 23px; padding: 0 4px; border: 1px solid #d9e7ec; border-radius: 5px; color: #608191; background: #fbfdfe; font-size: 10px; }
+.result-actions button:disabled { cursor: not-allowed; opacity: .45; }
 .cast-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; }
 .cast-chip { width: 100%; min-width: 0; gap: 3px; padding: 1px 3px 1px 1px; font-size: 12px; }
 .cast-chip img { flex: none; width: 20px; height: 20px; }
