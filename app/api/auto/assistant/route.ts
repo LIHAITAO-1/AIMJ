@@ -1,0 +1,70 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getPool } from "@/lib/server/members";
+import { deleteAssistantMessages, listAssistantMessages, normalizeAssistantResponse, saveAssistantMessage } from "@/lib/server/auto-assistant";
+import type { AssistantAttachment } from "@/lib/auto-assistant";
+
+export const dynamic = "force-dynamic";
+
+function responseText(data: any) {
+  if (typeof data.output_text === "string") return data.output_text;
+  return data.output?.flatMap((item: any) => item.content || []).map((part: any) => part.text || "").join("") || data.choices?.[0]?.message?.content || "";
+}
+
+function extractJson(text: string) {
+  // Responses API 偶尔会带代码围栏或补充文字，只截取最外层 JSON。
+  const start = text.search(/[\[{]/);
+  const end = Math.max(text.lastIndexOf("}"), text.lastIndexOf("]"));
+  return start >= 0 && end > start ? text.slice(start, end + 1) : text;
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const workspaceKey = req.nextUrl.searchParams.get("workspaceKey") || "";
+    const projectId = req.nextUrl.searchParams.get("projectId") || "";
+    if (!projectId) return NextResponse.json({ error: "缺少项目 ID" }, { status: 400 });
+    return NextResponse.json({ ok: true, messages: await listAssistantMessages(getPool(), workspaceKey, projectId) });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "读取对话失败" }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json() as { workspaceKey?: string; projectId?: string; message?: string; attachments?: AssistantAttachment[]; project?: Record<string, unknown> };
+    const workspaceKey = body.workspaceKey || "";
+    const projectId = body.projectId || "";
+    const message = String(body.message || "").trim();
+    if (!workspaceKey || !projectId || !message) return NextResponse.json({ error: "缺少对话参数" }, { status: 400 });
+    const attachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 4) : [];
+    await saveAssistantMessage(getPool(), workspaceKey, projectId, { role: "user", content: message, attachments });
+    const history = (await listAssistantMessages(getPool(), workspaceKey, projectId)).slice(-20);
+    const apiKey = process.env.OPENAI_API_KEY?.trim();
+    if (!apiKey) return NextResponse.json({ error: "AI 助手需要配置 OPENAI_API_KEY（支持视觉输入的模型）" }, { status: 503 });
+    const system = `你是 AIMJ Auto 剧本工作台助手。你只能返回 JSON：{"answer": string, "commands": [{"id": string, "name": one of the allowed commands, "risk": "none"|"confirm", "args": object, "summary": string}]}。先回答用户问题，再在确有必要时提出命令。普通字段编辑 risk=none；删除、整段重写、分析覆盖、任何图片/视频生成、批量操作、下载和取消任务 risk=confirm。命令必须引用现有资源 id。允许命令：set_title,set_script,update_character,update_scene,update_prop,update_shot,set_config,create_character,create_scene,create_prop,delete_character,delete_scene,delete_prop,delete_project,analyze_script,generate_character_image,generate_character_sheet,generate_scene_image,generate_prop_image,generate_all_character_images,generate_all_character_sheets,generate_all_scene_images,generate_all_prop_images,generate_shot_video,generate_all_videos,regenerate_all_videos,cancel_all_videos,download_image,download_all_videos,switch_tab。不要编造不存在的字段或资源。`;
+    // 项目快照用于当前问题定位，近期历史用于保持连续对话，完整历史仍保存在数据库。
+    const content: any[] = [{ type: "input_text", text: `当前项目数据：\n${JSON.stringify(body.project || {}).slice(0, 180000)}\n\n最近对话：\n${history.map((item) => `${item.role}: ${item.content}`).join("\n")}\n\n用户：${message}` }];
+    for (const attachment of attachments) content.push({ type: "input_image", image_url: attachment.url, detail: "auto" });
+    const response = await fetch(`${(process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, "")}/responses`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model: process.env.OPENAI_MODEL?.trim() || "gpt-5.6-luna", input: [{ role: "system", content: system }, { role: "user", content }], text: { format: { type: "json_object" } } }), signal: req.signal,
+    });
+    if (!response.ok) throw new Error(`OpenAI HTTP ${response.status}`);
+    const parsed = normalizeAssistantResponse(JSON.parse(extractJson(responseText(await response.json()))));
+    const assistant = await saveAssistantMessage(getPool(), workspaceKey, projectId, { role: "assistant", content: parsed.answer, attachments: [], commands: parsed.commands });
+    return NextResponse.json({ ok: true, message: assistant, response: parsed });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "AI 助手请求失败" }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const workspaceKey = req.nextUrl.searchParams.get("workspaceKey") || "";
+    const projectId = req.nextUrl.searchParams.get("projectId") || "";
+    if (!projectId) return NextResponse.json({ error: "缺少项目 ID" }, { status: 400 });
+    await deleteAssistantMessages(getPool(), workspaceKey, projectId);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "删除对话失败" }, { status: 500 });
+  }
+}

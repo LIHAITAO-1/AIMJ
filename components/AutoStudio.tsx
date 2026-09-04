@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
@@ -15,6 +15,11 @@ import {
   normalizeLanguageModel,
   type LanguageModelKey,
 } from "@/lib/language-model-types";
+import type {
+  AssistantAttachment,
+  AssistantCommand,
+  AssistantMessage,
+} from "@/lib/auto-assistant";
 
 type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
 type ModelKey = "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
@@ -1353,8 +1358,169 @@ export default function AutoStudio() {
   const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [workspaceKey, setWorkspaceKey] = useState("");
   const [remoteHydrated, setRemoteHydrated] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantMessages, setAssistantMessages] = useState<AssistantMessage[]>([]);
+  const [assistantInput, setAssistantInput] = useState("");
+  const [assistantAttachments, setAssistantAttachments] = useState<AssistantAttachment[]>([]);
+  const [assistantBusy, setAssistantBusy] = useState(false);
+  const [assistantPending, setAssistantPending] = useState<AssistantCommand[]>([]);
+  const assistantUndoRef = useRef<StudioProject | null>(null);
+  const [assistantUndoAvailable, setAssistantUndoAvailable] = useState(false);
+  const [assistantPosition, setAssistantPosition] = useState({ x: 0, y: 0 });
+  const assistantDragRef = useRef<{ startX: number; startY: number; x: number; y: number } | null>(null);
+  const assistantFileRef = useRef<HTMLInputElement>(null);
   const remoteSaveWarning = useRef(false);
   const storageError = useRef(false);
+
+  const assistantProjectSnapshot = useMemo(() => ({
+    id: activeProjectId, title, script, characters, scenes, props, shots, model,
+    languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled,
+    visualMode, h3Quality, autoDLQuality, scriptFontSize,
+  }), [activeProjectId, title, script, characters, scenes, props, shots, model, languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled, visualMode, h3Quality, autoDLQuality, scriptFontSize]);
+
+  useEffect(() => {
+    if (!workspaceKey || !activeProjectId) return;
+    let cancelled = false;
+    void fetch(`/api/auto/assistant?workspaceKey=${encodeURIComponent(workspaceKey)}&projectId=${encodeURIComponent(activeProjectId)}`, { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => { if (!cancelled && Array.isArray(data.messages)) setAssistantMessages(data.messages); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [workspaceKey, activeProjectId]);
+
+  function assistantDragStart(event: ReactPointerEvent<HTMLDivElement>) {
+    if ((event.target as HTMLElement).closest("button")) return;
+    assistantDragRef.current = { startX: event.clientX, startY: event.clientY, x: assistantPosition.x, y: assistantPosition.y };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function assistantDragMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = assistantDragRef.current;
+    if (!drag) return;
+    const maxX = Math.max(0, window.innerWidth - 390);
+    const maxY = Math.max(0, window.innerHeight - 180);
+    setAssistantPosition({
+      x: Math.min(0, Math.max(-maxX, drag.x + event.clientX - drag.startX)),
+      y: Math.min(0, Math.max(-maxY, drag.y + event.clientY - drag.startY)),
+    });
+  }
+
+  function assistantDragEnd() { assistantDragRef.current = null; }
+
+  async function uploadAssistantFile(file: File) {
+    if (!file.type.startsWith("image/") || file.size > 10 * 1024 * 1024 || assistantAttachments.length >= 4) {
+      setError("助手图片需为图片格式，单张不超过 10 MiB，最多 4 张");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const response = await fetch("/api/storage/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataUrl: reader.result, filename: file.name }) });
+        const data = await response.json();
+        if (!response.ok || !data.url) throw new Error(data.error || "图片上传失败");
+        setAssistantAttachments((current) => [...current, { url: data.url, mimeType: file.type, name: file.name }]);
+      } catch (uploadError) { setError(uploadError instanceof Error ? uploadError.message : "图片上传失败"); }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function sendAssistantMessage() {
+    const message = assistantInput.trim();
+    if (!message || assistantBusy || !workspaceKey) return;
+    setAssistantBusy(true);
+    setAssistantInput("");
+    try {
+      const response = await fetch("/api/auto/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, message, attachments: assistantAttachments, project: assistantProjectSnapshot }) });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "助手请求失败");
+      if (data.message) setAssistantMessages((current) => [...current, { id: `local-${Date.now()}`, role: "user", content: message, attachments: assistantAttachments, createdAt: new Date().toISOString() }, data.message]);
+      setAssistantAttachments([]);
+      if (Array.isArray(data.response?.commands)) {
+        const commands = data.response.commands as AssistantCommand[];
+        const riskyNames = new Set(["set_script", "delete_character", "delete_scene", "delete_prop", "delete_project", "analyze_script", "generate_character_image", "generate_character_sheet", "generate_scene_image", "generate_prop_image", "generate_all_character_images", "generate_all_character_sheets", "generate_all_scene_images", "generate_all_prop_images", "generate_shot_video", "generate_all_videos", "regenerate_all_videos", "cancel_all_videos", "download_image", "download_all_videos"]);
+        const safe = commands.filter((item) => item.risk !== "confirm" && !riskyNames.has(item.name));
+        const pending = commands.filter((item) => item.risk === "confirm" || riskyNames.has(item.name));
+        for (const command of safe) await executeAssistantCommand(command);
+        setAssistantPending(pending);
+      }
+    } catch (sendError) { setError(sendError instanceof Error ? sendError.message : "助手请求失败"); }
+    finally { setAssistantBusy(false); }
+  }
+
+  async function executeAssistantCommand(command: AssistantCommand) {
+    // 所有修改最终复用工作台已有函数，保证助手和页面按钮使用同一套状态与任务逻辑。
+    const previous = projects.find((item) => item.id === activeProjectIdRef.current);
+    if (previous) { assistantUndoRef.current = previous; setAssistantUndoAvailable(true); }
+    const args = command.args || {};
+    const id = String(args.id || "");
+    const findCharacter = () => characters.find((item) => item.id === id || item.name === args.name);
+    const findScene = () => scenes.find((item) => item.id === id || item.name === args.name);
+    const findProp = () => props.find((item) => item.id === id || item.name === args.name);
+    switch (command.name) {
+      case "set_title": setTitle(String(args.title || "")); break;
+      case "set_script": updateScriptInput(String(args.script || "")); break;
+      case "update_character": { const item = findCharacter(); if (item) saveCharacter({ ...item, ...args, id: item.id } as Character); break; }
+      case "update_scene": { const item = findScene(); if (item) saveScene({ ...item, ...args, id: item.id } as Scene); break; }
+      case "update_prop": { const item = findProp(); if (item) saveProp({ ...item, ...args, id: item.id } as Prop); break; }
+      case "delete_character": deleteCharacter(id || String(args.characterId || ""), true); break;
+      case "delete_scene": deleteScene(id || String(args.sceneId || ""), true); break;
+      case "delete_prop": deleteProp(id || String(args.propId || ""), true); break;
+      case "update_shot": { if (id) updateShot(id, args as Partial<Shot>); break; }
+      case "set_config": {
+        if (typeof args.ratio === "string") setRatio(args.ratio);
+        if (typeof args.autoDownload === "boolean") setAutoDownload(args.autoDownload);
+        if (typeof args.inheritPreviousShot === "boolean") setInheritPreviousShot(args.inheritPreviousShot);
+        if (typeof args.audioProcessingEnabled === "boolean") setAudioProcessingEnabled(args.audioProcessingEnabled);
+        if (args.visualMode === "anime" || args.visualMode === "live-action") setVisualMode(args.visualMode);
+        if (args.model === "h3" || args.model === "autodl-h3" || args.model === "seedance-mini" || args.model === "seedance-pro") setModel(args.model);
+        break;
+      }
+      case "create_character": setSelectedCharacter({ id: `character-${Date.now()}`, name: String(args.name || "新角色"), gender: String(args.gender || "未知"), age: String(args.age || "未知"), role: String(args.role || "剧本角色"), description: String(args.description || ""), backstory: String(args.backstory || ""), image: "/styles/illustration/01.jpg", style: DEFAULT_IMAGE_STYLE }); break;
+      case "create_scene": setSelectedScene({ id: `scene-${Date.now()}`, name: String(args.name || "新场景"), time: String(args.time || "日 / 内"), description: String(args.description || ""), image: "/styles/illustration/02.jpg", style: DEFAULT_IMAGE_STYLE }); break;
+      case "create_prop": setSelectedProp({ id: `prop-${Date.now()}`, name: String(args.name || "新道具"), description: String(args.description || ""), image: "/styles/illustration/02.jpg", style: DEFAULT_IMAGE_STYLE }); break;
+      case "analyze_script": await analyzeScript(); break;
+      case "generate_character_image": { const item = findCharacter(); if (item) await generateCharacterTextImage(item); break; }
+      case "generate_character_sheet": { const item = findCharacter(); if (item) await generateCharacterSheet(item); break; }
+      case "generate_scene_image": { const item = findScene(); if (item) await generateSceneImage(item); break; }
+      case "generate_prop_image": { const item = findProp(); if (item) await generatePropImage(item); break; }
+      case "generate_all_character_images": await generateAllCharacterImages(); break;
+      case "generate_all_character_sheets": await generateAllCharacterSheets(); break;
+      case "generate_all_scene_images": await generateAllSceneImages(); break;
+      case "generate_all_prop_images": await generateAllPropImages(); break;
+      case "generate_shot_video": { const item = shots.find((shot) => shot.id === id); if (item) await generateShot(item); break; }
+      case "generate_all_videos": await generateAll(); break;
+      case "regenerate_all_videos": await regenerateAll(); break;
+      case "cancel_all_videos": await cancelAllVideoGeneration(); break;
+      case "download_image": { const item = findCharacter() || findScene() || findProp(); if (item?.image) await downloadImageUrl(item.image, `${item.name}-图片`); break; }
+      case "download_all_videos": await downloadAll(); break;
+      case "switch_tab": if (["script", "characters", "scenes", "props", "storyboard", "settings"].includes(String(args.tab))) setTab(String(args.tab) as Tab); break;
+      case "delete_project": deleteProject(activeProjectId); break;
+      default: break;
+    }
+  }
+
+  async function confirmAssistantCommand() {
+    const [command, ...rest] = assistantPending;
+    if (!command) return;
+    setAssistantPending(rest);
+    await executeAssistantCommand(command);
+    void fetch("/api/auto/assistant/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, event: "approved", summary: command.summary }) }).catch(() => undefined);
+  }
+
+  function cancelAssistantCommands() {
+    if (!assistantPending.length) return;
+    void fetch("/api/auto/assistant/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, event: "cancelled", summary: assistantPending.map((item) => item.summary).join("；") }) }).catch(() => undefined);
+    setAssistantPending([]);
+  }
+
+  function undoAssistantChange() {
+    const snapshot = assistantUndoRef.current;
+    if (!snapshot) return;
+    applyProject(snapshot);
+    assistantUndoRef.current = null;
+    setAssistantUndoAvailable(false);
+    void fetch("/api/auto/assistant/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, event: "undone", summary: "最近一次助手修改" }) }).catch(() => undefined);
+  }
 
   useEffect(() => {
     audioProcessingEnabledRef.current = audioProcessingEnabled;
@@ -3645,9 +3811,20 @@ export default function AutoStudio() {
     setSelectedScene(null);
   }
 
-  function deleteScene(sceneId: string) {
+  function deleteScene(sceneId: string, skipConfirm = false) {
     const removedScene = scenes.find((scene) => scene.id === sceneId);
     if (!removedScene) return;
+    if (skipConfirm) {
+      const stripScene = (shot: Shot): Shot => {
+        const sceneIds = shot.sceneIds.filter((id) => id !== sceneId);
+        return { ...shot, sceneIds, sceneId: sceneIds[0] || "" };
+      };
+      setProjects((current) => current.map((project) => project.id === activeProjectId ? { ...project, scenes: project.scenes.filter((scene) => scene.id !== sceneId), shots: project.shots.map(stripScene), updatedAt: new Date().toISOString() } : project));
+      setScenes((current) => current.filter((scene) => scene.id !== sceneId));
+      setShots((current) => current.map(stripScene));
+      setSelectedScene(null);
+      return;
+    }
     if (!window.confirm(`删除场景“${removedScene.name}”？关联分镜将保留，但会移除该场景引用并暂时无法生成视频。`)) return;
     const stripScene = (shot: Shot): Shot => {
       const sceneIds = shot.sceneIds.filter((id) => id !== sceneId);
@@ -3670,6 +3847,22 @@ export default function AutoStudio() {
     });
     setSelectedScene(null);
     setNotice(`已删除场景“${removedScene.name}”，并移除关联分镜中的场景引用`);
+  }
+
+  function deleteCharacter(characterId: string, skipConfirm = false) {
+    const target = characters.find((item) => item.id === characterId);
+    if (!target || (!skipConfirm && !window.confirm(`删除角色“${target.name}”？`))) return;
+    setProjects((current) => current.map((project) => project.id === activeProjectId ? { ...project, characters: project.characters.filter((item) => item.id !== characterId), shots: project.shots.map((shot) => ({ ...shot, characterIds: shot.characterIds.filter((id) => id !== characterId) })), updatedAt: new Date().toISOString() } : project));
+    setCharacters((current) => current.filter((item) => item.id !== characterId));
+    setShots((current) => current.map((shot) => ({ ...shot, characterIds: shot.characterIds.filter((id) => id !== characterId) })));
+  }
+
+  function deleteProp(propId: string, skipConfirm = false) {
+    const target = props.find((item) => item.id === propId);
+    if (!target || (!skipConfirm && !window.confirm(`删除道具“${target.name}”？`))) return;
+    setProjects((current) => current.map((project) => project.id === activeProjectId ? { ...project, props: project.props.filter((item) => item.id !== propId), shots: project.shots.map((shot) => ({ ...shot, propIds: shot.propIds.filter((id) => id !== propId) })), updatedAt: new Date().toISOString() } : project));
+    setProps((current) => current.filter((item) => item.id !== propId));
+    setShots((current) => current.map((shot) => ({ ...shot, propIds: shot.propIds.filter((id) => id !== propId) })));
   }
 
   function videoAssetReadiness(shot: Shot): string | null {
@@ -4308,6 +4501,7 @@ export default function AutoStudio() {
         `/api/auto/projects?workspaceKey=${encodeURIComponent(workspaceKey)}&projectId=${encodeURIComponent(projectId)}`,
         { method: "DELETE" },
       ).catch(() => undefined);
+      void fetch(`/api/auto/assistant?workspaceKey=${encodeURIComponent(workspaceKey)}&projectId=${encodeURIComponent(projectId)}`, { method: "DELETE" }).catch(() => undefined);
     }
     setProjects(remaining);
     applyProject(nextProject);
@@ -6239,6 +6433,56 @@ export default function AutoStudio() {
             </div>
           </aside>
         </div>
+      )}
+      <button
+        type="button"
+        className={`auto-assistant-fab ${assistantOpen ? "is-open" : ""}`}
+        onClick={() => setAssistantOpen((value) => !value)}
+        aria-label="打开 AI 助手"
+        title="AI 助手"
+      >
+        <span aria-hidden="true">✦</span>
+      </button>
+      {assistantOpen && (
+        <section
+          className="auto-assistant-panel"
+          style={{ transform: `translate(${assistantPosition.x}px, ${assistantPosition.y}px)` }}
+          aria-label="AI 助手对话框"
+        >
+          <div
+            className="auto-assistant-head"
+            onPointerDown={assistantDragStart}
+            onPointerMove={assistantDragMove}
+            onPointerUp={assistantDragEnd}
+            onPointerCancel={assistantDragEnd}
+          >
+            <div><strong>AI 助手</strong><small>{title || "当前剧本"}</small></div>
+            <button type="button" onClick={() => setAssistantOpen(false)} aria-label="关闭 AI 助手">×</button>
+          </div>
+          <div className="auto-assistant-messages">
+            {!assistantMessages.length && <div className="auto-assistant-empty">可以问我场次问题、人物特点，或直接修改剧本与分镜。</div>}
+            {assistantMessages.map((item) => (
+              <div className={`auto-assistant-message is-${item.role}`} key={item.id}>
+                <div className="auto-assistant-bubble">{item.content}</div>
+                {item.attachments?.map((attachment) => <img key={attachment.url} src={attachment.url} alt={attachment.name || "附件"} />)}
+              </div>
+            ))}
+            {assistantPending.length > 0 && (
+              <div className="auto-assistant-confirm">
+                <strong>需要确认的操作</strong><p>{assistantPending[0].summary}</p>
+                <div><button type="button" className="auto-outline-button" onClick={cancelAssistantCommands}>取消全部</button><button type="button" className="auto-primary-button" onClick={() => void confirmAssistantCommand()}>确认执行 ({assistantPending.length})</button></div>
+              </div>
+            )}
+          </div>
+          {assistantUndoAvailable && <button type="button" className="auto-assistant-undo" onClick={undoAssistantChange}>撤销最近一次助手修改</button>}
+          {assistantAttachments.length > 0 && <div className="auto-assistant-attachments">{assistantAttachments.map((item) => <span key={item.url}>{item.name || "图片"}<button type="button" onClick={() => setAssistantAttachments((current) => current.filter((x) => x.url !== item.url))}>×</button></span>)}</div>}
+          <div className="auto-assistant-compose">
+            <input ref={assistantFileRef} type="file" accept="image/*" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadAssistantFile(file); event.currentTarget.value = ""; }} />
+            <button type="button" className="auto-assistant-attach" onClick={() => assistantFileRef.current?.click()} aria-label="添加图片">＋</button>
+            <textarea value={assistantInput} onChange={(event) => setAssistantInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendAssistantMessage(); } }} placeholder="描述你想修改或生成的内容…" rows={2} />
+            <button type="button" className="auto-primary-button" disabled={assistantBusy || !assistantInput.trim()} onClick={() => void sendAssistantMessage()}>{assistantBusy ? "…" : "发送"}</button>
+          </div>
+        </section>
       )}
     </div>
   );
