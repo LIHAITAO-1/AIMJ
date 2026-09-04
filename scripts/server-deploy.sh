@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-APP_DIR="/var/www/aimj"
+APP_DIR="/var/www/AIMJ"
 
 cd "$APP_DIR"
 
