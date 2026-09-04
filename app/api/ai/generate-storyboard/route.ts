@@ -366,20 +366,29 @@ export async function POST(req: NextRequest) {
 
     // 第二层质量保护：按场次分批请求，避免长剧本后半段受到整篇上下文和输出长度影响。
     const normalizedShots = new Map<string, AutoStoryboardShot>();
-    let usedModel = false;
+    const batches: AutoStoryboardShot[][] = [];
     for (let start = 0; start < fallbackShots.length; start += STORYBOARD_BATCH_SIZE) {
-      const batch = fallbackShots.slice(start, start + STORYBOARD_BATCH_SIZE);
-      const result = await languageModelChatJson<Resp>(
+      batches.push(fallbackShots.slice(start, start + STORYBOARD_BATCH_SIZE));
+    }
+
+    // 同一集的批次互不依赖，并行请求可以显著缩短长剧本的总等待时间。
+    const batchResults = await Promise.all(
+      batches.map((batch, batchIndex) => languageModelChatJson<Resp>(
         languageModel,
         buildStoryboardMessages(batch, sceneCatalog, characterNames, stylePrompt, visualMode),
         { shots: batch },
-        { operation: `分镜生成（第 ${Math.floor(start / STORYBOARD_BATCH_SIZE) + 1} 批）`, signal: req.signal },
-      );
-      usedModel = usedModel || result.usedModel;
+        { operation: `分镜生成（第 ${batchIndex + 1} 批）`, signal: req.signal },
+      )),
+    );
+    const usedModel = batchResults.some((result) => result.usedModel);
+
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+      const batch = batches[batchIndex];
+      const result = batchResults[batchIndex];
       const generated = Array.isArray(result.data.shots) ? result.data.shots : [];
 
-      for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
-        const fallbackShot = batch[batchIndex];
+      for (let shotIndex = 0; shotIndex < batch.length; shotIndex += 1) {
+        const fallbackShot = batch[shotIndex];
         const matched = matchGeneratedShot(generated, fallbackShot);
         // 单个镜头不完整时直接使用本地结构化结果，避免逐镜头重试拖慢整个任务。
         normalizedShots.set(

@@ -49,6 +49,8 @@ type PendingAnalysisTask = {
   startedAt: number;
   visualMode: "live-action" | "anime";
   languageModel: LanguageModelKey;
+  // 实体识别完成后立即展示角色和场景，分镜继续在后台生成。
+  entitiesReady?: boolean;
 };
 
 type Character = {
@@ -177,6 +179,7 @@ function normalizeAnalysisTask(value: unknown): PendingAnalysisTask | undefined 
     startedAt: item.startedAt,
     visualMode: item.visualMode === "anime" ? "anime" : "live-action",
     languageModel: normalizeLanguageModel(item.languageModel),
+    entitiesReady: item.entitiesReady === true,
   };
 }
 
@@ -1648,10 +1651,12 @@ export default function AutoStudio() {
   ).length;
   const activeProject = projects.find((project) => project.id === activeProjectId);
   const analysisTask = activeProject?.analysisTask;
-  const analysisPending = Boolean(
+  const analysisMatchesScript = Boolean(
     analysisTask &&
       analysisTask.script === script.trim(),
   );
+  const analysisPending = analysisMatchesScript && !analysisTask?.entitiesReady;
+  const storyboardGenerating = analysisMatchesScript && analysisTask?.entitiesReady === true;
   const hasPendingCharacterImageTask = characters.some((character) =>
     Boolean(character.imageTask),
   );
@@ -1959,6 +1964,11 @@ export default function AutoStudio() {
         if (data.task.entities && !entitiesApplied) {
           await applyAnalysisResult(projectId, task, data.task.entities, [], false);
           entitiesApplied = true;
+          const entityReadyTask = { ...task, entitiesReady: true };
+          updateProjectAnalysisTask(projectId, entityReadyTask, task.startedAt);
+          if (isCurrentProject(projectId)) {
+            setNotice("角色、场景、道具已完成，分镜正在后台生成");
+          }
         }
         const episodeJobs = (data.jobs || []).filter((job) => job.kind === "episode");
         if (episodeJobs.length && isCurrentProject(projectId)) {
@@ -2058,6 +2068,7 @@ export default function AutoStudio() {
       startedAt: data.task.startedAt,
       visualMode: data.task.visualMode === "anime" ? "anime" : "live-action",
       languageModel: normalizeLanguageModel(data.task.languageModel),
+      entitiesReady: false,
     };
     updateProjectAnalysisTask(projectId, task);
     const project = projects.find((item) => item.id === projectId);
@@ -4668,7 +4679,7 @@ export default function AutoStudio() {
                 />
                 <div className="auto-panel-footer">
                   <span>{script ? "内容已准备好" : "等待输入"}</span>
-                  {analysisPending ? (
+                  {analysisPending || storyboardGenerating ? (
                     <>
                       <button
                         type="button"
@@ -4676,7 +4687,7 @@ export default function AutoStudio() {
                         disabled
                       >
                         <span className="auto-button-spinner" aria-hidden="true" />
-                        AI 识别中...
+                        {analysisPending ? "角色与场景识别中..." : "分镜后台生成中..."}
                       </button>
                       <button
                         type="button"
@@ -4684,7 +4695,7 @@ export default function AutoStudio() {
                         disabled={Boolean(cancellingProjects[activeProjectId])}
                         onClick={() => void cancelAnalysisTask(activeProjectId, analysisTask!)}
                       >
-                        {cancellingProjects[activeProjectId] ? "取消中..." : "取消识别"}
+                        {cancellingProjects[activeProjectId] ? "取消中..." : "取消后台任务"}
                       </button>
                     </>
                   ) : (
