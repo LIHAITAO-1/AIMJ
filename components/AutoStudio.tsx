@@ -1363,6 +1363,8 @@ export default function AutoStudio() {
   const [assistantInput, setAssistantInput] = useState("");
   const [assistantAttachments, setAssistantAttachments] = useState<AssistantAttachment[]>([]);
   const [assistantBusy, setAssistantBusy] = useState(false);
+  const [assistantThinking, setAssistantThinking] = useState("");
+  const assistantThinkingRef = useRef<HTMLDivElement>(null);
   const [assistantPending, setAssistantPending] = useState<AssistantCommand[]>([]);
   const assistantUndoRef = useRef<StudioProject | null>(null);
   const [assistantUndoAvailable, setAssistantUndoAvailable] = useState(false);
@@ -1387,6 +1389,11 @@ export default function AutoStudio() {
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, [workspaceKey, activeProjectId]);
+
+  useEffect(() => {
+    const element = assistantThinkingRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [assistantThinking]);
 
   function assistantDragStart(event: ReactPointerEvent<HTMLDivElement>) {
     if ((event.target as HTMLElement).closest("button")) return;
@@ -1429,9 +1436,35 @@ export default function AutoStudio() {
     if (!message || assistantBusy || !workspaceKey) return;
     setAssistantBusy(true);
     setAssistantInput("");
+    setAssistantThinking("AI 正在准备分析…");
     try {
       const response = await fetch("/api/auto/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, message, attachments: assistantAttachments, project: assistantProjectSnapshot }) });
-      const data = await response.json();
+      if (!response.ok || !response.body) throw new Error("助手服务未返回有效响应");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let data: any = { ok: true };
+      while (true) {
+        const result = await reader.read();
+        if (result.done) break;
+        buffer += decoder.decode(result.value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() || "";
+        for (const frame of frames) {
+          const eventLine = frame.split(/\r?\n/).find((line) => line.startsWith("event:"));
+          const dataLine = frame.split(/\r?\n/).find((line) => line.startsWith("data:"));
+          if (!eventLine || !dataLine) continue;
+          const eventType = eventLine.slice(6).trim();
+          let payload: any;
+          try { payload = JSON.parse(dataLine.slice(5).trim()); } catch { continue; }
+          if (eventType === "thinking_start") setAssistantThinking(String(payload.text || ""));
+          else if (eventType === "thinking_delta") setAssistantThinking((current) => `${current}${current ? "\n" : ""}${String(payload.text || "")}`);
+          else if (eventType === "thinking_done" && payload.text) setAssistantThinking((current) => `${current}\n${payload.text}`);
+          else if (eventType === "answer") data.message = payload.message;
+          else if (eventType === "commands") data.response = { commands: payload.commands };
+          else if (eventType === "error") throw new Error(String(payload.message || "助手请求失败"));
+        }
+      }
       if (!response.ok || !data.ok) throw new Error(data.error || "助手请求失败");
       if (data.message) setAssistantMessages((current) => [...current, { id: `local-${Date.now()}`, role: "user", content: message, attachments: assistantAttachments, createdAt: new Date().toISOString() }, data.message]);
       setAssistantAttachments([]);
@@ -6458,6 +6491,10 @@ export default function AutoStudio() {
           >
             <div><strong>AI 助手</strong><small>{title || "当前剧本"}</small></div>
             <button type="button" onClick={() => setAssistantOpen(false)} aria-label="关闭 AI 助手">×</button>
+          </div>
+          <div ref={assistantThinkingRef} className={`auto-assistant-thinking ${assistantBusy ? "is-active" : ""}`} aria-live="polite">
+            <strong>AI 思考摘要</strong>
+            <div>{assistantThinking || "等待新的请求"}</div>
           </div>
           <div className="auto-assistant-messages">
             {!assistantMessages.length && <div className="auto-assistant-empty">可以问我场次问题、人物特点，或直接修改剧本与分镜。</div>}
