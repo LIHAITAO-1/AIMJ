@@ -57,6 +57,8 @@ export type AutoScriptParseResult = {
 };
 
 export type AutoStoryboardShot = ParsedAutoScene & {
+  /** 当前单镜头对应的剧情节拍 ID，旧数据可能缺失。 */
+  beatIds?: string[];
   durationSec: number;
   prompt: string;
   subshots: AutoSubshot[];
@@ -356,9 +358,9 @@ export function parseAutoScriptScenes(script: string, knownSceneNames: string[] 
   });
 }
 
-// 将同一场次的连续剧情节拍打包到 15 秒以内，超出后保留同一场次并递增镜头序号。
-export function splitAutoScriptScene(scene: ParsedAutoScene, maxDurationSec = 15): ParsedAutoScene[] {
-  const limit = Math.max(4, Math.min(15, Math.round(maxDurationSec || 15)));
+// 将场次中的每个剧情节拍拆成独立分镜，15 秒只作为单镜头接口上限。
+export function splitAutoScriptScene(scene: ParsedAutoScene, _maxDurationSec = 15): ParsedAutoScene[] {
+  // 每个剧情节拍独立生成一个分镜，不再为了凑满 15 秒合并多个节拍。
   const sourceBeats = scene.beats.length
     ? scene.beats
     : [{
@@ -368,46 +370,20 @@ export function splitAutoScriptScene(scene: ParsedAutoScene, maxDurationSec = 15
         startSec: 0,
         endSec: scene.estimatedDurationSec,
       }];
-  const groups: AutoSceneBeat[][] = [];
-  let current: AutoSceneBeat[] = [];
-  let currentDuration = 0;
 
-  for (const beat of sourceBeats) {
-    const beatDuration = Math.max(1, beat.endSec - beat.startSec);
-    if (current.length && currentDuration + beatDuration > limit) {
-      groups.push(current);
-      current = [];
-      currentDuration = 0;
-    }
-    current.push(beat);
-    currentDuration += beatDuration;
-  }
-  if (current.length) groups.push(current);
-
-  return groups.map((group, index) => {
-    const startSec = group[0]?.startSec || 0;
-    const endSec = group[group.length - 1]?.endSec || startSec + 4;
-    const durationSec = Math.max(4, Math.round(endSec - startSec));
-    const dialogueSegments = group.flatMap((beat) =>
-      beat.dialogue
-        ? [{ ...beat.dialogue, startSec: beat.dialogue.startSec - startSec, endSec: beat.dialogue.endSec - startSec }]
-        : [],
-    );
+  return sourceBeats.map((beat, index) => {
+    const durationSec = Math.max(4, Math.min(15, Math.round(beat.endSec - beat.startSec)));
+    const dialogueSegments = beat.dialogue
+      ? [{ ...beat.dialogue, startSec: 0, endSec: Math.max(1, beat.dialogue.endSec - beat.dialogue.startSec) }]
+      : [];
     return {
       ...scene,
-      sourceText: group.map((beat) => beat.text).join("\n"),
+      sourceText: beat.text,
       dialogueSegments,
-      beats: group.map((beat) => ({
-        ...beat,
-        startSec: beat.startSec - startSec,
-        endSec: beat.endSec - startSec,
-        dialogue: beat.dialogue
-          ? { ...beat.dialogue, startSec: beat.dialogue.startSec - startSec, endSec: beat.dialogue.endSec - startSec }
-          : undefined,
-      })),
+      beats: [{ ...beat, startSec: 0, endSec: durationSec, dialogue: dialogueSegments[0] }],
       estimatedDurationSec: durationSec,
       shotIndex: index + 1,
-      shotCount: groups.length,
+      shotCount: sourceBeats.length,
     };
   });
 }
@@ -416,97 +392,69 @@ export function splitAutoScriptScenes(scenes: ParsedAutoScene[], maxDurationSec 
   return scenes.flatMap((scene) => splitAutoScriptScene(scene, maxDurationSec));
 }
 
-// 将一个场景均匀分配到连续子镜头中，并使用该场景的实际时长。
-function timeline(total: number, count: number): Array<{ start: number; end: number }> {
-  const safeCount = Math.max(1, count);
-  return Array.from({ length: safeCount }, (_, index) => ({
-    start: Math.round((index * total) / safeCount),
-    end: Math.round(((index + 1) * total) / safeCount),
-  }));
-}
-
-export function buildAutoStoryboardPrompt(scene: ParsedAutoScene, durationSec?: number, visualMode: "live-action" | "anime" = "live-action"): AutoStoryboardShot {
+// 新分镜规则：一个剧情节拍对应一个独立镜头，提示词不再包含嵌套镜头。
+export function buildAutoStoryboardPrompt(
+  scene: ParsedAutoScene,
+  durationSec?: number,
+  visualMode: "live-action" | "anime" = "live-action",
+): AutoStoryboardShot {
   const total = Math.max(4, Math.min(15, Math.round(durationSec || scene.estimatedDurationSec || 4)));
-  const dialogueCount = scene.dialogueSegments.length;
-  const hasNonDialogueBeat = scene.beats.some((beat) => !beat.dialogue);
-  const hasSpeakerChange = new Set(scene.dialogueSegments.map((item) => item.characterName)).size > 1;
-  // 连续对白保持稳定节奏，多人轮流说话时允许一次必要的对应人物切镜。
-  const count = dialogueCount
-    ? dialogueCount <= 2
-      ? hasSpeakerChange || (hasNonDialogueBeat && scene.beats.length >= 3) ? 2 : 1
-      : Math.min(3, Math.max(2, Math.ceil(dialogueCount / 2)))
-    : scene.beats.length > 1 ? 2 : 1;
-  const slots = timeline(total, count);
-  const cast = scene.characterNames.length ? scene.characterNames : ["无"].filter(Boolean);
+  const beat = scene.beats[0];
+  const dialogue = scene.dialogueSegments[0];
+  const beatText = beat?.text || scene.sourceText || "根据剧本完成当前镜头动作";
+  const dialogueSeparator = beat?.dialogue
+    ? Math.max(beatText.lastIndexOf("："), beatText.lastIndexOf(":"))
+    : -1;
+  const beatActionText = dialogueSeparator > 0
+    ? beatText
+      .slice(0, dialogueSeparator)
+      .replace(beat?.dialogue?.characterName || "", "")
+      .replace(/[（(](?:画外|VO|OS)[^）)]*[）)]/gi, "")
+      .trim()
+    : "";
+  const visualText = beat?.dialogue && !beatActionText
+    ? `${beat.dialogue.characterName}保持当前站位并自然反应`
+    : beatActionText || beatText;
+  const action = beat?.dialogue
+    ? `${beatActionText ? `${beatActionText}；` : ""}${beat.dialogue.characterName}完成对白并做出自然反应`
+    : beatText;
+  const shotType = dialogue ? "中近景" : "建立镜头";
+  const camera = dialogue ? "固定机位，50mm" : "固定机位，35mm";
   const anime = visualMode === "anime"
-    ? "二维动漫表现，清晰线稿与赛璐璐光影，角色比例和服装设定稳定，强调眼神、眨眼、口型、发丝和衣物的有限动画，不使用真人皮肤或摄影质感。"
-    : "电影化写实表现，保持角色形象、服装、空间和光影连续。";
-  // 逐段生成镜头、动作、台词和音效；镜头数量由剧情转折决定，不按台词机械切分。
-  const subshots: AutoSubshot[] = slots.map((slot, index) => {
-    // 台词只按开始时间归属一个子镜头，避免一句跨越切点时被重复写入后续镜头。
-    const dialogues = scene.dialogueSegments.filter((item) =>
-      item.startSec >= slot.start
-      && (item.startSec < slot.end || (index === slots.length - 1 && item.startSec <= slot.end)),
-    );
-    const slotBeats = scene.beats.filter((beat) =>
-      beat.startSec >= slot.start
-      && (beat.startSec < slot.end || (index === slots.length - 1 && beat.startSec <= slot.end)),
-    );
-    const actionTexts = slotBeats
-      .map((beat) => {
-        if (!beat.dialogue) return beat.text;
-        const separator = Math.max(beat.text.lastIndexOf("："), beat.text.lastIndexOf(":"));
-        return separator > 0 ? beat.text.slice(0, separator).trim() : "";
-      })
-      .filter(Boolean);
-    const isDialogueShot = dialogues.length > 0;
-    const shotTypes = count === 1
-      ? [isDialogueShot ? "双人中近景" : "建立镜头"]
-      : ["建立镜头", isDialogueShot ? "过肩切镜" : "中景衔接", "反应近景"];
-    const cameras = count === 1
-      ? [isDialogueShot ? "固定机位，50mm" : "固定机位，35mm"]
-      : ["固定机位，35mm", "固定机位，50mm", "必要时轻微推镜，50mm"];
-    return {
-      index: index + 1,
-      startSec: slot.start,
-      endSec: slot.end,
-      shotType: shotTypes[Math.min(index, shotTypes.length - 1)],
-      camera: cameras[Math.min(index, cameras.length - 1)],
-      visual: index === 0
-        ? `建立当前画面的空间关系、站位与光线${actionTexts.length ? `；${actionTexts.join("；")}` : ""}。`
-        : `承接上一镜头的动作方向、视线和光影${actionTexts.length ? `；${actionTexts.join("；")}` : ""}。`,
-      action: slotBeats.length
-        ? slotBeats.map((beat) => beat.dialogue
-          ? `${beat.dialogue.characterName}保持当前站位完成对白反应`
-          : beat.text).join("；")
-        : "保持上一动作和视线连续，静默角色留在画面中作出自然反应。",
-      dialogue: dialogues.length
-        ? dialogues.map((item) => `${item.characterName}：${item.text}`).join("；")
-        : "无",
-      sfx: "环境底噪、衣物摩擦声；根据动作补充纸张或脚步声。",
-    };
-  });
-  const promptLines = [
+    ? "二维动画表现，清晰线稿与赛璐璐光影，保持角色比例、发型、服装和动作风格统一。"
+    : "电影化写实表现，保持角色外貌、服装、空间关系和光影连续。";
+  const dialogueText = dialogue ? `${dialogue.characterName}：${dialogue.text}` : "无";
+  const prompt = [
     `【分镜${scene.shotIndex || 1}${scene.shotCount && scene.shotCount > 1 ? `（同场次共${scene.shotCount}镜）` : ""}（0-${total}秒）】`,
-    `连续性：人物站位、物体位置、朝向、光影、视线和动作方向保持连续。${anime}`,
+    `连续性：本镜头内部保持人物站位、物体位置、朝向、视线和光影稳定。${anime}`,
     AUTO_DIALOGUE_SUBTITLE_RULE,
-    "",
-    ...subshots.map((shot) => [
-      `镜头${shot.index}（${shot.startSec}-${shot.endSec}秒）`,
-      `景别运镜：${shot.shotType}，${shot.camera}。`,
-      `画面内容：${shot.visual}`,
-      `动作时序：${shot.action}`,
-      `台词：${shot.dialogue}`,
-      `音效：${shot.sfx}`,
-    ].join("\n")),
-  ];
-  const prompt = promptLines.join("\n");
+    `景别运镜：${shotType}，${camera}。`,
+    `画面内容：${visualText}。`,
+    `动作时序：0-${total}秒，${action}。一个镜头只执行当前剧情节拍，不加入其他镜头或场景切换。`,
+    `台词：${dialogueText}。`,
+    "音效：环境底噪、衣物摩擦声；根据当前动作补充必要的纸张、脚步或道具声音。",
+  ].join("\n");
+  const canonicalSubshot: AutoSubshot = {
+    index: 1,
+    startSec: 0,
+    endSec: total,
+    shotType,
+    camera,
+    visual: visualText,
+    action,
+    dialogue: dialogueText,
+    sfx: "环境底噪、衣物摩擦声；根据当前动作补充必要声音。",
+  };
+  const compactPrompt = compactStoryboardPrompt(prompt);
+  const imagePrompt = `${anime}${scene.sceneName}。${scene.characterNames.join("、") || "无指定人物"}。${visualText}`;
   return {
     ...scene,
+    beatIds: scene.beats.map((item) => item.beatId),
     durationSec: total,
-    prompt: compactStoryboardPrompt(prompt),
-    subshots,
-    imagePrompt: `${anime}${scene.sceneName}，${cast.join("、")}，${scene.sourceText}`,
-    videoPrompt: `${anime}${compactStoryboardPrompt(prompt)}`,
+    prompt: compactPrompt,
+    // 新结果只保留一个兼容子镜头，旧项目仍可读取该字段。
+    subshots: [canonicalSubshot],
+    imagePrompt,
+    videoPrompt: `${anime}${compactPrompt}`,
   };
 }

@@ -215,6 +215,7 @@ type Shot = {
   duration: number;
   continuity: boolean;
   story: string;
+  beatIds?: string[];
   camera: string;
   prompt?: string;
   subshots?: AutoSubshot[];
@@ -255,6 +256,7 @@ type GeneratedStoryboardShot = {
   characterNames?: string[];
   durationSec?: number;
   prompt?: string;
+  beatIds?: string[];
   subshots?: AutoSubshot[];
   dialogueSegments?: AutoDialogueSegment[];
   imagePrompt?: string;
@@ -492,6 +494,14 @@ function videoErrorMessage(error: unknown, fallback = "视频生成失败，服�
   if (error instanceof Error && error.message.trim()) return error.message.trim();
   if (typeof error === "string" && error.trim()) return error.trim();
   return fallback;
+}
+
+// 新分析结果必须用剧情节拍 ID 精确匹配；只有旧数据没有节拍 ID 时才兼容镜号匹配。
+function generatedMatchesShot(item: GeneratedStoryboardShot, shot: Shot): boolean {
+  if (item.sceneNo !== shot.sceneNo) return false;
+  const expected = shot.beatIds || [];
+  if (expected.length) return Array.isArray(item.beatIds) && JSON.stringify(item.beatIds) === JSON.stringify(expected);
+  return Number(item.shotIndex || 0) === Number(shot.shotIndex || 0);
 }
 
 // 仅对服务端生成失败重试，主动停止、过期轮询和参数错误必须保持原状态。
@@ -752,6 +762,7 @@ function scriptShotsFromText(
       duration: scene.estimatedDurationSec,
       continuity: index > 0 && parsedScenes[index - 1]?.sceneNo === scene.sceneNo,
       story: scene.sourceText,
+      beatIds: scene.beats.map((beat) => beat.beatId),
       camera: "",
       prompt: generatedPrompt.prompt,
       subshots: generatedPrompt.subshots,
@@ -1216,6 +1227,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           duration: Number(item.duration) || 8,
           continuity: item.continuity === true,
           story: typeof item.story === "string" ? item.story : "",
+          beatIds: safeIdList(item.beatIds),
           camera: typeof item.camera === "string" ? item.camera : "",
           prompt:
             typeof item.prompt === "string" && item.prompt.trim()
@@ -2063,11 +2075,16 @@ export default function AutoStudio() {
     if (!fallbackShots.length) return;
     const sceneGenerated = generatedShots.filter((item) => item.sceneNo === sceneNo);
     const nextSceneShots = fallbackShots.map((fallbackShot) => {
+      const fallbackBeatIds = fallbackShot.beatIds || [];
       const existing = project.shots.find(
-        (shot) => shot.sceneNo === sceneNo && shot.number === fallbackShot.number,
+        (shot) => shot.sceneNo === sceneNo
+          && fallbackBeatIds.length > 0
+          && JSON.stringify(shot.beatIds || []) === JSON.stringify(fallbackBeatIds),
       );
       const matched = sceneGenerated.find(
-        (item) => Number(item.shotIndex || 0) === Number(fallbackShot.shotIndex || 0),
+        (item) => fallbackBeatIds.length
+          ? Array.isArray(item.beatIds) && JSON.stringify(item.beatIds) === JSON.stringify(fallbackBeatIds)
+          : Number(item.shotIndex || 0) === Number(fallbackShot.shotIndex || 0),
       );
       if (!matched) return existing || fallbackShot;
       const camera = generatedCameraDescription(matched);
@@ -2083,6 +2100,7 @@ export default function AutoStudio() {
       return {
         ...(existing || fallbackShot),
         id: existing?.id || fallbackShot.id,
+        beatIds: fallbackBeatIds,
         characterIds,
         // 用户已手动改过的分析字段不被异步结果覆盖；未改动时才写入本场最新分析。
         story: existing?.story && existing.story !== fallbackShot.story
@@ -2238,9 +2256,7 @@ export default function AutoStudio() {
       ? nextShots.map((shot) => {
           const scriptSceneId = `E${String(Number(shot.sceneNo.split("-")[0]) || 1).padStart(3, "0")}-${shot.sceneNo}`;
           const matched = generatedShots.find((item) =>
-            item.scriptSceneId === scriptSceneId
-            && item.sceneNo === shot.sceneNo
-            && Number(item.shotIndex || 0) === Number(shot.shotIndex || 0),
+            item.scriptSceneId === scriptSceneId && generatedMatchesShot(item, shot),
           );
           if (!matched) return shot;
           const camera = generatedCameraDescription(matched);
@@ -2623,12 +2639,10 @@ export default function AutoStudio() {
             : [];
           if (storyboardResponse.ok && generatedShots.length) {
             // 优先按剧本片段匹配，匹配不到时再按镜头顺序对应，避免剧情内容被大模型改写。
-            enrichedShots = nextShots.map((shot, index) => {
+            enrichedShots = nextShots.map((shot) => {
               const matchedByScene = generatedShots.find(
-                (item) =>
-                  item.sceneNo === shot.sceneNo &&
-                  Number(item.shotIndex || 0) === Number(shot.shotIndex || 0),
-              ) || generatedShots[index];
+                (item) => generatedMatchesShot(item, shot),
+              );
               if (matchedByScene) {
                 const camera = generatedCameraDescription(matchedByScene);
                 if (camera) cameraDescriptionReady = true;
@@ -2675,22 +2689,8 @@ export default function AutoStudio() {
                   dialogueSegments: matchedByScene.dialogueSegments || shot.dialogueSegments || [],
                 };
               }
-              const storyText = shot.story.replace(/\s/g, "");
-              const matched =
-                generatedShots.find((item) => {
-                  const scriptLine =
-                    typeof item.scriptLine === "string"
-                      ? item.scriptLine.replace(/\s/g, "")
-                      : "";
-                  return (
-                    scriptLine &&
-                    (storyText.includes(scriptLine) ||
-                      scriptLine.includes(storyText.slice(0, 24)))
-                  );
-                }) || generatedShots[index];
-              const camera = generatedCameraDescription(matched);
-              if (camera) cameraDescriptionReady = true;
-              return camera ? { ...shot, camera } : shot;
+              // 新分析结果必须能按 beatIds 精确定位，无法定位时保留本地单镜头结果。
+              return shot;
             });
           }
         } catch {
