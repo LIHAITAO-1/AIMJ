@@ -3,7 +3,7 @@ import { POST as extractCharacterScenes } from "@/app/api/ai/extract-character-s
 import { POST as generateStoryboard } from "@/app/api/ai/generate-storyboard/route";
 import {
   failAutoAnalysisJob,
-  finishAutoAnalysisEpisodeJob,
+  finishAutoAnalysisSceneJob,
   getAutoAnalysisJob,
   getAutoAnalysisTaskById,
   saveAutoAnalysisJobEntities,
@@ -56,6 +56,7 @@ export async function POST(request: NextRequest) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         script: job.script,
+        sceneNo: job.sceneNo,
         sceneNames: task.entities.scenes.map((scene) => String(scene.name || "")).filter(Boolean),
         sceneCatalog: task.entities.scenes.map((scene) => ({ name: String(scene.name || ""), description: String(scene.description || "") })).filter((scene) => scene.name),
         characterNames: task.entities.characters.map((character) => String(character.name || "")).filter(Boolean),
@@ -67,7 +68,7 @@ export async function POST(request: NextRequest) {
     }));
     const data = await response.json().catch(() => null) as { shots?: Array<Record<string, unknown>> } | null;
     if (!response.ok || !data) throw endpointError(data, "分镜生成失败");
-    await finishAutoAnalysisEpisodeJob(pool, job.id, body.workerToken, { shots: Array.isArray(data.shots) ? data.shots : [] });
+    await finishAutoAnalysisSceneJob(pool, job.id, body.workerToken, { shots: Array.isArray(data.shots) ? data.shots : [] });
     return NextResponse.json({ ok: true, status: "ready", kind: job.kind });
   } catch (error) {
     await failAutoAnalysisJob(pool, job.id, body.workerToken, error);

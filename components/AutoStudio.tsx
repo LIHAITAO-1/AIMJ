@@ -446,6 +446,7 @@ const ANALYSIS_TASK_TIMEOUT_MS = 45 * 60 * 1000;
 const VIDEO_POLL_INTERVAL_MS = 3_500;
 const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const VIDEO_POLL_TIMEOUT = "VIDEO_POLL_TIMEOUT";
+const VIDEO_LAST_FRAME_TIMEOUT_MS = 120_000;
 const AUDIO_POLL_INTERVAL_MS = 10_000;
 const AUDIO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 // 图片任务同样由服务器异步执行，刷新后按任务创建时间恢复查询。
@@ -491,6 +492,14 @@ function videoErrorMessage(error: unknown, fallback = "视频生成失败，服�
   if (error instanceof Error && error.message.trim()) return error.message.trim();
   if (typeof error === "string" && error.trim()) return error.trim();
   return fallback;
+}
+
+// 仅对服务端生成失败重试，主动停止、过期轮询和参数错误必须保持原状态。
+function isRetryableVideoError(error: unknown): boolean {
+  const message = videoErrorMessage(error);
+  if (message === "TASK_STOPPED" || message === "STALE_VIDEO_TASK" || message === VIDEO_POLL_TIMEOUT) return false;
+  if (error instanceof Error && error.name === "AbortError") return false;
+  return !/(参数|校验|缺少|无效|不支持|INVALID|VALIDATION|ABORTED|CANCELLED)/i.test(message);
 }
 
 function autoDLResolutionFor(ratio: string, quality: AutoDLQuality): AutoDLVideoResolution {
@@ -828,39 +837,46 @@ async function captureVideoLastFrame(videoUrl: string, filename: string): Promis
   video.playsInline = true;
   video.preload = "auto";
   video.src = source;
+  // 元数据、定位尾帧和导出上传共享同一个总截止时间，避免分阶段超时叠加。
+  const deadline = Date.now() + VIDEO_LAST_FRAME_TIMEOUT_MS;
+  const waitFor = async (event: "metadata" | "seeked"): Promise<void> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(event === "metadata" ? "读取视频尾帧元数据超时" : "定位视频尾帧超时");
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(
+        () => reject(new Error(event === "metadata" ? "读取视频尾帧元数据超时" : "定位视频尾帧超时")),
+        remaining,
+      );
+      const cleanup = () => window.clearTimeout(timer);
+      if (event === "metadata") {
+        video.onloadedmetadata = () => { cleanup(); resolve(); };
+      } else {
+        video.onseeked = () => { cleanup(); resolve(); };
+      }
+      video.onerror = () => { cleanup(); reject(new Error(event === "metadata" ? "读取视频尾帧失败，视频地址可能不允许跨域读取" : "定位视频尾帧失败")); };
+    });
+  };
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(() => reject(new Error("读取视频尾帧超时")), 30_000);
-      video.onloadedmetadata = () => {
-        window.clearTimeout(timer);
-        resolve();
-      };
-      video.onerror = () => {
-        window.clearTimeout(timer);
-        reject(new Error("读取视频尾帧失败，视频地址可能不允许跨域读取"));
-      };
-      video.load();
-    });
+    const metadataPromise = waitFor("metadata");
+    video.load();
+    await metadataPromise;
     const target = Math.max(0, Number.isFinite(video.duration) ? video.duration - 0.08 : 0);
-    await new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(() => reject(new Error("定位视频尾帧超时")), 30_000);
-      video.onseeked = () => {
-        window.clearTimeout(timer);
-        resolve();
-      };
-      video.onerror = () => {
-        window.clearTimeout(timer);
-        reject(new Error("定位视频尾帧失败"));
-      };
-      video.currentTime = target;
-    });
+    const seekPromise = waitFor("seeked");
+    video.currentTime = target;
+    await seekPromise;
     const canvas = document.createElement("canvas");
     canvas.width = video.videoWidth || 768;
     canvas.height = video.videoHeight || 432;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("视频尾帧画布初始化失败");
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return persistAutoDataUrl(canvas.toDataURL("image/jpeg", 0.9), filename);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("导出视频尾帧超时");
+    return await Promise.race([
+      persistAutoDataUrl(dataUrl, filename),
+      new Promise<string>((_, reject) => window.setTimeout(() => reject(new Error("导出视频尾帧超时")), remaining)),
+    ]);
   } finally {
     video.removeAttribute("src");
     video.load();
@@ -1057,6 +1073,71 @@ function makeEmptyProject(
   };
 }
 
+function normalizedSceneKey(value: string): string {
+  return value.normalize("NFKC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+}
+
+// 历史项目曾按包含关系合并地点。加载时按剧本场次拆回精确地点，并保留镜头的媒体与状态字段。
+function repairHistoricalSceneAssignments(
+  script: string,
+  scenes: Scene[],
+  shots: Shot[],
+): { scenes: Scene[]; shots: Shot[] } {
+  if (!script.trim()) return { scenes, shots };
+  const parsedScenes = parseAutoScriptScenes(script);
+  const names = Array.from(new Set(parsedScenes.flatMap((scene) => scene.sceneNames)
+    .map((name) => name.trim())
+    .filter((name) => name && name !== "未命名场景")));
+  if (!names.length) return { scenes, shots };
+
+  const nextScenes = [...scenes];
+  const idsByName = new Map(nextScenes.map((scene) => [normalizedSceneKey(scene.name), scene.id]));
+  for (const name of names) {
+    const key = normalizedSceneKey(name);
+    if (idsByName.has(key)) continue;
+    // 只在历史修复时从复合场景复制资源；正常分析流程始终走精确名称匹配。
+    const composite = nextScenes.find((scene) => {
+      const sourceKey = normalizedSceneKey(scene.name);
+      return sourceKey !== key && sourceKey.includes(key);
+    });
+    const id = `scene-script-${encodeURIComponent(key).replace(/%/g, "")}`;
+    nextScenes.push({
+      ...(composite || {}),
+      id,
+      name,
+      time: composite?.time || "日 / 内",
+      description: composite?.description || "请补充场景、光线与材质设定。",
+      image: composite?.image || "/styles/illustration/02.jpg",
+      style: composite?.style || DEFAULT_IMAGE_STYLE,
+      imageTask: composite?.imageTask,
+    });
+    idsByName.set(key, id);
+  }
+
+  const targetIdsBySceneNo = new Map<string, string[]>();
+  for (const parsed of parsedScenes) {
+    const ids = Array.from(new Set(parsed.sceneNames
+      .map((name) => idsByName.get(normalizedSceneKey(name)))
+      .filter((id): id is string => Boolean(id))));
+    if (ids.length) targetIdsBySceneNo.set(parsed.sceneNo, ids);
+  }
+  const nextShots = shots.map((shot) => {
+    const sceneIds = targetIdsBySceneNo.get(shot.sceneNo);
+    return sceneIds?.length ? { ...shot, sceneIds, sceneId: sceneIds[0] } : shot;
+  });
+  const referenced = new Set(nextShots.flatMap((shot) => shot.sceneIds));
+  const expectedKeys = new Set(names.map(normalizedSceneKey));
+  return {
+    scenes: nextScenes.filter((scene) => {
+      const key = normalizedSceneKey(scene.name);
+      // 删除已不再引用的复合场景，避免再次被人工选择并重新合并。
+      return expectedKeys.has(key) || referenced.has(scene.id)
+        || !names.some((name) => key !== normalizedSceneKey(name) && key.includes(normalizedSceneKey(name)));
+    }),
+    shots: nextShots,
+  };
+}
+
 function normalizeProject(value: unknown, index: number): StudioProject | null {
   if (!value || typeof value !== "object") return null;
   const source = value as Partial<StudioProject>;
@@ -1192,16 +1273,18 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
         } as Shot;
       })
     : [];
+  const script = typeof source.script === "string" ? source.script : "";
+  const repaired = repairHistoricalSceneAssignments(script, scenes, shots);
   return {
     ...fallback,
     ...source,
     id: fallback.id,
     title: typeof source.title === "string" ? source.title : fallback.title,
-    script: typeof source.script === "string" ? source.script : "",
+    script,
     characters,
-    scenes,
+    scenes: repaired.scenes,
     props,
-    shots,
+    shots: repaired.shots,
     analysisTask: normalizeAnalysisTask(source.analysisTask),
     model:
       source.model === "autodl-h3" ||
@@ -1321,6 +1404,8 @@ export default function AutoStudio() {
   const [downloadAllRunning, setDownloadAllRunning] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef(activeProjectId);
+  const projectsRef = useRef<StudioProject[]>(projects);
+  projectsRef.current = projects;
   const charactersRef = useRef<Character[]>(characters);
   // 让异步视频批处理始终读取最新的角色音色资产。
   charactersRef.current = characters;
@@ -1332,6 +1417,8 @@ export default function AutoStudio() {
   const stopped = useRef(new Set<string>());
   const videoPollControllers = useRef(new Map<string, AbortController>());
   const videoGenerationTokens = useRef(new Map<string, string>());
+  // 记录每个镜头已经自动重试的次数，避免失败任务无限重入。
+  const videoRetryCounts = useRef(new Map<string, number>());
   const videoEndFrames = useRef(new Map<string, string>());
   const activeH3Tasks = useRef(new Set<string>());
   const audioFinalizing = useRef(new Set<string>());
@@ -1958,6 +2045,82 @@ export default function AutoStudio() {
     setShots(nextShots);
   }
 
+  function applyAnalysisSceneResult(
+    projectId: string,
+    task: PendingAnalysisTask,
+    sceneNo: string,
+    generatedShots: GeneratedStoryboardShot[],
+  ) {
+    const project = projectsRef.current.find((item) => item.id === projectId);
+    if (!project || project.analysisTask?.id !== task.id) return;
+    const fallbackShots = scriptShotsFromText(
+      task.script,
+      project.characters,
+      project.scenes,
+      task.visualMode,
+      project.props,
+    ).filter((shot) => shot.sceneNo === sceneNo);
+    if (!fallbackShots.length) return;
+    const sceneGenerated = generatedShots.filter((item) => item.sceneNo === sceneNo);
+    const nextSceneShots = fallbackShots.map((fallbackShot) => {
+      const existing = project.shots.find(
+        (shot) => shot.sceneNo === sceneNo && shot.number === fallbackShot.number,
+      );
+      const matched = sceneGenerated.find(
+        (item) => Number(item.shotIndex || 0) === Number(fallbackShot.shotIndex || 0),
+      );
+      if (!matched) return existing || fallbackShot;
+      const camera = generatedCameraDescription(matched);
+      const generatedDuration = Number(matched.durationSec);
+      const shotDuration = Number.isFinite(generatedDuration)
+        ? Math.max(4, Math.min(15, Math.round(generatedDuration)))
+        : fallbackShot.duration;
+      const names = Array.isArray(matched.characterNames) ? matched.characterNames : [];
+      const characterIds = Array.from(new Set([
+        ...(existing || fallbackShot).characterIds,
+        ...names.flatMap((name) => project.characters.filter((character) => character.name === name).map((character) => character.id)),
+      ]));
+      return {
+        ...(existing || fallbackShot),
+        id: existing?.id || fallbackShot.id,
+        characterIds,
+        // 用户已手动改过的分析字段不被异步结果覆盖；未改动时才写入本场最新分析。
+        story: existing?.story && existing.story !== fallbackShot.story
+          ? existing.story
+          : matched.sourceText || existing?.story || fallbackShot.story,
+        prompt: existing?.prompt && existing.prompt !== fallbackShot.prompt
+          ? existing.prompt
+          : matched.prompt || existing?.prompt || fallbackShot.prompt,
+        camera: existing?.camera && existing.camera !== fallbackShot.camera
+          ? existing.camera
+          : camera || existing?.camera || fallbackShot.camera,
+        duration: existing && existing.duration !== fallbackShot.duration
+          ? existing.duration
+          : shotDuration,
+        subshots: existing?.subshots
+          && JSON.stringify(existing.subshots) !== JSON.stringify(fallbackShot.subshots)
+          ? existing.subshots
+          : matched.subshots || existing?.subshots || fallbackShot.subshots,
+        dialogueSegments: existing?.dialogueSegments
+          && JSON.stringify(existing.dialogueSegments) !== JSON.stringify(fallbackShot.dialogueSegments)
+          ? existing.dialogueSegments
+          : matched.dialogueSegments || existing?.dialogueSegments || fallbackShot.dialogueSegments,
+      };
+    });
+    const sceneIds = new Set(nextSceneShots.map((shot) => shot.id));
+    const mergedShots = [
+      ...project.shots.filter((shot) => shot.sceneNo !== sceneNo && !sceneIds.has(shot.id)),
+      ...nextSceneShots,
+    ].sort((a, b) => a.number - b.number);
+    const nextProjects = projectsRef.current.map((item) => item.id === projectId
+      ? { ...item, shots: mergedShots, updatedAt: new Date().toISOString() }
+      : item);
+    projectsRef.current = nextProjects;
+    persistProjectsLocally(nextProjects, activeProjectIdRef.current);
+    setProjects(nextProjects);
+    if (isCurrentProject(projectId)) setShots(mergedShots);
+  }
+
   async function readScriptFile(file: File) {
     const projectId = activeProjectId;
     const titleAtStart = title;
@@ -2133,6 +2296,7 @@ export default function AutoStudio() {
     analysisTaskPollers.current.add(task.id);
     const pollController = new AbortController();
     let entitiesApplied = false;
+    const appliedSceneJobs = new Set<string>();
     analysisPollAbortControllers.current.set(task.id, pollController);
     setAnalyzingProjects((current) => ({ ...current, [projectId]: true }));
     try {
@@ -2157,7 +2321,7 @@ export default function AutoStudio() {
             result?: { entities?: Record<string, unknown>; shots?: GeneratedStoryboardShot[] };
             error?: string;
           };
-          jobs?: Array<{ kind?: string; episodeNo?: number; status?: string }>;
+          jobs?: Array<{ id?: string; kind?: string; episodeNo?: number; sceneNo?: string; status?: string; result?: { shots?: GeneratedStoryboardShot[] } }>;
         };
         if (!response.ok || !data.ok || !data.task) throw new Error(data.error || "读取识别任务失败");
         if (data.task.entities && !entitiesApplied) {
@@ -2169,6 +2333,17 @@ export default function AutoStudio() {
             setNotice("角色、场景、道具已完成，分镜正在后台生成");
           }
         }
+        const sceneJobs = (data.jobs || []).filter((job) => job.kind === "scene");
+        for (const job of sceneJobs) {
+          if (job.status !== "ready" || !job.id || !job.sceneNo || appliedSceneJobs.has(job.id)) continue;
+          appliedSceneJobs.add(job.id);
+          applyAnalysisSceneResult(projectId, task, job.sceneNo, job.result?.shots || []);
+        }
+        if (sceneJobs.length && isCurrentProject(projectId)) {
+          const completedScenes = sceneJobs.filter((job) => job.status === "ready").length;
+          const entityProgress = data.task.entities ? "角色、场景、道具已识别" : "正在识别角色、场景、道具";
+          setNotice(`${entityProgress}；分镜 ${completedScenes}/${sceneJobs.length} 场完成`);
+        }
         const episodeJobs = (data.jobs || []).filter((job) => job.kind === "episode");
         if (episodeJobs.length && isCurrentProject(projectId)) {
           const completedEpisodes = episodeJobs.filter((job) => job.status === "ready").length;
@@ -2176,7 +2351,12 @@ export default function AutoStudio() {
           setNotice(`${entityProgress}；分镜 ${completedEpisodes}/${episodeJobs.length} 集完成`);
         }
         if (data.task.status === "ready" && data.task.result?.entities) {
-          await applyAnalysisResult(projectId, task, data.task.result.entities, Array.isArray(data.task.result.shots) ? data.task.result.shots : []);
+          if (sceneJobs.length) {
+            updateProjectAnalysisTask(projectId, undefined, task.startedAt);
+            if (isCurrentProject(projectId)) setNotice("分镜分析全部场次完成");
+          } else {
+            await applyAnalysisResult(projectId, task, data.task.result.entities, Array.isArray(data.task.result.shots) ? data.task.result.shots : []);
+          }
           return;
         }
         if (data.task.status === "failed") {
@@ -3069,6 +3249,7 @@ export default function AutoStudio() {
     queueKey: string,
     taskStartedAt: number,
     generationToken: string,
+    throwOnFailure = false,
   ) {
     const taskKey = videoTaskKey(projectId, shot.id);
     try {
@@ -3110,6 +3291,7 @@ export default function AutoStudio() {
           )
         : videoUrl;
       if (autoDownload) void downloadUrl(finalVideoUrl, getShotFilename(shot));
+      videoRetryCounts.current.delete(taskKey);
     } catch (generationError) {
       if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
       clearVideoQueue(queueKey);
@@ -3141,7 +3323,11 @@ export default function AutoStudio() {
         updateProjectShot(projectId, shot.id, {
           status: "failed",
           error: videoErrorMessage(generationError),
+          taskId: undefined,
+          provider: undefined,
+          taskStartedAt: undefined,
         });
+        if (throwOnFailure) throw generationError;
       }
     }
   }
@@ -3159,6 +3345,7 @@ export default function AutoStudio() {
     videoPollControllers.current.get(taskKey)?.abort();
     videoGenerationTokens.current.delete(taskKey);
     generating.current.delete(taskKey);
+    videoRetryCounts.current.delete(taskKey);
     // 取消后立即从活动 H3 集合移除，避免批处理一直认为仍有任务占用模型。
     activeH3Tasks.current.delete(taskKey);
     if (taskId && provider === "h3") {
@@ -3398,14 +3585,41 @@ export default function AutoStudio() {
         queueKey,
         taskStartedAt,
         generationToken,
+        true,
       );
     } catch (generationError) {
       if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
       clearVideoQueue(queueKey);
-      updateProjectShot(projectId, shot.id, {
-        status: "failed",
-        error: videoErrorMessage(generationError),
-      });
+      const retryCount = videoRetryCounts.current.get(taskKey) || 0;
+      if (retryCount < 1 && isRetryableVideoError(generationError)) {
+        videoRetryCounts.current.set(taskKey, retryCount + 1);
+        updateProjectShot(projectId, shot.id, {
+          status: "idle",
+          taskId: undefined,
+          provider: undefined,
+          taskStartedAt: undefined,
+          error: `本次生成失败，正在自动重试（${retryCount + 1}/1）`,
+        });
+        // 等待 finally 清理令牌和并发集合后再重新提交，避免被当前尝试的 guard 拦截。
+        window.setTimeout(() => {
+          void generateShot(
+            {
+              ...shot,
+              status: "idle",
+              taskId: undefined,
+              provider: undefined,
+              taskStartedAt: undefined,
+            },
+            projectId,
+            options,
+          );
+        }, 0);
+      } else {
+        updateProjectShot(projectId, shot.id, {
+          status: "failed",
+          error: videoErrorMessage(generationError),
+        });
+      }
     } finally {
       if (videoGenerationTokens.current.get(taskKey) === generationToken) {
         generating.current.delete(taskKey);
@@ -3475,7 +3689,7 @@ export default function AutoStudio() {
       group.sort((a, b) => a.number - b.number),
     );
     try {
-      // 两个 worker 各自独占一个场次，完成当前场次后再领取下一个场次。
+      // 三个 worker 各自独占一个场次，完成当前场次后再领取下一个场次。
       let nextGroupIndex = 0;
       const runNextScene = async () => {
         while (!batchCancelRef.current) {
@@ -3489,7 +3703,7 @@ export default function AutoStudio() {
           }
         }
       };
-      await Promise.all([runNextScene(), runNextScene()]);
+      await Promise.all([runNextScene(), runNextScene(), runNextScene()]);
     } finally {
       if (model === "h3") {
         // 整批 H3 任务结束后才释放模型，避免相邻镜头之间反复加载模型。

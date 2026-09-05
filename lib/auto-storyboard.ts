@@ -86,6 +86,15 @@ function unique(values: string[]): string[] {
   return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
 }
 
+// 仅统一格式差异，不改变场景名称本身，避免把两个地点按包含关系合并。
+function normalizeSceneName(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLocaleLowerCase();
+}
+
 function slug(value: string): string {
   return value
     .trim()
@@ -320,7 +329,7 @@ function parseCompatibleScript(script: string, knownCharacterNames: string[] = [
     const sourceText = bodyLines.join("\n").trim() || "根据剧本补充分镜内容。";
     const mentionedCharacters = knownCharacterNames.filter((name) => sourceText.includes(name));
     const characterNames = unique([...declaredCharacters, ...mentionedCharacters]);
-    const sceneName = knownSceneNames.find((name) => name === header.sceneName || header.sceneName.includes(name)) || header.sceneName;
+    const sceneName = knownSceneNames.find((name) => normalizeSceneName(name) === normalizeSceneName(header.sceneName)) || header.sceneName;
     const episodeNo = Number(header.sceneNo.split("-")[0]) || 1;
     return buildScene({
       episodeNo,
@@ -341,7 +350,7 @@ export function parseAutoScriptScenes(script: string, knownSceneNames: string[] 
   const parsed = parseAutoScript(script, knownCharacterNames);
   return parsed.scenes.map((scene) => {
     const mappedNames = scene.sceneNames.map((name) =>
-      knownSceneNames.find((known) => name === known || name.includes(known)) || name,
+      knownSceneNames.find((known) => normalizeSceneName(known) === normalizeSceneName(name)) || name,
     );
     return { ...scene, sceneNames: unique(mappedNames), sceneName: mappedNames[0] || scene.sceneName };
   });

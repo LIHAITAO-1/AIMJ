@@ -14,6 +14,7 @@ import { STORYBOARD_DIRECTOR_CONTRACT, hasExactBeatIds } from "@/lib/storyboard-
 
 type Req = {
   script: string;
+  sceneNo?: string;
   sceneNames: string[];
   sceneCatalog?: Array<{ name: string; description?: string }>;
   characterNames: string[];
@@ -356,8 +357,16 @@ export async function POST(req: NextRequest) {
     // 兼容旧字段，但语义统一为单行最大时长，不把它当作固定目标时长。
     const maxDurationSec = clampDuration(body.maxDurationSec ?? body.targetDurationSec);
     const visualMode = body.visualMode === "anime" ? "anime" : "live-action";
+    const allParsedScenes = parseAutoScriptScenes(script, sceneNames, characterNames);
+    const requestedSceneNo = typeof body.sceneNo === "string" ? body.sceneNo.trim() : "";
+    const selectedParsedScenes = requestedSceneNo
+      ? allParsedScenes.filter((scene) => scene.sceneNo === requestedSceneNo)
+      : allParsedScenes;
+    if (requestedSceneNo && !selectedParsedScenes.length) {
+      return NextResponse.json({ error: "指定场次不存在", sceneNo: requestedSceneNo }, { status: 400 });
+    }
     const parsedScenes = splitAutoScriptScenes(
-      parseAutoScriptScenes(script, sceneNames, characterNames),
+      selectedParsedScenes,
       maxDurationSec,
     );
     const fallbackShots = parsedScenes.map((scene) =>

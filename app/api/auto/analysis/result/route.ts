@@ -17,9 +17,11 @@ export async function GET(request: NextRequest) {
       id: job.id,
       kind: job.kind,
       episodeNo: job.episodeNo,
+      sceneNo: job.sceneNo,
       sortKey: job.sortKey,
       status: job.status,
       error: job.error,
+      result: job.result,
     })) });
   } catch (error) {
     return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "读取识别任务失败" }, { status: 400 });
