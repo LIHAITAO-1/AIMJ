@@ -288,6 +288,7 @@ function generatedCameraDescription(shot: GeneratedStoryboardShot | undefined) {
 type StudioProject = {
   id: string;
   title: string;
+  sourceScript: string;
   script: string;
   characters: Character[];
   scenes: Scene[];
@@ -1066,6 +1067,7 @@ function makeEmptyProject(
   return {
     id,
     title: projectTitle,
+    sourceScript: "",
     script: "",
     characters: [],
     scenes: [],
@@ -1322,12 +1324,14 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
       })
     : [];
   const script = typeof source.script === "string" ? source.script : "";
+  const sourceScript = typeof source.sourceScript === "string" ? source.sourceScript : script;
   const repaired = repairHistoricalSceneAssignments(script, scenes, shots);
   return {
     ...fallback,
     ...source,
     id: fallback.id,
     title: typeof source.title === "string" ? source.title : fallback.title,
+    sourceScript,
     script,
     characters,
     scenes: repaired.scenes,
@@ -1376,6 +1380,7 @@ function makeSampleProject(): StudioProject {
   return {
     ...makeEmptyProject("project-super-memory"),
     title: "超人记忆",
+    sourceScript: SAMPLE_SCRIPT,
     script: SAMPLE_SCRIPT,
     characters: characterSeed,
     scenes: sceneSeed,
@@ -1393,7 +1398,9 @@ export default function AutoStudio() {
     "project-super-memory",
   );
   const [title, setTitle] = useState("超人记忆");
+  const [sourceScript, setSourceScript] = useState(SAMPLE_SCRIPT);
   const [script, setScript] = useState(SAMPLE_SCRIPT);
+  const [scriptView, setScriptView] = useState<"source" | "normalized">("source");
   const [characters, setCharacters] = useState<Character[]>(() =>
     characterSeed.map((item) => ({
       ...item,
@@ -1436,6 +1443,7 @@ export default function AutoStudio() {
   const [uploadingProjects, setUploadingProjects] = useState<
     Record<string, boolean>
   >({});
+  const [normalizingScript, setNormalizingScript] = useState(false);
   const [analyzingProjects, setAnalyzingProjects] = useState<
     Record<string, boolean>
   >({});
@@ -1738,6 +1746,7 @@ export default function AutoStudio() {
         setProjects(savedProjects);
         activateProject(activeProject.id);
         setTitle(activeProject.title);
+        setSourceScript(activeProject.sourceScript);
         setScript(activeProject.script);
         setCharacters(activeProject.characters);
         setScenes(activeProject.scenes);
@@ -1837,6 +1846,7 @@ export default function AutoStudio() {
           setProjects(remoteProjects);
           activateProject(activeProject.id);
           setTitle(activeProject.title);
+          setSourceScript(activeProject.sourceScript);
           setScript(activeProject.script);
           setCharacters(activeProject.characters);
           setScenes(activeProject.scenes);
@@ -1878,6 +1888,7 @@ export default function AutoStudio() {
           ? {
               ...project,
               title,
+              sourceScript,
               script,
               characters,
               scenes,
@@ -1915,6 +1926,7 @@ export default function AutoStudio() {
     remoteHydrated,
     activeProjectId,
     title,
+    sourceScript,
     script,
     characters,
     scenes,
@@ -2012,6 +2024,7 @@ export default function AutoStudio() {
         project.id === projectId
           ? {
               ...project,
+              sourceScript: nextScript,
               script: nextScript,
               title: nextTitle,
               analysisTask: undefined,
@@ -2023,6 +2036,7 @@ export default function AutoStudio() {
       return next;
     });
     if (!isCurrentProject(projectId)) return;
+    setSourceScript(nextScript);
     setScript(nextScript);
     setTitle(nextTitle);
   }
@@ -2062,6 +2076,60 @@ export default function AutoStudio() {
       return next;
     });
     setScript(nextScript);
+  }
+
+  function updateSourceScriptInput(nextSourceScript: string) {
+    setProjects((current) => {
+      const next = current.map((project) => project.id === activeProjectId
+        ? { ...project, sourceScript: nextSourceScript, updatedAt: new Date().toISOString() }
+        : project);
+      persistProjectsLocally(next, activeProjectIdRef.current);
+      return next;
+    });
+    setSourceScript(nextSourceScript);
+  }
+
+  async function generateNormalizedScript() {
+    const projectId = activeProjectId;
+    const sourceSnapshot = sourceScript.trim();
+    if (!sourceSnapshot || normalizingScript) return;
+    setNormalizingScript(true);
+    setError("");
+    try {
+      const response = await fetch("/api/ai/generate-script", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceText: sourceSnapshot, title }),
+      });
+      const data = await response.json().catch(() => ({})) as { script?: unknown; error?: string };
+      if (!response.ok) throw new Error(data.error || "规整剧本生成失败");
+      const nextScript = typeof data.script === "string" ? data.script.trim() : "";
+      if (!nextScript) throw new Error("规整剧本为空");
+      setProjects((current) => {
+        const next = current.map((project) => project.id === projectId
+          ? {
+              ...project,
+              sourceScript: sourceSnapshot,
+              script: nextScript,
+              analysisTask: undefined,
+              updatedAt: new Date().toISOString(),
+            }
+          : project);
+        persistProjectsLocally(next, activeProjectIdRef.current);
+        return next;
+      });
+      if (isCurrentProject(projectId)) {
+        setScript(nextScript);
+        setScriptView("normalized");
+        setNotice("规整剧本已生成，请确认后识别角色与场景");
+      }
+    } catch (generationError) {
+      if (isCurrentProject(projectId)) {
+        setError(generationError instanceof Error ? generationError.message : "规整剧本生成失败");
+      }
+    } finally {
+      setNormalizingScript(false);
+    }
   }
 
   function commitProjectAnalysis(
@@ -4685,6 +4753,7 @@ export default function AutoStudio() {
   function applyProject(project: StudioProject) {
     activateProject(project.id);
     setTitle(project.title);
+    setSourceScript(project.sourceScript);
     setScript(project.script);
     setCharacters(project.characters);
     setScenes(project.scenes);
@@ -4749,6 +4818,7 @@ export default function AutoStudio() {
           ? {
               ...item,
               title,
+              sourceScript,
               script,
               characters,
               scenes,
@@ -5097,15 +5167,17 @@ export default function AutoStudio() {
           <section className="auto-content auto-script-view">
             <div className="auto-section-heading">
               <div>
-                <span className="auto-eyebrow">SOURCE SCRIPT</span>
-                <h2>把故事交给 Auto</h2>
+                <span className="auto-eyebrow">{scriptView === "source" ? "SOURCE CONTENT" : "NORMALIZED SCRIPT"}</span>
+                <h2>{scriptView === "source" ? "把故事交给 Auto" : "确认规整剧本"}</h2>
                 <p>
-                  上传完整剧本或直接粘贴分镜稿，系统会自动识别角色、场景和镜头关系。
+                  {scriptView === "source"
+                    ? "上传小说、故事或原始剧本，生成后保留原文并进入规整剧本。"
+                    : "确认场次、出场人物和节拍后，再识别角色、场景与镜头关系。"}
                 </p>
               </div>
               <div className="auto-count-strip">
-                <strong>{script.length.toLocaleString()}</strong>
-                <span>字数</span>
+                <strong>{(scriptView === "source" ? sourceScript : script).length.toLocaleString()}</strong>
+                <span>{scriptView === "source" ? "原文字数" : "规整字数"}</span>
                 <strong>{shots.length}</strong>
                 <span>预估镜头</span>
               </div>
@@ -5113,10 +5185,27 @@ export default function AutoStudio() {
             <div className="auto-script-grid">
               <div className="auto-panel auto-input-panel">
                 <div className="auto-panel-title">
-                  <span>剧本内容</span>
-                  <span className="auto-file-hint">
-                    支持 Word / Markdown / PDF / TXT
-                  </span>
+                  <div className="auto-script-tabs" role="tablist" aria-label="剧本版本">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={scriptView === "source"}
+                      className={scriptView === "source" ? "is-active" : ""}
+                      onClick={() => setScriptView("source")}
+                    >
+                      原始内容
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={scriptView === "normalized"}
+                      className={scriptView === "normalized" ? "is-active" : ""}
+                      onClick={() => setScriptView("normalized")}
+                    >
+                      规整剧本
+                    </button>
+                  </div>
+                  {scriptView === "source" && <span className="auto-file-hint">支持 Word / Markdown / PDF / TXT</span>}
                 </div>
                 <div className="auto-title-field">
                   <label>剧名</label>
@@ -5126,7 +5215,7 @@ export default function AutoStudio() {
                     placeholder="输入剧名"
                   />
                 </div>
-                <input
+                {scriptView === "source" && <input
                   ref={inputRef}
                   type="file"
                   accept=".doc,.docx,.md,.pdf,.txt"
@@ -5135,8 +5224,8 @@ export default function AutoStudio() {
                     const file = event.target.files?.[0];
                     if (file) void readScriptFile(file);
                   }}
-                />
-                <div
+                />}
+                {scriptView === "source" && <div
                   className="auto-dropzone"
                   onClick={() => inputRef.current?.click()}
                 >
@@ -5152,17 +5241,28 @@ export default function AutoStudio() {
                     )}
                   </strong>
                   <span>也可以直接把剧本拖进这里</span>
-                </div>
+                </div>}
                 <textarea
                   className="auto-script-textarea"
                   style={{ fontSize: `${scriptFontSize}px` }}
-                  value={script}
-                  onChange={(event) => updateScriptInput(event.target.value)}
-                  placeholder="在这里粘贴剧本内容..."
+                  value={scriptView === "source" ? sourceScript : script}
+                  onChange={(event) => scriptView === "source"
+                    ? updateSourceScriptInput(event.target.value)
+                    : updateScriptInput(event.target.value)}
+                  placeholder={scriptView === "source" ? "在这里粘贴小说、故事或原始剧本..." : "规整剧本将在此显示，也可直接编辑..."}
                 />
                 <div className="auto-panel-footer">
-                  <span>{script ? "内容已准备好" : "等待输入"}</span>
-                  {analysisPending || storyboardGenerating ? (
+                  <span>{(scriptView === "source" ? sourceScript : script) ? "内容已准备好" : "等待输入"}</span>
+                  {scriptView === "source" ? (
+                    <button
+                      type="button"
+                      className="auto-primary-button"
+                      disabled={normalizingScript || !sourceScript.trim()}
+                      onClick={() => void generateNormalizedScript()}
+                    >
+                      {normalizingScript ? "规整剧本生成中..." : "生成规整剧本"}
+                    </button>
+                  ) : analysisPending || storyboardGenerating ? (
                     <>
                       <button
                         type="button"

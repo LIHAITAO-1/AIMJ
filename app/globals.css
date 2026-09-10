@@ -111,6 +111,9 @@
 .auto-topbar h1, .auto-section-heading h2, .auto-view-toolbar h2 { margin: 0; color: #183f5a; font-size: 23px; font-weight: 650; letter-spacing: 0; }
 .auto-topbar h1.auto-script-title { max-width: min(52vw, 620px); color: #123d58; font-size: 29px; font-weight: 760; line-height: 1.2; overflow-wrap: anywhere; }
 .auto-top-actions, .storyboard-actions { display: flex; align-items: center; gap: 9px; }
+.auto-script-tabs { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid #d7e5e9; border-radius: 6px; background: #f7fbfc; }
+.auto-script-tabs button { min-height: 26px; padding: 0 9px; border: 0; border-radius: 4px; color: #708b97; background: transparent; cursor: pointer; font: inherit; font-size: 11px; }
+.auto-script-tabs button.is-active { color: #285f72; background: #fff; box-shadow: 0 1px 3px rgba(48,92,115,.14); }
 .auto-save { display: inline-flex; align-items: center; gap: 7px; max-width: 290px; overflow: hidden; color: #8ba0ad; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .auto-primary-button, .auto-outline-button { display: inline-flex; align-items: center; justify-content: center; min-height: 37px; padding: 0 14px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .auto-primary-button { color: #fff; background: #277b58; box-shadow: 0 6px 14px rgba(39,123,88,.12); }
