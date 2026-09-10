@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deepseekChatJsonDetailed } from "@/lib/deepseek";
-import { splitScriptToEpisodes } from "@/lib/episodeSplit";
 import { SCRIPT_GENERATION_POINTS } from "@/lib/model-pricing";
 import { requireSignedInMember } from "@/lib/server/access";
 import { createInsufficientPointsResponse, refundModelPoints, reserveModelPoints } from "@/lib/server/model-billing";
 import { InsufficientPointsError } from "@/lib/server/members";
+import {
+  createStructuredDramaFallback,
+  normalizeStructuredDrama,
+  renderStructuredDrama,
+  type StructuredShortDrama,
+} from "@/lib/structured-short-drama";
 
 type Req = {
   sourceText?: string;
@@ -12,42 +17,6 @@ type Req = {
   genre?: string;
   targetEpisodeCount?: number;
 };
-
-type Resp = {
-  script: string;
-};
-
-function fallbackScriptFromSource(sourceText: string, title?: string): string {
-  const episodes = splitScriptToEpisodes(sourceText);
-  const chunks = episodes.length ? episodes : [{ title: "第1集", content: sourceText }];
-
-  return chunks
-    .map((episode, episodeIndex) => {
-      const paragraphs = episode.content
-        .replace(/\r\n/g, "\n")
-        .split(/\n+/)
-        .map((item) => item.trim())
-        .filter(Boolean)
-        .slice(0, 8);
-      const storyLines = paragraphs.length ? paragraphs : [episode.content.trim().slice(0, 500)];
-      const scenes = storyLines
-        .map((line, idx) => {
-          const sceneNo = idx + 1;
-          return [
-            `【场景${sceneNo}】`,
-            "（根据原文片段改编，时间与地点待细化）",
-            `旁白：${line.slice(0, 180)}`,
-            "角色A：这件事不能再拖了。",
-            "角色B：我知道，但真相还没有浮出水面。",
-          ].join("\n");
-        })
-        .join("\n\n");
-
-      const episodeTitle = episode.title || `第${episodeIndex + 1}集`;
-      return `${episodeTitle}${title ? `（${title}）` : ""}\n\n${scenes}`;
-    })
-    .join("\n\n");
-}
 
 export async function POST(req: NextRequest) {
   const member = await requireSignedInMember();
@@ -70,9 +39,7 @@ export async function POST(req: NextRequest) {
         ? Math.max(1, Math.min(20, Math.round(Number(body.targetEpisodeCount))))
         : undefined;
 
-    const fallback: Resp = {
-      script: fallbackScriptFromSource(sourceText, title),
-    };
+    const fallback = createStructuredDramaFallback(sourceText, title);
 
     if (hasDeepseekConfigured) {
       await reserveModelPoints({
@@ -84,12 +51,12 @@ export async function POST(req: NextRequest) {
       charged = true;
     }
 
-    const result = await deepseekChatJsonDetailed<Resp>(
+    const result = await deepseekChatJsonDetailed<StructuredShortDrama>(
       [
         {
           role: "system",
           content:
-            "你是专业短剧编剧。请把用户输入的小说、故事梗概或章节内容改编为可制作的短剧剧本。必须只返回JSON对象：{ script: string }。剧本需包含明确分集标题（如第1集）、场景标题（如【场景一】）、旁白、角色对白、动作和情绪提示。保留原故事核心冲突和人物关系，不要加入与原文无关的支线。语言简洁，适合后续自动分集和分镜。",
+            "你是红果短剧编剧。将输入的小说、故事梗概或章节改编成可拍摄短剧。只返回 JSON，不返回 Markdown、解释或 script 字符串。JSON 结构必须是 { episodes: [{ title, scenes: [{ timeOfDay, interior, location, characters, beats }] }] }；timeOfDay 只能是“日”或“夜”，interior 只能是“内”或“外”，characters 为人物名数组，beats 为 [{ actions: string[], dialogues: [{ character, direction, text, voiceOver }] }]。\n\n改写规则：开场几秒出现冲突、异常、羞辱、危险、秘密或强反差；尽快交代人物关系、当下矛盾和关键问题；每个场景有明确目的；反派主动施压，主角在关键点做选择或反击；每集结尾必须用一个可见动作或一句冲击性台词形成硬钩子。保留人物关系、核心事件和因果，不增加无关世界观。\n\nactions 中每个字符串只能写一个主要、可拍摄的动作或镜头画面，不能写抽象心理、环境闲聊、多个连续动作或导演无法执行的说明。用眼神、距离、手部动作、停顿、表情和物体状态表达情绪。dialogues 台词短、直接、有潜台词；direction 只写可表演的动作、表情、情绪和语气；旁白、内心、画外音写 voiceOver: true。字段不知道时保留空数组或空字符串，不能编造人物、地点或关键事实。",
         },
         {
           role: "user",
@@ -99,11 +66,13 @@ export async function POST(req: NextRequest) {
         },
       ],
       fallback,
+      { operation: "规整短剧剧本生成" },
     );
 
-    const script = (result.data.script || "").trim();
-    const finalScript = script || fallback.script;
-    const usedDeepseek = result.usedModel && finalScript !== fallback.script;
+    // 格式由代码渲染；模型只提供内容字段，缺失字段使用同位置的本地骨架补齐。
+    const normalized = normalizeStructuredDrama(result.data, fallback);
+    const finalScript = renderStructuredDrama(normalized.data);
+    const usedDeepseek = result.usedModel && normalized.usedGeneratedContent;
 
     if (charged && !usedDeepseek) {
       await refundModelPoints({
@@ -117,6 +86,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       script: finalScript,
+      structuredScript: normalized.data,
       provider: usedDeepseek ? "deepseek" : "fallback",
       billing: {
         chargedPoints: usedDeepseek ? SCRIPT_GENERATION_POINTS : 0,

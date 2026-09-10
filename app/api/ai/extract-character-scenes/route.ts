@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractCharactersAndScenes } from "@/lib/aiExtract";
-import { extractScriptSceneAssetNames } from "@/lib/auto-storyboard";
+import { extractScriptSceneAssetNames, parseAutoScript } from "@/lib/auto-storyboard";
 import { languageModelChatJson } from "@/lib/language-model";
 import { normalizeLanguageModel } from "@/lib/language-model-types";
 
@@ -74,6 +74,32 @@ function mergeScenesWithScriptAssets(
   return [...canonicalScenes, ...candidates.filter((_, index) => !usedIndexes.has(index))];
 }
 
+function extractStructuredEntities(script: string): ExtractResp | null {
+  const parsed = parseAutoScript(script);
+  if (parsed.formatMode !== "strict" || parsed.issues.length || !parsed.scenes.length) return null;
+
+  const characterNames = Array.from(new Set(parsed.scenes.flatMap((scene) => scene.characterNames)));
+  const sceneNames = extractScriptSceneAssetNames(script);
+  if (!characterNames.length || !sceneNames.length) return null;
+
+  const fallbackProps = extractCharactersAndScenes(script).props;
+  return {
+    // 规整剧本已经把出场人物和地点写成字段，无需再次让模型猜测实体。
+    characters: characterNames.map((name) => ({
+      name,
+      ageGroup: "成年",
+      gender: "其他",
+      description: `${name}：以剧本中的身份、服装、发型和气质线索建立稳定角色设定；纯色背景，不加入环境元素。`,
+      backstory: `依据规整剧本中 ${name} 的出场场次、动作和台词补充人物动机。`,
+    })),
+    scenes: sceneNames.map((name) => ({
+      name,
+      description: `${name}：作为稳定地点主资产，建立可复用的空间结构、建筑或室内布局、材质、光线与氛围；不出现人物。`,
+    })),
+    props: fallbackProps.map((prop) => ({ name: prop.name, description: prop.description })),
+  };
+}
+
 function normalizeCharacterDescription(text: string) {
   const src = (text || "").trim();
   if (!src) return "角色外观与服装特征待补充，纯色背景。";
@@ -110,6 +136,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "剧本为空" }, { status: 400 });
     }
 
+    const languageModel = normalizeLanguageModel(body.languageModel);
+    const structuredEntities = extractStructuredEntities(script);
+    if (structuredEntities) {
+      return NextResponse.json({
+        ...structuredEntities,
+        provider: "parser",
+        languageModel,
+      });
+    }
+
     const fallbackBase = extractCharactersAndScenes(script);
     const fallback: ExtractResp = {
       characters: fallbackBase.characters.map((c) => ({
@@ -130,7 +166,6 @@ export async function POST(req: NextRequest) {
       })),
     };
 
-    const languageModel = normalizeLanguageModel(body.languageModel);
     const result = await languageModelChatJson<ExtractResp>(
       languageModel,
       [

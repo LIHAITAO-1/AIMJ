@@ -13,6 +13,7 @@ interface Props {
 }
 
 export default function ScriptSection({ dramaId, chapter, onChapterChange }: Props) {
+  const [contentView, setContentView] = useState<"source" | "normalized">("source");
   const [chapterTitle, setChapterTitle] = useState(chapter?.title ?? "第一章");
   const [sourceText, setSourceText] = useState(chapter?.sourceText ?? "");
   const [script, setScript] = useState(chapter?.script ?? "");
@@ -59,6 +60,7 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "剧本生成失败");
       setScript(String(data.script || ""));
+      setContentView("normalized");
       if (Number(data.billing?.chargedPoints || 0) > 0) {
         emitAccountBalanceChanged({
           scene: "script-generation",
@@ -108,7 +110,28 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
 
   return (
     <div className="space-y-4">
-      <div className="card">
+      <div className="flex w-fit gap-1 rounded-lg border border-stage-border bg-stage-panel p-1" role="tablist" aria-label="剧本内容">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={contentView === "source"}
+          className={contentView === "source" ? "btn-primary" : "btn-secondary"}
+          onClick={() => setContentView("source")}
+        >
+          原始内容
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={contentView === "normalized"}
+          className={contentView === "normalized" ? "btn-primary" : "btn-secondary"}
+          onClick={() => setContentView("normalized")}
+        >
+          规整剧本
+        </button>
+      </div>
+
+      {contentView === "source" && <div className="card">
         <h3 className="mb-2 font-medium text-stage-accent">1. 输入原文</h3>
         <div className="mb-2">
           <label className="mb-1 block text-sm text-stage-muted">章节标题</label>
@@ -121,7 +144,7 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
           />
         </div>
         <p className="mb-2 text-sm text-stage-muted">
-          上传 Word/PDF 或直接粘贴小说内容，然后生成漫剧剧本（2000-5000 字）。
+          上传 Word/PDF 或直接粘贴小说内容，生成可编辑、可解析的短剧规整剧本。
         </p>
         <p className="mb-2 text-xs text-stage-soft">使用 DeepSeek 生成剧本时，每次扣 5 积分。</p>
         <div className="flex flex-wrap gap-2">
@@ -148,18 +171,23 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
           value={sourceText}
           onChange={(e) => setSourceText(e.target.value)}
         />
-        <button
-          type="button"
-          onClick={generateScript}
-          disabled={!sourceText.trim() || generating}
-          className="btn-primary mt-2"
-        >
-          {generating ? "生成中…" : "生成漫剧剧本"}
-        </button>
-      </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" onClick={saveChapter} className="btn-secondary">
+            保存原始内容
+          </button>
+          <button
+            type="button"
+            onClick={generateScript}
+            disabled={!sourceText.trim() || generating}
+            className="btn-primary"
+          >
+            {generating ? "生成中…" : "生成规整短剧剧本"}
+          </button>
+        </div>
+      </div>}
 
-      <div className="card">
-        <h3 className="mb-2 font-medium text-stage-accent">2. 剧本内容（可局部修改）</h3>
+      {contentView === "normalized" && <div className="card">
+        <h3 className="mb-2 font-medium text-stage-accent">规整剧本（可局部修改）</h3>
         <textarea
           className="input min-h-[280px] font-mono text-sm"
           placeholder="剧本将在此显示，支持直接编辑…"
@@ -169,7 +197,7 @@ export default function ScriptSection({ dramaId, chapter, onChapterChange }: Pro
         <button type="button" onClick={saveChapter} className="btn-primary mt-2">
           保存本章剧本
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
