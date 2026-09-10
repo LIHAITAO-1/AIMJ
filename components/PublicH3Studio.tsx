@@ -110,6 +110,33 @@ async function readJsonResponse<T>(response: Response, fallback: string): Promis
   }
 }
 
+function h3LanguageLabel(language: string): string {
+  if (language === "en-US") return "English";
+  if (language === "ja-JP") return "Japanese";
+  if (language === "ko-KR") return "Korean";
+  return "Chinese";
+}
+
+function isNetworkFetchError(error: unknown): boolean {
+  return error instanceof Error && /fetch failed|failed to fetch|networkerror|network request failed/i.test(error.message);
+}
+
+function readableRequestError(error: unknown, fallback: string): string {
+  if (isNetworkFetchError(error)) return `${fallback}：无法连接服务端，请检查线上服务是否正常运行`;
+  return error instanceof Error ? error.message : fallback;
+}
+
+function addH3VoiceDirection(prompt: string, language: string, duration: number): string {
+  // H3 没有独立的跨语言音色克隆参数，通过统一的说话人描述尽量保持各语言音色接近。
+  const voiceDirection = language === "en-US"
+    ? `Voice and timing requirements: Use natural spoken English while preserving the same adult speaker identity, gender, age, emotion, and vocal timbre as the other language versions. Fit all dialogue completely within the ${duration}-second video; keep audio and picture synchronized from beginning to end, do not cut dialogue, and do not add lines.`
+    : `语音与时长要求：使用自然的 ${h3LanguageLabel(language)} 口语，保持与其他语言版本相同的成年说话人、性别、年龄、情绪和音色特征；全部对白必须完整落在 ${duration} 秒视频内，音频和画面从头到尾同步，不要裁切对白，不要额外添加台词。`;
+  return [
+    prompt,
+    voiceDirection,
+  ].join("\n\n");
+}
+
 export default function PublicH3Studio() {
   const [provider, setProvider] = useState<VideoProvider>(DEFAULT_VIDEO_PROVIDER);
   const [h3Quality, setH3Quality] = useState<H3Quality>(DEFAULT_H3_QUALITY);
@@ -247,100 +274,36 @@ export default function PublicH3Studio() {
     }));
   }
 
-  async function pollAudioTask(id: string): Promise<string> {
-    for (let attempt = 0; attempt < 120; attempt += 1) {
-      const response = await fetch("/api/auto/audio/tts/result", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ taskId: id }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) throw new Error(data.error || "查询配音任务失败");
-      if (data.status === "failed") throw new Error(data.error || "配音任务执行失败");
-      if (data.status === "ready" && typeof data.audioUrl === "string" && data.audioUrl) return data.audioUrl;
-      await new Promise((resolve) => setTimeout(resolve, 4000));
-    }
-    throw new Error("配音任务仍在后台处理，请稍后点击当前语言配音继续查询");
-  }
-
-  async function translateH3Dialogue(text: string, language: string): Promise<string> {
+  async function translateH3Prompt(text: string, language: string): Promise<string> {
     if (language === DEFAULT_AUDIO_LANGUAGE) return text;
-    const response = await fetch("/api/auto/audio/translate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        language,
-        // H3 页面没有 Auto 分镜的角色和对白列表，因此把镜头描述作为单段旁白发送。
-        shots: [{ shotId: "h3-narration", segments: [{ id: "dialogue", characterName: "旁白", text }] }],
-      }),
-    });
-    const data = await response.json().catch(() => ({}));
-    const translated = data.shots?.[0]?.segments?.[0]?.text;
-    if (!response.ok || !data.ok || typeof translated !== "string" || !translated.trim()) {
-      throw new Error(data.error || "对白翻译失败");
-    }
-    return translated.trim();
-  }
-
-  async function generateDubbedVideo(sourceVideoUrl: string, language: string, sourceText: string): Promise<string> {
-    updateAudioVariant(language, { sourceVideoUrl, audioStatus: "processing", error: "", finalVideoUrl: undefined });
-    setStatus(`${audioLanguages.find((item) => item.code === language)?.label || language} 正在翻译对白并生成配音…`);
     try {
-      const translatedText = await translateH3Dialogue(sourceText, language);
-      updateAudioVariant(language, { translatedText, audioStatus: "processing" });
-      const ttsResponse = await fetch("/api/auto/audio/tts", {
+      const response = await fetch("/api/auto/audio/translate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: translatedText, language, characterId: "h3-narrator" }),
+        body: JSON.stringify({
+          language,
+          translateMode: "h3-prompt",
+          // H3 页面没有 Auto 分镜的角色和对白列表，因此把完整镜头描述作为一段文本翻译。
+          shots: [{ shotId: "h3-narration", segments: [{ id: "dialogue", characterName: "旁白", text }] }],
+        }),
       });
-      const ttsData = await ttsResponse.json().catch(() => ({}));
-      if (!ttsResponse.ok || !ttsData.ok) throw new Error(ttsData.error || "配音任务提交失败");
-      let audioUrl = typeof ttsData.audioUrl === "string" ? ttsData.audioUrl : "";
-      if (ttsData.taskId) {
-        updateAudioVariant(language, { audioTaskId: String(ttsData.taskId) });
-        audioUrl = await pollAudioTask(String(ttsData.taskId));
+      const data = await readJsonResponse<{
+        ok?: boolean;
+        error?: string;
+        shots?: Array<{ segments?: Array<{ text?: string }> }>;
+      }>(response, "H3 提示词翻译失败");
+      const translated = data.shots?.[0]?.segments?.[0]?.text;
+      if (!response.ok || !data.ok || typeof translated !== "string" || !translated.trim()) {
+        throw new Error(data.error || "H3 提示词翻译失败");
       }
-      if (!audioUrl) throw new Error("配音服务未返回音频地址");
-      updateAudioVariant(language, { audioUrl, audioStatus: "ready" });
-
-      const mixResponse = await fetch("/api/auto/audio/mix", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl: sourceVideoUrl, audioUrl }),
-      });
-      const mixData = await mixResponse.json().catch(() => ({}));
-      if (!mixResponse.ok || !mixData.ok || typeof mixData.videoUrl !== "string") {
-        throw new Error(mixData.error || "配音视频合成失败");
-      }
-      updateAudioVariant(language, { finalVideoUrl: mixData.videoUrl, audioStatus: "ready" });
-      setStatus(`${audioLanguages.find((item) => item.code === language)?.label || language} 配音视频已生成`);
-      return mixData.videoUrl;
-    } catch (audioError) {
-      const message = audioError instanceof Error ? audioError.message : "配音处理失败";
-      updateAudioVariant(language, { audioStatus: "failed", error: message });
-      throw new Error(message);
+      return translated.trim();
+    } catch (translationError) {
+      if (!isNetworkFetchError(translationError)) throw translationError;
+      throw new Error("H3 提示词翻译请求失败：无法连接翻译服务，请检查服务端语言模型配置");
     }
   }
 
-  async function generateCurrentLanguageAudio() {
-    if (busy) return;
-    if (!videoUrl) {
-      setError("请先生成画面视频");
-      return;
-    }
-    const language = audioLanguage;
-    setBusy(true);
-    setError("");
-    try {
-      await generateDubbedVideo(videoUrl, language, prompt.trim());
-    } catch (audioError) {
-      setError(audioError instanceof Error ? audioError.message : "配音处理失败");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function pollResult(id: string, taskProvider: VideoProvider, language: string, sourceText: string): Promise<boolean> {
+  async function pollResult(id: string, taskProvider: VideoProvider, language: string, translatedPrompt: string): Promise<boolean> {
     const resultEndpoint = taskProvider === "autodl-h3"
       ? "/api/public/autodl/video/result"
       : "/api/public/h3/video/result";
@@ -366,14 +329,10 @@ export default function PublicH3Studio() {
       pollRef.current = null;
       const elapsed = stopElapsedTimer();
       setVideoUrl(data.videoUrl);
-      updateAudioVariant(language, { sourceVideoUrl: data.videoUrl, ...(language === DEFAULT_AUDIO_LANGUAGE ? { finalVideoUrl: data.videoUrl, audioStatus: "ready" } : {}) });
+      // 目标语言已经在提交 H3 前写入提示词，H3 返回的就是对应语言的完整视频版本。
+      updateAudioVariant(language, { sourceVideoUrl: data.videoUrl, translatedText: translatedPrompt, finalVideoUrl: data.videoUrl, audioStatus: "ready" });
       setQueueStatus(null);
-      if (language === DEFAULT_AUDIO_LANGUAGE) {
-        setStatus(`视频已生成，运行时间 ${formatElapsed(elapsed)}`);
-      } else {
-        setStatus(`画面已生成，正在制作 ${audioLanguages.find((item) => item.code === language)?.label || language} 配音…`);
-        await generateDubbedVideo(data.videoUrl, language, sourceText);
-      }
+      setStatus(`${audioLanguages.find((item) => item.code === language)?.label || language} 视频已生成，音画由 H3 一次完成，运行时间 ${formatElapsed(elapsed)}`);
       setBusy(false);
       return true;
     }
@@ -385,15 +344,17 @@ export default function PublicH3Studio() {
     return false;
   }
 
-  function handlePollingError(pollError: unknown): void {
+  function handlePollingError(pollError: unknown, language = audioLanguage): void {
     if (pollRef.current) clearInterval(pollRef.current);
     pollRef.current = null;
     stopElapsedTimer();
     setBusy(false);
-    setError(pollError instanceof Error ? pollError.message : "视频生成失败");
+    const message = readableRequestError(pollError, "视频生成失败");
+    updateAudioVariant(language, { audioStatus: "failed", error: message });
+    setError(message);
   }
 
-  async function monitorTask(id: string, startedAt: number, taskProvider: VideoProvider = provider, language = audioLanguage, sourceText = prompt): Promise<void> {
+  async function monitorTask(id: string, startedAt: number, taskProvider: VideoProvider = provider, language = audioLanguage, translatedPrompt = prompt): Promise<void> {
     if (pollRef.current) clearInterval(pollRef.current);
     pollRef.current = null;
     setTaskId(id);
@@ -404,14 +365,14 @@ export default function PublicH3Studio() {
     startElapsedTimer(startedAt);
 
     try {
-      const ready = await pollResult(id, taskProvider, language, sourceText);
+      const ready = await pollResult(id, taskProvider, language, translatedPrompt);
       if (!ready) {
         pollRef.current = setInterval(() => {
-          void pollResult(id, taskProvider, language, sourceText).catch(handlePollingError);
+          void pollResult(id, taskProvider, language, translatedPrompt).catch((pollError) => handlePollingError(pollError, language));
         }, 4000);
       }
     } catch (pollError) {
-      handlePollingError(pollError);
+      handlePollingError(pollError, language);
     }
   }
 
@@ -452,16 +413,22 @@ export default function PublicH3Studio() {
     setBusy(true);
     setError("");
     setVideoUrl("");
-    setAudioVariants({});
     setTaskId("");
     setQueueStatus(null);
     setStatus(`正在提交到 ${providerLabel(provider)}…`);
     const startedAt = Date.now();
     startElapsedTimer(startedAt);
+    const generationLanguage = audioLanguage;
     try {
-      const h3Prompt = mode === "reference2video"
+      const sourcePrompt = mode === "reference2video"
         ? convertReferenceAliases(prompt.trim(), referenceImageUrls.length, referenceVideos.length, referenceAudios.length)
         : prompt.trim();
+      const promptWithCamera = [sourcePrompt, camera.trim() ? `运镜补充：${camera.trim()}` : ""].filter(Boolean).join("\n");
+      // 先翻译完整镜头提示词，再提交给 H3，让模型一次生成目标语言音频和对应画面时长。
+      updateAudioVariant(generationLanguage, { audioStatus: "processing", translatedText: promptWithCamera, error: "", finalVideoUrl: undefined });
+      const translatedPrompt = await translateH3Prompt(promptWithCamera, generationLanguage);
+      const h3Prompt = addH3VoiceDirection(translatedPrompt, generationLanguage, duration);
+      updateAudioVariant(generationLanguage, { audioStatus: "processing", translatedText: h3Prompt, error: "", finalVideoUrl: undefined });
       const autoDLReferenceImageUrls = mode === "image2video-first"
         ? [images.single]
         : mode === "image2video-first-last"
@@ -470,7 +437,7 @@ export default function PublicH3Studio() {
       // 两种模型共用同一套输入控件，按模型接口分别组装请求体。
       const body: Record<string, unknown> = provider === "autodl-h3"
         ? {
-            prompt: [prompt.trim(), camera.trim() ? `运镜补充：${camera.trim()}` : ""].filter(Boolean).join("\n"),
+            prompt: h3Prompt,
             mode,
             duration,
             resolution: autoDLResolutionFor(ratio, autoDLQuality, mode),
@@ -494,7 +461,6 @@ export default function PublicH3Studio() {
         body.referenceVideoUrls = referenceVideos;
         body.referenceAudioUrls = referenceAudios;
       }
-      if (provider === "h3" && camera.trim()) body.cameraScript = camera.trim();
       const response = await fetch(provider === "autodl-h3" ? "/api/public/autodl/video" : "/api/public/h3/video", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -502,11 +468,13 @@ export default function PublicH3Studio() {
       });
       const data = await readJsonResponse<{ ok?: boolean; error?: string; taskId?: string }>(response, "视频任务提交失败");
       if (!response.ok || !data.ok || !data.taskId) throw new Error(data.error || "视频任务提交失败");
-      await monitorTask(data.taskId, startedAt, provider, audioLanguage, prompt.trim());
+      await monitorTask(data.taskId, startedAt, provider, generationLanguage, h3Prompt);
     } catch (generationError) {
       stopElapsedTimer();
       setBusy(false);
-      setError(generationError instanceof Error ? generationError.message : "视频生成失败");
+      const message = readableRequestError(generationError, "视频生成失败");
+      updateAudioVariant(generationLanguage, { audioStatus: "failed", error: message });
+      setError(message);
     }
   }
 
@@ -816,18 +784,18 @@ export default function PublicH3Studio() {
             <div className="mt-4 shrink-0 border-t border-[#1a2744] pt-3">
               <div className="mb-2 text-sm text-[#c7d8fb]">生成操作</div>
               <button type="button" className="w-full bg-[#2c6cff] px-3 py-2.5 text-base font-medium text-white hover:bg-[#3d78ff] disabled:cursor-not-allowed disabled:bg-[#1a315d] disabled:text-[#7890b8]" disabled={busy} onClick={() => void generate()}>{busy ? `正在生成 ${formatElapsed(elapsedSeconds)}` : "生成视频"}</button>
-              <button type="button" className="mt-2 w-full border border-[#3c7b9d] bg-[#0c2639] px-3 py-2 text-sm text-[#c9efff] hover:bg-[#123e5b] disabled:cursor-not-allowed disabled:opacity-50" disabled={busy || !videoUrl} onClick={() => void generateCurrentLanguageAudio()}>
-                {busy ? "正在处理配音…" : `生成当前语言配音（${currentAudioLabel}）`}
+              <button type="button" className="mt-2 w-full border border-[#3c7b9d] bg-[#0c2639] px-3 py-2 text-sm text-[#c9efff] hover:bg-[#123e5b] disabled:cursor-not-allowed disabled:opacity-50" disabled={busy} onClick={() => void generate()}>
+                {busy ? "正在生成当前语言视频…" : `按当前语言重新生成视频（${currentAudioLabel}）`}
               </button>
-              {currentAudioVariant?.audioStatus === "processing" && <p className="mt-2 text-xs leading-5 text-[#9fc4d4]">当前语言配音处理中，请保持页面打开。</p>}
-              {currentAudioVariant?.audioStatus === "failed" && currentAudioVariant.error && <p className="mt-2 text-xs leading-5 text-rose-200">配音失败：{currentAudioVariant.error}</p>}
+              {currentAudioVariant?.audioStatus === "processing" && <p className="mt-2 text-xs leading-5 text-[#9fc4d4]">当前语言视频处理中，H3 会同时生成画面和音频。</p>}
+              {currentAudioVariant?.audioStatus === "failed" && currentAudioVariant.error && <p className="mt-2 text-xs leading-5 text-rose-200">当前语言视频失败：{currentAudioVariant.error}</p>}
               <div className="mt-2 grid grid-cols-2 gap-2">
                 <button type="button" className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:opacity-50" disabled={busy} onClick={reset}>清空参数</button>
                 {displayedVideoUrl ? <a href={displayedVideoUrl} download className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-center text-sm text-[#dbe9ff] hover:bg-[#18366d]">下载当前视频</a> : <span className="border border-[#1a2744] bg-[#070f24] px-3 py-2 text-center text-sm text-[#52678f]">等待结果</span>}
               </div>
               {videoUrl && displayedVideoUrl !== videoUrl && <a href={videoUrl} download className="mt-2 block border border-[#1a2744] bg-[#070f24] px-3 py-2 text-center text-xs text-[#8fa5cf] hover:bg-[#12264f]">下载原始画面视频</a>}
             </div>
-            <div className="mt-4 border border-[#1a2744] bg-[#070f24] px-3 py-2 text-xs leading-5 text-[#6f86b6]">无需登录。H3 页面会把镜头描述作为一段旁白进行翻译和配音；画面生成与配音合成均通过叮咛短剧服务器完成。</div>
+            <div className="mt-4 border border-[#1a2744] bg-[#070f24] px-3 py-2 text-xs leading-5 text-[#6f86b6]">无需登录。选择语言后，H3 会先接收对应语言的完整镜头提示词，再一次生成音画同步的视频；不会再事后替换音频。</div>
           </aside>
         </div>
       </div>

@@ -60,6 +60,7 @@ function normalizeShots(value: unknown): ShotInput[] {
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({})) as Record<string, unknown>;
   const language = typeof body.language === "string" ? body.language.trim() : "";
+  const translationMode = body.translateMode === "h3-prompt" ? "h3-prompt" : "dialogue";
   const shots = normalizeShots(body.shots);
   if (!isAutoAudioLanguageCode(language)) {
     return NextResponse.json({ ok: false, error: "目标语言代码无效" }, { status: 400 });
@@ -97,15 +98,17 @@ export async function POST(request: NextRequest) {
     [
       {
         role: "system",
-        content: "你是影视对白翻译器。只翻译台词，不翻译角色名或镜头信息。必须返回 JSON，格式为 {\"shots\":[{\"shotId\":\"原值\",\"segments\":[{\"id\":\"原值\",\"characterName\":\"原值\",\"text\":\"译文\"}]}]}。保留所有 shotId、segment id 和角色名，不能增删对白。译文要适合目标语言的自然口语，并尽量接近原台词时长。",
+        content: translationMode === "h3-prompt"
+          ? "你是影视视频提示词翻译器。将每段 H3 镜头描述完整翻译为目标语言，包括场景、动作、声音和对白。保留 <Picture N>、<Video N>、<Audio N>、时间码、结构标记和所有编号，不增删信息，不改写专有名词；对白翻译成自然口语。必须返回 JSON，格式为 {\"shots\":[{\"shotId\":\"原值\",\"segments\":[{\"id\":\"原值\",\"characterName\":\"原值\",\"text\":\"译文\"}]}]}。"
+          : "你是影视对白翻译器。只翻译台词，不翻译角色名或镜头信息。必须返回 JSON，格式为 {\"shots\":[{\"shotId\":\"原值\",\"segments\":[{\"id\":\"原值\",\"characterName\":\"原值\",\"text\":\"译文\"}]}]}。保留所有 shotId、segment id 和角色名，不能增删对白。译文要适合目标语言的自然口语，并尽量接近原台词时长。",
       },
       {
         role: "user",
-        content: `目标语言：${language}\n请翻译以下对白 JSON：\n${JSON.stringify(payload)}`,
+        content: `${translationMode === "h3-prompt" ? "目标语言：" : "目标语言："}${language}\n请翻译以下${translationMode === "h3-prompt" ? "H3 镜头描述" : "对白"} JSON：\n${JSON.stringify(payload)}`,
       },
     ],
     { shots: [] },
-    { operation: `多语言对白翻译（${language}）`, signal: request.signal },
+    { operation: `${translationMode === "h3-prompt" ? "H3 镜头提示词" : "多语言对白"}翻译（${language}）`, signal: request.signal },
   );
 
   if (!result.usedModel || !Array.isArray(result.data.shots)) {
