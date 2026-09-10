@@ -99,6 +99,17 @@ function readDataUrl(file: File): Promise<string> {
   });
 }
 
+async function readJsonResponse<T>(response: Response, fallback: string): Promise<T> {
+  const text = await response.text();
+  try {
+    const data = JSON.parse(text) as T;
+    return data;
+  } catch {
+    // 线上代理或服务异常时可能返回 HTML，避免把 Unexpected token < 暴露给用户。
+    throw new Error(`${fallback}：服务器返回了无效页面（HTTP ${response.status}），请检查线上服务是否已完成部署`);
+  }
+}
+
 export default function PublicH3Studio() {
   const [provider, setProvider] = useState<VideoProvider>(DEFAULT_VIDEO_PROVIDER);
   const [h3Quality, setH3Quality] = useState<H3Quality>(DEFAULT_H3_QUALITY);
@@ -186,7 +197,7 @@ export default function PublicH3Studio() {
         method: "POST",
         body: form,
       });
-      const data = await response.json();
+      const data = await readJsonResponse<{ ok?: boolean; error?: string; url: string }>(response, "图片上传失败");
       if (!response.ok || !data.ok) throw new Error(data.error || "图片上传失败");
       setImages((prev) => ({ ...prev, [slot]: data.url }));
     } catch (uploadError) {
@@ -213,7 +224,7 @@ export default function PublicH3Studio() {
       const form = new FormData();
       form.append("file", file);
       const response = await fetch("/api/public/h3/upload", { method: "POST", body: form });
-      const data = await response.json();
+      const data = await readJsonResponse<{ ok?: boolean; error?: string; url: string }>(response, "媒体上传失败");
       if (!response.ok || !data.ok) throw new Error(data.error || "媒体上传失败");
       const setter = kind === "video" ? setReferenceVideos : setReferenceAudios;
       setter((previous) => previous.map((url, itemIndex) => itemIndex === index ? data.url : url));
@@ -338,7 +349,13 @@ export default function PublicH3Studio() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ taskId: id }),
     });
-    const data = await response.json();
+    const data = await readJsonResponse<{
+      ok?: boolean;
+      error?: string;
+      status?: string;
+      videoUrl?: string;
+      queue?: QueueStatus | null;
+    }>(response, "查询视频状态失败");
     if (!response.ok || !data.ok) throw new Error(data.error || "查询视频状态失败");
     if (data.status === "failed") {
       throw new Error(data.error || `${providerLabel(taskProvider)} 工作流执行失败`);
@@ -483,7 +500,7 @@ export default function PublicH3Studio() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = await response.json();
+      const data = await readJsonResponse<{ ok?: boolean; error?: string; taskId?: string }>(response, "视频任务提交失败");
       if (!response.ok || !data.ok || !data.taskId) throw new Error(data.error || "视频任务提交失败");
       await monitorTask(data.taskId, startedAt, provider, audioLanguage, prompt.trim());
     } catch (generationError) {
