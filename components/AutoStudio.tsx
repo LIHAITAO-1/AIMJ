@@ -13,6 +13,13 @@ import {
 } from "@/lib/auto-storyboard";
 import type { AutoDLVideoResolution } from "@/lib/autodl-comfyui-types";
 import {
+  DEFAULT_AUTO_AUDIO_LANGUAGES,
+  type AutoAudioVariant,
+  type AutoVoiceAsset,
+  normalizeAutoAudioLanguage,
+  sourceDialogueHash,
+} from "@/lib/auto-audio";
+import {
   normalizeLanguageModel,
   type LanguageModelKey,
 } from "@/lib/language-model-types";
@@ -72,14 +79,8 @@ type Character = {
   referenceImage?: string;
   style?: string;
   imageTask?: PendingImageTask;
-  voiceAsset?: {
-    provider?: string;
-    voiceId?: string;
-    referenceAudioUrl?: string;
-    status?: "processing" | "ready" | "failed";
-    taskId?: string;
-    error?: string;
-  };
+  voiceAsset?: AutoVoiceAsset;
+  voiceAssets?: Record<string, AutoVoiceAsset>;
 };
 
 type Scene = {
@@ -230,6 +231,7 @@ type Shot = {
   audioStatus?: "processing" | "ready" | "failed";
   lipSyncStatus?: "processing" | "ready" | "skipped" | "failed";
   audioError?: string;
+  audioVariants?: Record<string, AutoAudioVariant>;
   // 当前镜头完成后提取的尾帧，用于下一镜头承接。
   lastFrameUrl?: string;
   error: string;
@@ -301,6 +303,7 @@ type StudioProject = {
   autoDownload: boolean;
   inheritPreviousShot: boolean;
   audioProcessingEnabled: boolean;
+  audioLanguage: string;
   visualMode: "live-action" | "anime";
   h3Quality: H3Quality;
   autoDLQuality: AutoDLQuality;
@@ -1079,12 +1082,100 @@ function makeEmptyProject(
     autoDownload: true,
     inheritPreviousShot: false,
     audioProcessingEnabled: false,
+    audioLanguage: "zh-CN",
     visualMode: "live-action",
     h3Quality: DEFAULT_H3_QUALITY,
     autoDLQuality: DEFAULT_AUTO_DL_QUALITY,
     scriptFontSize: DEFAULT_SCRIPT_FONT_SIZE,
     updatedAt: new Date().toISOString(),
   };
+}
+
+function normalizeVoiceAssets(value: unknown): Record<string, AutoVoiceAsset> {
+  if (!value || typeof value !== "object") return {};
+  const result: Record<string, AutoVoiceAsset> = {};
+  for (const [language, raw] of Object.entries(value)) {
+    if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(language)) continue;
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Partial<AutoVoiceAsset>;
+    result[language] = {
+      provider: typeof item.provider === "string" ? item.provider : undefined,
+      voiceId: typeof item.voiceId === "string" ? item.voiceId : undefined,
+      referenceAudioUrl: typeof item.referenceAudioUrl === "string" ? item.referenceAudioUrl : undefined,
+      status: item.status === "processing" || item.status === "ready" || item.status === "failed" ? item.status : undefined,
+      taskId: typeof item.taskId === "string" ? item.taskId : undefined,
+      error: typeof item.error === "string" ? item.error : undefined,
+    };
+  }
+  return result;
+}
+
+function normalizeAudioVariants(item: Partial<Shot>): Record<string, AutoAudioVariant> {
+  const result: Record<string, AutoAudioVariant> = {};
+  if (item.audioVariants && typeof item.audioVariants === "object") {
+    for (const [language, raw] of Object.entries(item.audioVariants)) {
+      if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(language)) continue;
+      if (!raw || typeof raw !== "object") continue;
+      const variant = raw as Partial<AutoAudioVariant>;
+      const translatedSegments = Array.isArray(variant.translatedSegments)
+        ? variant.translatedSegments.filter((segment) =>
+            Boolean(segment && typeof segment.characterName === "string" && typeof segment.text === "string"),
+          ).map((segment) => ({
+            characterName: segment.characterName,
+            text: segment.text,
+            startSec: Number(segment.startSec) || 0,
+            endSec: Number(segment.endSec) || 0,
+          }))
+        : undefined;
+      result[language] = {
+        language,
+        translatedSegments,
+        audioUrl: typeof variant.audioUrl === "string" ? variant.audioUrl : undefined,
+        audioTaskId: typeof variant.audioTaskId === "string" ? variant.audioTaskId : undefined,
+        audioStatus: variant.audioStatus === "processing" || variant.audioStatus === "ready" || variant.audioStatus === "failed" ? variant.audioStatus : undefined,
+        finalVideoUrl: typeof variant.finalVideoUrl === "string" ? variant.finalVideoUrl : undefined,
+        sourceVideoUrl: typeof variant.sourceVideoUrl === "string" ? variant.sourceVideoUrl : undefined,
+        lipSyncStatus: variant.lipSyncStatus === "processing" || variant.lipSyncStatus === "ready" || variant.lipSyncStatus === "skipped" || variant.lipSyncStatus === "failed" ? variant.lipSyncStatus : undefined,
+        audioError: typeof variant.audioError === "string" ? variant.audioError : undefined,
+        sourceDialogueHash: typeof variant.sourceDialogueHash === "string" ? variant.sourceDialogueHash : undefined,
+      };
+    }
+  }
+  if (!result["zh-CN"] && (item.audioUrl || item.finalVideoUrl || item.audioTaskId)) {
+    result["zh-CN"] = {
+      language: "zh-CN",
+      translatedSegments: item.dialogueSegments,
+      audioUrl: typeof item.audioUrl === "string" ? item.audioUrl : undefined,
+      audioTaskId: typeof item.audioTaskId === "string" ? item.audioTaskId : undefined,
+      audioStatus: item.audioStatus,
+      finalVideoUrl: typeof item.finalVideoUrl === "string" ? item.finalVideoUrl : undefined,
+      sourceVideoUrl: typeof item.videoUrl === "string" ? item.videoUrl : undefined,
+      lipSyncStatus: item.lipSyncStatus,
+      audioError: typeof item.audioError === "string" ? item.audioError : undefined,
+    };
+  }
+  return result;
+}
+
+function audioVariantFor(shot: Shot, language: string): AutoAudioVariant | undefined {
+  return shot.audioVariants?.[language]
+    || (language === "zh-CN" && (shot.audioUrl || shot.finalVideoUrl)
+      ? {
+          language,
+          audioUrl: shot.audioUrl,
+          finalVideoUrl: shot.finalVideoUrl,
+          audioStatus: shot.audioStatus,
+          lipSyncStatus: shot.lipSyncStatus,
+          audioError: shot.audioError,
+          audioTaskId: shot.audioTaskId,
+          sourceVideoUrl: shot.videoUrl,
+        }
+      : undefined);
+}
+
+function audioVideoUrlFor(shot: Shot, language: string): string {
+  const variant = audioVariantFor(shot, language);
+  return variant?.finalVideoUrl || (language === "zh-CN" ? shot.finalVideoUrl : "") || shot.videoUrl;
 }
 
 function normalizedSceneKey(value: string): string {
@@ -1211,6 +1302,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
           voiceAsset: item.voiceAsset && typeof item.voiceAsset === "object"
             ? item.voiceAsset
             : undefined,
+          voiceAssets: normalizeVoiceAssets(item.voiceAssets),
         } as Character;
       })
     : [];
@@ -1306,6 +1398,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
               ? item.lipSyncStatus
               : undefined,
           audioError: typeof item.audioError === "string" ? item.audioError : undefined,
+          audioVariants: normalizeAudioVariants(item),
           lastFrameUrl: typeof item.lastFrameUrl === "string" ? item.lastFrameUrl : undefined,
           taskId: typeof item.taskId === "string" ? item.taskId : undefined,
           provider:
@@ -1352,6 +1445,7 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
     audioProcessingEnabled: source.audioProcessingEnabled === true,
+    audioLanguage: normalizeAutoAudioLanguage(source.audioLanguage),
     visualMode: source.visualMode === "anime" ? "anime" : "live-action",
     h3Quality:
       source.h3Quality === "high" || source.h3Quality === "standard"
@@ -1434,6 +1528,9 @@ export default function AutoStudio() {
   const [autoDownload, setAutoDownload] = useState(true);
   const [inheritPreviousShot, setInheritPreviousShot] = useState(false);
   const [audioProcessingEnabled, setAudioProcessingEnabled] = useState(false);
+  const [audioLanguage, setAudioLanguage] = useState("zh-CN");
+  const [audioLanguages, setAudioLanguages] = useState(DEFAULT_AUTO_AUDIO_LANGUAGES);
+  const [audioBatchRunning, setAudioBatchRunning] = useState(false);
   const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
   const [h3Quality, setH3Quality] = useState<H3Quality>(DEFAULT_H3_QUALITY);
   const [autoDLQuality, setAutoDLQuality] =
@@ -1479,6 +1576,7 @@ export default function AutoStudio() {
   const activeH3Tasks = useRef(new Set<string>());
   const audioFinalizing = useRef(new Set<string>());
   const audioProcessingEnabledRef = useRef(audioProcessingEnabled);
+  const audioLanguageRef = useRef(audioLanguage);
   const finalizeShotAudioRef = useRef<
     ((projectId: string, shot: Shot, videoUrl: string) => Promise<string>) | null
   >(null);
@@ -1519,9 +1617,9 @@ export default function AutoStudio() {
 
   const assistantProjectSnapshot = useMemo(() => ({
     id: activeProjectId, title, script, characters, scenes, props, shots, model,
-    languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled,
+    languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled, audioLanguage,
     visualMode, h3Quality, autoDLQuality, scriptFontSize,
-  }), [activeProjectId, title, script, characters, scenes, props, shots, model, languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled, visualMode, h3Quality, autoDLQuality, scriptFontSize]);
+  }), [activeProjectId, title, script, characters, scenes, props, shots, model, languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled, audioLanguage, visualMode, h3Quality, autoDLQuality, scriptFontSize]);
 
   useEffect(() => {
     if (!workspaceKey || !activeProjectId) return;
@@ -1702,6 +1800,23 @@ export default function AutoStudio() {
     audioProcessingEnabledRef.current = audioProcessingEnabled;
   }, [audioProcessingEnabled]);
 
+  useEffect(() => {
+    audioLanguageRef.current = audioLanguage;
+  }, [audioLanguage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/auto/audio/languages", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => {
+        if (!cancelled && Array.isArray(data.languages) && data.languages.length) {
+          setAudioLanguages(data.languages);
+        }
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+
   function activateProject(projectId: string) {
     activeProjectIdRef.current = projectId;
     setActiveProjectId(projectId);
@@ -1778,6 +1893,7 @@ export default function AutoStudio() {
           hasContinuitySetting ? activeProject.inheritPreviousShot : false,
         );
         setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
+        setAudioLanguage(normalizeAutoAudioLanguage(activeProject.audioLanguage));
         setVisualMode(activeProject.visualMode);
         setH3Quality(activeProject.h3Quality);
         setAutoDLQuality(activeProject.autoDLQuality);
@@ -1858,6 +1974,7 @@ export default function AutoStudio() {
           setAutoDownload(activeProject.autoDownload);
           setInheritPreviousShot(activeProject.inheritPreviousShot);
           setAudioProcessingEnabled(activeProject.audioProcessingEnabled);
+          setAudioLanguage(normalizeAutoAudioLanguage(activeProject.audioLanguage));
           setVisualMode(activeProject.visualMode);
           setH3Quality(activeProject.h3Quality);
           setAutoDLQuality(activeProject.autoDLQuality);
@@ -1900,6 +2017,7 @@ export default function AutoStudio() {
               autoDownload,
               inheritPreviousShot,
               audioProcessingEnabled,
+              audioLanguage,
               visualMode,
               h3Quality,
               autoDLQuality,
@@ -1938,6 +2056,7 @@ export default function AutoStudio() {
     autoDownload,
     inheritPreviousShot,
     audioProcessingEnabled,
+    audioLanguage,
     visualMode,
     h3Quality,
     autoDLQuality,
@@ -2992,6 +3111,29 @@ export default function AutoStudio() {
     return projects.find((project) => project.id === projectId)?.shots || [];
   }
 
+  function patchShotAudioVariant(
+    projectId: string,
+    shotId: string,
+    language: string,
+    patch: Partial<AutoAudioVariant>,
+  ) {
+    const current = projectShotsFor(projectId).find((item) => item.id === shotId);
+    const currentVariant = audioVariantFor(current || ({ id: shotId } as Shot), language);
+    const nextVariant: AutoAudioVariant = { ...(currentVariant || {}), ...patch, language };
+    const variants = { ...(current?.audioVariants || {}), [language]: nextVariant };
+    const legacy = language === "zh-CN"
+      ? {
+          audioUrl: nextVariant.audioUrl,
+          audioTaskId: nextVariant.audioTaskId,
+          audioStatus: nextVariant.audioStatus,
+          finalVideoUrl: nextVariant.finalVideoUrl,
+          lipSyncStatus: nextVariant.lipSyncStatus,
+          audioError: nextVariant.audioError,
+        }
+      : {};
+    updateProjectShot(projectId, shotId, { audioVariants: variants, ...legacy });
+  }
+
   function previousShotFor(projectId: string, shot: Shot): Shot | undefined {
     return projectShotsFor(projectId)
       .filter((item) => item.sceneNo === shot.sceneNo && item.number < shot.number)
@@ -3144,7 +3286,7 @@ export default function AutoStudio() {
     }
   }
 
-  async function finalizeShotAudioWithCharacters(projectId: string, shot: Shot, videoUrl: string) {
+  async function legacyFinalizeShotAudioWithCharacters(projectId: string, shot: Shot, videoUrl: string) {
     if (!audioProcessingEnabledRef.current) return videoUrl;
     const segments = shot.dialogueSegments?.length
       ? shot.dialogueSegments
@@ -3185,11 +3327,11 @@ export default function AutoStudio() {
         if (!audioUrl) throw new Error("TTS 未返回音频任务或音频地址");
         audioUrls.push(audioUrl);
         if (character && !voiceAsset?.referenceAudioUrl && !voiceAsset?.voiceId) {
-          const nextVoiceAsset = {
+          const nextVoiceAsset: AutoVoiceAsset = {
             provider: "auto-tts",
             referenceAudioUrl: audioUrl,
             status: "ready",
-          } as Character["voiceAsset"];
+          };
           voiceAssets.set(character.id, nextVoiceAsset);
           // 先更新引用再更新 React 状态，保证同一批次的下一镜立即复用新音色。
           charactersRef.current = charactersRef.current.map((item) =>
@@ -3220,6 +3362,260 @@ export default function AutoStudio() {
     }
   }
 
+  function dialogueSegmentsForShot(shot: Shot): AutoDialogueSegment[] {
+    if (shot.dialogueSegments?.length) return shot.dialogueSegments;
+    const text = extractShotDialogue(shot.story);
+    return text ? [{ characterName: "", text, startSec: 0, endSec: Math.max(1, shot.duration) }] : [];
+  }
+
+  async function translateAudioShots(language: string, targetShots: Shot[]): Promise<Map<string, AutoDialogueSegment[]>> {
+    const source = targetShots.map((shot) => ({
+      shotId: shot.id,
+      segments: dialogueSegmentsForShot(shot).map((segment, index) => ({
+        id: `${shot.id}-${index}`,
+        characterName: segment.characterName,
+        text: segment.text,
+        startSec: segment.startSec,
+        endSec: segment.endSec,
+      })),
+    })).filter((shot) => shot.segments.length > 0);
+    const result = new Map<string, AutoDialogueSegment[]>();
+    if (!source.length) return result;
+    if (language.toLowerCase() === "zh-cn") {
+      targetShots.forEach((shot) => result.set(shot.id, dialogueSegmentsForShot(shot)));
+      return result;
+    }
+    const response = await fetch("/api/auto/audio/translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language, languageModel, shots: source }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok || !Array.isArray(data.shots)) {
+      throw new Error(data.error || "对白翻译失败");
+    }
+    const sourceMap = new Map(source.map((shot) => [shot.shotId, shot]));
+    for (const translatedShot of data.shots) {
+      const originalShot = sourceMap.get(translatedShot.shotId);
+      if (!originalShot || !Array.isArray(translatedShot.segments)) continue;
+      const originalSegments = new Map(originalShot.segments.map((segment) => [segment.id, segment]));
+      const translated = translatedShot.segments.map((segment: { id?: string; text?: string }) => {
+        const original = segment.id ? originalSegments.get(segment.id) : undefined;
+        return original && typeof segment.text === "string" && segment.text.trim()
+          ? {
+              characterName: original.characterName,
+              text: segment.text.trim(),
+              startSec: Number(original.startSec) || 0,
+              endSec: Number(original.endSec) || 0,
+            }
+          : null;
+      }).filter((segment: AutoDialogueSegment | null): segment is AutoDialogueSegment => Boolean(segment));
+      if (translated.length === originalShot.segments.length) result.set(translatedShot.shotId, translated);
+    }
+    if (result.size !== source.length) throw new Error("翻译结果缺少部分镜头，请重试");
+    return result;
+  }
+
+  async function finishShotAudioVariant(
+    projectId: string,
+    shot: Shot,
+    videoUrl: string,
+    audioUrl: string,
+    language: string,
+  ): Promise<string> {
+    patchShotAudioVariant(projectId, shot.id, language, {
+      audioUrl,
+      audioTaskId: undefined,
+      audioStatus: "ready",
+      audioError: "",
+      sourceVideoUrl: videoUrl,
+    });
+    const lipSyncResponse = await fetch("/api/auto/video/lipsync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ videoUrl, audioUrl }),
+    });
+    const lipSyncData = await lipSyncResponse.json().catch(() => ({}));
+    let finalVideoUrl = "";
+    let lipSyncReady = false;
+    if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "ready" && typeof lipSyncData.videoUrl === "string") {
+      finalVideoUrl = String(lipSyncData.videoUrl);
+      lipSyncReady = true;
+    } else if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "queued" && typeof lipSyncData.taskId === "string") {
+      patchShotAudioVariant(projectId, shot.id, language, { lipSyncStatus: "processing" });
+      try {
+        finalVideoUrl = await pollAutoLipSync(String(lipSyncData.taskId));
+        lipSyncReady = true;
+      } catch (error) {
+        if (error instanceof Error && error.message === "AUDIO_POLL_TIMEOUT") {
+          patchShotAudioVariant(projectId, shot.id, language, { lipSyncStatus: "processing", audioError: "口型同步任务仍在后台处理，可稍后刷新页面继续" });
+          return videoUrl;
+        }
+        patchShotAudioVariant(projectId, shot.id, language, { lipSyncStatus: "failed", audioError: error instanceof Error ? error.message : "口型同步失败" });
+      }
+    }
+    if (!finalVideoUrl) {
+      patchShotAudioVariant(projectId, shot.id, language, { lipSyncStatus: "skipped" });
+      const mixResponse = await fetch("/api/auto/audio/mix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ videoUrl, audioUrl }),
+      });
+      const mixData = await mixResponse.json().catch(() => ({}));
+      if (!mixResponse.ok || !mixData.ok || typeof mixData.videoUrl !== "string") throw new Error(mixData.error || "音频合成失败");
+      finalVideoUrl = String(mixData.videoUrl);
+    }
+    patchShotAudioVariant(projectId, shot.id, language, {
+      finalVideoUrl,
+      lipSyncStatus: lipSyncReady ? "ready" : "skipped",
+      sourceVideoUrl: videoUrl,
+    });
+    if (isCurrentProject(projectId)) setNotice(lipSyncReady ? "视频已完成配音和口型同步" : "视频已合成对白音频，口型同步未完成");
+    return finalVideoUrl;
+  }
+
+  async function finalizeShotAudioWithCharacters(
+    projectId: string,
+    shot: Shot,
+    videoUrl: string,
+    language = audioLanguageRef.current,
+    providedSegments?: AutoDialogueSegment[],
+  ) {
+    const targetLanguage = normalizeAutoAudioLanguage(language);
+    const sourceSegments = dialogueSegmentsForShot(shot);
+    if (!sourceSegments.length) return videoUrl;
+    const hash = sourceDialogueHash(sourceSegments);
+    const existing = audioVariantFor(shot, targetLanguage);
+    if (existing?.sourceDialogueHash === hash && existing.sourceVideoUrl === videoUrl && existing.finalVideoUrl) return existing.finalVideoUrl;
+    const key = `${videoTaskKey(projectId, shot.id)}:${targetLanguage}`;
+    if (audioFinalizing.current.has(key)) return existing?.finalVideoUrl || videoUrl;
+    audioFinalizing.current.add(key);
+    patchShotAudioVariant(projectId, shot.id, targetLanguage, {
+      sourceDialogueHash: hash,
+      translatedSegments: providedSegments || existing?.translatedSegments,
+      audioStatus: "processing",
+      audioTaskId: undefined,
+      audioError: "",
+      finalVideoUrl: undefined,
+      lipSyncStatus: undefined,
+    });
+    try {
+      const translatedSegments = providedSegments
+        || (existing?.sourceDialogueHash === hash ? existing.translatedSegments : undefined)
+        || (await translateAudioShots(targetLanguage, [shot])).get(shot.id)
+        || sourceSegments;
+      patchShotAudioVariant(projectId, shot.id, targetLanguage, { translatedSegments, sourceDialogueHash: hash });
+      if (existing?.sourceDialogueHash === hash && existing.audioUrl) {
+        return await finishShotAudioVariant(projectId, shot, videoUrl, existing.audioUrl, targetLanguage);
+      }
+
+      const audioUrls: string[] = [];
+      const voiceAssets = new Map<string, AutoVoiceAsset | undefined>();
+      for (const segment of translatedSegments) {
+        const character = charactersRef.current.find((item) =>
+          item.name === segment.characterName
+          || (segment.characterName && segment.characterName.includes(item.name))
+          || (segment.characterName && item.name.includes(segment.characterName)),
+        );
+        const voiceAsset = character
+          ? voiceAssets.get(character.id) || character.voiceAssets?.[targetLanguage] || (targetLanguage === "zh-CN" ? character.voiceAsset : undefined)
+          : undefined;
+        if (targetLanguage !== "zh-CN" && segment.characterName.trim() && !voiceAsset?.voiceId?.trim() && !voiceAsset?.referenceAudioUrl?.trim()) {
+          throw new Error(`角色“${segment.characterName}”尚未配置 ${targetLanguage} 音色，请先在角色设置中填写 Voice ID 或上传参考音频`);
+        }
+        const response = await fetch("/api/auto/audio/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: segment.text,
+            language: targetLanguage,
+            characterId: character?.id,
+            voiceId: voiceAsset?.voiceId,
+            referenceAudioUrl: voiceAsset?.referenceAudioUrl,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok) throw new Error(data.error || "TTS 配音失败");
+        let audioUrl = typeof data.audioUrl === "string" ? data.audioUrl : "";
+        if (!audioUrl && data.status === "queued" && typeof data.taskId === "string") {
+          patchShotAudioVariant(projectId, shot.id, targetLanguage, { audioTaskId: data.taskId, audioStatus: "processing" });
+          audioUrl = await pollAutoAudio(data.taskId);
+        }
+        if (!audioUrl) throw new Error("TTS 未返回音频任务或音频地址");
+        audioUrls.push(audioUrl);
+        if (character && !voiceAsset?.referenceAudioUrl && !voiceAsset?.voiceId) {
+          const nextVoiceAsset: AutoVoiceAsset = { provider: "auto-tts", referenceAudioUrl: audioUrl, status: "ready" };
+          voiceAssets.set(character.id, nextVoiceAsset);
+          charactersRef.current = charactersRef.current.map((item) => item.id === character.id
+            ? { ...item, voiceAssets: { ...(item.voiceAssets || {}), [targetLanguage]: nextVoiceAsset }, ...(targetLanguage === "zh-CN" ? { voiceAsset: nextVoiceAsset } : {}) }
+            : item);
+          updateCharacterVoice(projectId, character.id, nextVoiceAsset, targetLanguage);
+        }
+      }
+      let composedAudio = audioUrls[0];
+      if (audioUrls.length > 1) {
+        const composeResponse = await fetch("/api/auto/audio/compose", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ audioUrls }),
+        });
+        const composeData = await composeResponse.json().catch(() => ({}));
+        if (!composeResponse.ok || !composeData.ok || typeof composeData.audioUrl !== "string") throw new Error(composeData.error || "多角色音频拼接失败");
+        composedAudio = composeData.audioUrl;
+      }
+      return await finishShotAudioVariant(projectId, shot, videoUrl, composedAudio, targetLanguage);
+    } catch (audioError) {
+      const message = audioError instanceof Error ? audioError.message : "音频处理失败";
+      patchShotAudioVariant(projectId, shot.id, targetLanguage, { audioStatus: "failed", lipSyncStatus: "failed", audioError: message });
+      if (isCurrentProject(projectId)) setNotice(`视频已生成，但配音处理失败：${message}`);
+      return videoUrl;
+    } finally {
+      audioFinalizing.current.delete(key);
+    }
+  }
+
+  async function resumeShotAudioForLanguage(projectId: string, shot: Shot, language: string) {
+    const variant = audioVariantFor(shot, language);
+    const taskId = variant?.audioTaskId || (language === "zh-CN" ? shot.audioTaskId : undefined);
+    if (!taskId || !shot.videoUrl) return;
+    const key = `${videoTaskKey(projectId, shot.id)}:${language}`;
+    if (audioFinalizing.current.has(key)) return;
+    audioFinalizing.current.add(key);
+    try {
+      const audioUrl = await pollAutoAudio(taskId);
+      await finishShotAudioVariant(projectId, shot, shot.videoUrl, audioUrl, language);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "TTS 任务查询失败";
+      patchShotAudioVariant(projectId, shot.id, language, { audioStatus: message === "AUDIO_POLL_TIMEOUT" ? "processing" : "failed", audioError: message });
+    } finally {
+      audioFinalizing.current.delete(key);
+    }
+  }
+
+  async function generateAudioForLanguage(language = audioLanguageRef.current) {
+    if (audioBatchRunning) return;
+    const projectId = activeProjectIdRef.current;
+    const targets = projectShotsFor(projectId).filter((shot) => shot.status === "ready" && shot.videoUrl && dialogueSegmentsForShot(shot).length);
+    if (!targets.length) {
+      setNotice("没有可生成配音的已完成分镜");
+      return;
+    }
+    setAudioBatchRunning(true);
+    setAudioProcessingEnabled(true);
+    audioProcessingEnabledRef.current = true;
+    try {
+      const translations = await translateAudioShots(language, targets);
+      for (const shot of targets) {
+        await finalizeShotAudioWithCharacters(projectId, shot, shot.videoUrl, language, translations.get(shot.id));
+      }
+      setNotice(`已完成 ${language} 配音版本生成`);
+    } catch (audioError) {
+      setNotice(audioError instanceof Error ? audioError.message : "多语言配音失败");
+    } finally {
+      setAudioBatchRunning(false);
+    }
+  }
+
   finalizeShotAudioRef.current = finalizeShotAudioWithCharacters;
 
   useEffect(() => {
@@ -3229,9 +3625,16 @@ export default function AutoStudio() {
     // 页面刷新后，已提交的 TTS 任务继续查询；没有任务记录的镜头才重新提交。
     shots.forEach((shot) => {
       if (shot.status !== "ready" || !shot.videoUrl) return;
-      if (shot.audioTaskId && shot.audioStatus === "processing") {
-        void resumeShotAudio(activeProjectIdRef.current, shot);
-      } else if (audioProcessingEnabled && !shot.audioStatus && extractShotDialogue(shot.story)) {
+      const pendingLanguages = Object.entries(shot.audioVariants || {})
+        .filter(([, variant]) => variant.audioTaskId && variant.audioStatus === "processing")
+        .map(([language]) => language);
+      if (shot.audioTaskId && shot.audioStatus === "processing" && !pendingLanguages.includes("zh-CN")) {
+        pendingLanguages.push("zh-CN");
+      }
+      pendingLanguages.forEach((language) => {
+        void resumeShotAudioForLanguage(activeProjectIdRef.current, shot, language);
+      });
+      if (audioProcessingEnabled && audioLanguageRef.current === "zh-CN" && !pendingLanguages.length && !audioVariantFor(shot, "zh-CN")?.audioStatus && extractShotDialogue(shot.story)) {
         void finalizeShotAudioRef.current?.(activeProjectIdRef.current, shot, shot.videoUrl);
       }
     });
@@ -3882,6 +4285,13 @@ export default function AutoStudio() {
       audioStatus: undefined,
       lipSyncStatus: undefined,
       audioError: undefined,
+      audioVariants: Object.fromEntries(Object.entries(shot.audioVariants || {}).map(([language, variant]) => [language, {
+        ...variant,
+        finalVideoUrl: undefined,
+        sourceVideoUrl: undefined,
+        lipSyncStatus: undefined,
+        audioError: undefined,
+      }])),
       lastFrameUrl: undefined,
       error: "",
       taskId: undefined,
@@ -3905,6 +4315,13 @@ export default function AutoStudio() {
           audioStatus: undefined,
           lipSyncStatus: undefined,
           audioError: undefined,
+          audioVariants: Object.fromEntries(Object.entries(shot.audioVariants || {}).map(([language, variant]) => [language, {
+            ...variant,
+            finalVideoUrl: undefined,
+            sourceVideoUrl: undefined,
+            lipSyncStatus: undefined,
+            audioError: undefined,
+          }])),
           lastFrameUrl: undefined,
           error: "",
           taskId: undefined,
@@ -3923,7 +4340,7 @@ export default function AutoStudio() {
   async function downloadAll() {
     if (downloadAllRunningRef.current) return;
     const targets = shots.filter(
-      (shot) => shot.status === "ready" && (shot.finalVideoUrl || shot.videoUrl),
+      (shot) => shot.status === "ready" && Boolean(audioVideoUrlFor(shot, audioLanguage)),
     );
     if (!targets.length) {
       setNotice("当前没有可下载的视频");
@@ -3934,7 +4351,7 @@ export default function AutoStudio() {
     try {
       // 逐个下载，避免同时读取多个大视频导致浏览器阻止或内存暴涨。
       for (const shot of targets) {
-        await downloadUrl(shot.finalVideoUrl || shot.videoUrl, getShotFilename(shot));
+        await downloadUrl(audioVideoUrlFor(shot, audioLanguage), getShotFilename(shot));
       }
       setNotice(`已开始下载 ${targets.length} 个视频`);
     } finally {
@@ -4014,17 +4431,23 @@ export default function AutoStudio() {
     );
   }
 
-  function updateCharacterVoice(projectId: string, id: string, voiceAsset: Character["voiceAsset"]) {
+  function updateCharacterVoice(projectId: string, id: string, voiceAsset: AutoVoiceAsset, language = "zh-CN") {
     setProjects((current) => current.map((project) => project.id === projectId
       ? {
           ...project,
-          characters: project.characters.map((item) => item.id === id ? { ...item, voiceAsset } : item),
+          characters: project.characters.map((item) => item.id === id
+            ? { ...item, voiceAssets: { ...(item.voiceAssets || {}), [language]: voiceAsset }, ...(language === "zh-CN" ? { voiceAsset } : {}) }
+            : item),
           updatedAt: new Date().toISOString(),
         }
       : project));
     if (!isCurrentProject(projectId)) return;
-    setCharacters((current) => current.map((item) => item.id === id ? { ...item, voiceAsset } : item));
-    setSelectedCharacter((item) => item && item.id === id ? { ...item, voiceAsset } : item);
+    setCharacters((current) => current.map((item) => item.id === id
+      ? { ...item, voiceAssets: { ...(item.voiceAssets || {}), [language]: voiceAsset }, ...(language === "zh-CN" ? { voiceAsset } : {}) }
+      : item));
+    setSelectedCharacter((item) => item && item.id === id
+      ? { ...item, voiceAssets: { ...(item.voiceAssets || {}), [language]: voiceAsset }, ...(language === "zh-CN" ? { voiceAsset } : {}) }
+      : item);
   }
 
   function updateSceneImage(projectId: string, id: string, image: string) {
@@ -4212,6 +4635,22 @@ export default function AutoStudio() {
     setProjects((current) => current.map((project) => project.id === activeProjectId ? { ...project, characters: project.characters.filter((item) => item.id !== characterId), shots: project.shots.map((shot) => ({ ...shot, characterIds: shot.characterIds.filter((id) => id !== characterId) })), updatedAt: new Date().toISOString() } : project));
     setCharacters((current) => current.filter((item) => item.id !== characterId));
     setShots((current) => current.map((shot) => ({ ...shot, characterIds: shot.characterIds.filter((id) => id !== characterId) })));
+  }
+
+  async function uploadCharacterVoice(characterId: string, file: File, language = audioLanguage) {
+    if (!file.type.startsWith("audio/") || file.size > 20 * 1024 * 1024) {
+      setError("参考音频必须是音频文件且不超过 20 MiB");
+      return;
+    }
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const url = await persistAutoDataUrl(dataUrl, `voice-${characterId}-${language}-${file.name}`);
+      const voiceAsset: AutoVoiceAsset = { provider: "zealman", referenceAudioUrl: url, status: "ready" };
+      updateCharacterVoice(activeProjectIdRef.current, characterId, voiceAsset, language);
+      setNotice(`已更新${language}角色参考音频`);
+    } catch (voiceError) {
+      setError(voiceError instanceof Error ? voiceError.message : "参考音频上传失败");
+    }
   }
 
   function deleteProp(propId: string, skipConfirm = false) {
@@ -4765,6 +5204,7 @@ export default function AutoStudio() {
     setAutoDownload(project.autoDownload);
     setInheritPreviousShot(project.inheritPreviousShot ?? false);
     setAudioProcessingEnabled(project.audioProcessingEnabled ?? false);
+    setAudioLanguage(normalizeAutoAudioLanguage(project.audioLanguage));
     setVisualMode(project.visualMode ?? "live-action");
     setH3Quality(project.h3Quality ?? DEFAULT_H3_QUALITY);
     setAutoDLQuality(project.autoDLQuality ?? DEFAULT_AUTO_DL_QUALITY);
@@ -4785,6 +5225,7 @@ export default function AutoStudio() {
           ? {
               ...item,
               title,
+              sourceScript,
               script,
               characters,
               scenes,
@@ -4796,6 +5237,7 @@ export default function AutoStudio() {
               autoDownload,
               inheritPreviousShot,
               audioProcessingEnabled,
+              audioLanguage,
               visualMode,
               h3Quality,
               autoDLQuality,
@@ -4818,7 +5260,6 @@ export default function AutoStudio() {
           ? {
               ...item,
               title,
-              sourceScript,
               script,
               characters,
               scenes,
@@ -5582,6 +6023,26 @@ export default function AutoStudio() {
                   <i />
                 </button>
               </label>
+              <label className="auto-inline-select">
+                <span>配音语言</span>
+                <select
+                  aria-label="配音语言"
+                  value={audioLanguage}
+                  onChange={(event) => setAudioLanguage(normalizeAutoAudioLanguage(event.target.value))}
+                >
+                  {audioLanguages.map((language) => (
+                    <option key={language.code} value={language.code}>{language.label}</option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="auto-outline-button"
+                disabled={audioBatchRunning || Boolean(batchAction) || hasPendingVideoTask}
+                onClick={() => void generateAudioForLanguage(audioLanguage)}
+              >
+                {audioBatchRunning ? "配音生成中..." : "生成当前语言配音"}
+              </button>
               <div className="auto-queue-summary">
                 <span className="status-dot" />{" "}
                 {activeCount ? `${activeCount} 个任务正在排队` : "队列空闲"}
@@ -5611,6 +6072,11 @@ export default function AutoStudio() {
                     const cast = shot.characterIds
                       .map((id) => characterMap.get(id))
                       .filter(Boolean) as Character[];
+                    const audioVariant = audioVariantFor(shot, audioLanguage);
+                    const resultVideoUrl = audioVideoUrlFor(shot, audioLanguage);
+                    const audioStatus = audioVariant?.audioStatus || (audioLanguage === "zh-CN" ? shot.audioStatus : undefined);
+                    const lipSyncStatus = audioVariant?.lipSyncStatus || (audioLanguage === "zh-CN" ? shot.lipSyncStatus : undefined);
+                    const audioError = audioVariant?.audioError || (audioLanguage === "zh-CN" ? shot.audioError : undefined);
                     return (
                       <tr key={shot.id}>
                         <td className="col-number">
@@ -5782,20 +6248,20 @@ export default function AutoStudio() {
                         </td>
                         <td className="col-result">
                           <div className={`result-box is-${shot.status}`}>
-                            {shot.status === "ready" && (shot.finalVideoUrl || shot.videoUrl) ? (
+                            {shot.status === "ready" && resultVideoUrl ? (
                               <>
                                 <div className="result-media">
-                                  <LoadingVideo src={shot.finalVideoUrl || shot.videoUrl} />
-                                  {shot.audioStatus === "processing" && <small>对白配音处理中...</small>}
-                                  {shot.audioStatus === "ready" && shot.lipSyncStatus === "ready" && <small>已配音并完成口型同步</small>}
-                                  {shot.audioStatus === "ready" && shot.lipSyncStatus === "skipped" && <small>已合成对白音频，未配置口型同步</small>}
-                                  {shot.audioStatus === "failed" && <small title={shot.audioError}>配音失败：{shot.audioError}</small>}
+                                  <LoadingVideo src={resultVideoUrl} />
+                                  {audioStatus === "processing" && <small>对白配音处理中...</small>}
+                                  {audioStatus === "ready" && lipSyncStatus === "ready" && <small>已配音并完成口型同步</small>}
+                                  {audioStatus === "ready" && lipSyncStatus === "skipped" && <small>已合成对白音频，未配置口型同步</small>}
+                                  {audioStatus === "failed" && <small title={audioError}>配音失败：{audioError}</small>}
                                   <div className="result-actions">
                                     <button
                                       type="button"
                                       onClick={() =>
                                         downloadUrl(
-                                          shot.finalVideoUrl || shot.videoUrl,
+                                          resultVideoUrl,
                                           `${title}-${shot.sceneNo}-${getSceneIndex(shot)}.mp4`,
                                         )
                                       }
@@ -6523,6 +6989,39 @@ export default function AutoStudio() {
                   <option value="group">群像</option>
                 </select>
               </label>
+              <div className="voice-settings">
+                <label>
+                  配音语言
+                  <select value={audioLanguage} onChange={(event) => setAudioLanguage(normalizeAutoAudioLanguage(event.target.value))}>
+                    {audioLanguages.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
+                  </select>
+                </label>
+                <label>
+                  Voice ID（可选）
+                  <input
+                    value={selectedCharacter.voiceAssets?.[audioLanguage]?.voiceId || (audioLanguage === "zh-CN" ? selectedCharacter.voiceAsset?.voiceId : "") || ""}
+                    placeholder="输入服务中的声音 ID"
+                    onChange={(event) => {
+                      const current = selectedCharacter.voiceAssets?.[audioLanguage] || {};
+                      setSelectedCharacter({
+                        ...selectedCharacter,
+                        voiceAssets: { ...(selectedCharacter.voiceAssets || {}), [audioLanguage]: { ...current, provider: current.provider || "zealman", voiceId: event.target.value } },
+                      });
+                    }}
+                  />
+                </label>
+                <label className="drawer-image-field">
+                  <span>参考音频（可选）</span>
+                  <input type="file" accept="audio/*" onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void uploadCharacterVoice(selectedCharacter.id, file, audioLanguage);
+                  }} />
+                  <small>{selectedCharacter.voiceAssets?.[audioLanguage]?.referenceAudioUrl ? "已配置该语言参考音频" : "上传该语言的角色参考音频"}</small>
+                </label>
+                {selectedCharacter.voiceAssets?.[audioLanguage]?.referenceAudioUrl && (
+                  <audio controls src={selectedCharacter.voiceAssets[audioLanguage].referenceAudioUrl} />
+                )}
+              </div>
               <div className="drawer-ai-actions">
                 <button
                   type="button"

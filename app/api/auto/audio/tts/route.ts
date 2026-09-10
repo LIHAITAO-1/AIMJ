@@ -1,6 +1,7 @@
 import { put } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
 import { isZealmanConfigured, submitZealmanTtsWorkflow } from "@/lib/minimax-h3-zealman";
+import { isAutoAudioLanguageCode } from "@/lib/auto-audio";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +56,10 @@ export async function POST(request: NextRequest) {
   const text = body.text?.trim() || "";
   if (!text) return NextResponse.json({ ok: false, error: "缺少配音文本" }, { status: 400 });
   if (text.length > 5000) return NextResponse.json({ ok: false, error: "配音文本不能超过 5000 字" }, { status: 413 });
+  const language = body.language?.trim() || "zh-CN";
+  if (!isAutoAudioLanguageCode(language)) {
+    return NextResponse.json({ ok: false, error: "语言代码无效" }, { status: 400 });
+  }
 
   const endpoint = configured("AUTO_TTS_API_URL");
   const apiKey = configured("AUTO_TTS_API_KEY");
@@ -65,11 +70,12 @@ export async function POST(request: NextRequest) {
       // 直接提交 5090 上的 FishAudio S2 TTS 工作流，任务 ID 交给前端持久化并轮询。
       const result = await submitZealmanTtsWorkflow({
         text,
+        language,
         voiceId: body.voiceId?.trim(),
         referenceAudioUrl: body.referenceAudioUrl?.trim(),
       });
       if (!result.taskId) throw new Error(result.error || "5090 TTS 工作流未返回任务 ID");
-      return NextResponse.json({ ok: true, status: "queued", taskId: result.taskId, referenceSupported: result.referenceSupported !== false, characterId: body.characterId });
+      return NextResponse.json({ ok: true, status: "queued", taskId: result.taskId, referenceSupported: result.referenceSupported !== false, characterId: body.characterId, language });
     } catch (error) {
       return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "5090 TTS 工作流提交失败" }, { status: 502 });
     }
@@ -100,7 +106,7 @@ export async function POST(request: NextRequest) {
         ...(body.referenceAudioUrl?.trim() ? { reference_audio_url: body.referenceAudioUrl.trim() } : {}),
         ...(body.characterId?.trim() ? { character_id: body.characterId.trim() } : {}),
         response_format: configured("AUTO_TTS_FORMAT") || "mp3",
-        language: body.language?.trim() || "zh-CN",
+        language,
       }),
       cache: "no-store",
     });
@@ -123,7 +129,7 @@ export async function POST(request: NextRequest) {
         cacheControlMaxAge: 31536000,
       },
     );
-    return NextResponse.json({ ok: true, status: "ready", audioUrl: blob.url, characterId: body.characterId });
+    return NextResponse.json({ ok: true, status: "ready", audioUrl: blob.url, characterId: body.characterId, language });
   } catch (error) {
     return NextResponse.json(
       { ok: false, error: error instanceof Error ? error.message : "TTS 生成失败" },

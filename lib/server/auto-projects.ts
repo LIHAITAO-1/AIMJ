@@ -26,6 +26,7 @@ export type AutoProjectInput = {
   autoDownload: boolean;
   inheritPreviousShot: boolean;
   audioProcessingEnabled: boolean;
+  audioLanguage: string;
   visualMode: "live-action" | "anime";
   autoDLQuality: "480p" | "768p" | "1080p";
   h3Quality?: "standard" | "high";
@@ -53,6 +54,7 @@ type AutoProjectRow = {
   auto_download: boolean;
   inherit_previous_shot: boolean;
   audio_processing_enabled: boolean;
+  audio_language: string;
   visual_mode: "live-action" | "anime";
   auto_dl_quality: "480p" | "768p" | "1080p";
   h3_quality: "standard" | "high";
@@ -90,6 +92,7 @@ export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
       );
       alter table auto_projects add column if not exists audio_processing_enabled boolean not null default false;
       alter table auto_projects add column if not exists source_script text not null default '';
+      alter table auto_projects add column if not exists audio_language text not null default 'zh-CN';
       alter table auto_projects add column if not exists visual_mode text not null default 'live-action';
       alter table auto_projects add column if not exists auto_dl_quality text not null default '768p';
       alter table auto_projects add column if not exists props_json jsonb not null default '[]'::jsonb;
@@ -166,6 +169,7 @@ function toProject(row: AutoProjectRow): AutoProjectRecord {
     autoDownload: row.auto_download,
     inheritPreviousShot: row.inherit_previous_shot,
     audioProcessingEnabled: row.audio_processing_enabled === true,
+    audioLanguage: typeof row.audio_language === "string" && row.audio_language.trim() ? row.audio_language : "zh-CN",
     visualMode: row.visual_mode === "anime" ? "anime" : "live-action",
     autoDLQuality: row.auto_dl_quality === "480p" || row.auto_dl_quality === "1080p" ? row.auto_dl_quality : "768p",
     h3Quality: row.h3_quality === "standard" ? "standard" : "high",
@@ -212,6 +216,7 @@ export function normalizeAutoProject(value: unknown): AutoProjectInput {
     autoDownload: source.autoDownload !== false,
     inheritPreviousShot: source.inheritPreviousShot === true,
     audioProcessingEnabled: source.audioProcessingEnabled === true,
+    audioLanguage: typeof source.audioLanguage === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(source.audioLanguage.trim()) ? source.audioLanguage.trim() : "zh-CN",
     visualMode: source.visualMode === "anime" ? "anime" : "live-action",
     autoDLQuality: source.autoDLQuality === "480p" || source.autoDLQuality === "1080p" ? source.autoDLQuality : "768p",
     h3Quality: source.h3Quality === "standard" ? "standard" : "high",
@@ -224,7 +229,7 @@ export async function listAutoProjects(pool: Pool, workspaceKey: string): Promis
   await ensureAutoProjectSchema(pool);
   const key = normalizeKey(workspaceKey);
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, h3_quality, script_font_size, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
+    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, audio_language, visual_mode, auto_dl_quality, h3_quality, script_font_size, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
     [key],
   );
   return result.rows.map(toProject);
@@ -243,8 +248,8 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
       `
         insert into auto_projects (
           id, workspace_key, title, source_script, script, characters_json, scenes_json, props_json, shots_json,
-          analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, h3_quality, script_font_size, updated_at
-        ) values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now())
+          analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, audio_language, visual_mode, auto_dl_quality, h3_quality, script_font_size, updated_at
+        ) values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now())
         on conflict (id) do update set
           title = excluded.title,
           source_script = excluded.source_script,
@@ -260,6 +265,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
           auto_download = excluded.auto_download,
           inherit_previous_shot = excluded.inherit_previous_shot,
           audio_processing_enabled = excluded.audio_processing_enabled,
+          audio_language = excluded.audio_language,
           visual_mode = excluded.visual_mode,
           auto_dl_quality = excluded.auto_dl_quality,
           h3_quality = excluded.h3_quality,
@@ -283,6 +289,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
         project.autoDownload,
         project.inheritPreviousShot,
         project.audioProcessingEnabled,
+        project.audioLanguage,
         project.visualMode,
         project.autoDLQuality,
         project.h3Quality || "high",
@@ -298,7 +305,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
   }
 
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, visual_mode, auto_dl_quality, h3_quality, script_font_size, updated_at from auto_projects where id = $1 and workspace_key = $2",
+    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, audio_language, visual_mode, auto_dl_quality, h3_quality, script_font_size, updated_at from auto_projects where id = $1 and workspace_key = $2",
     [project.id, key],
   );
   if (!result.rows[0]) throw new Error("AUTO_PROJECT_NOT_FOUND");

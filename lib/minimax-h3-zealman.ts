@@ -470,6 +470,7 @@ function firstWorkflowKey(keys: string[], suffixes: string[]): string | null {
 
 export async function submitZealmanTtsWorkflow(input: string | {
   text: string;
+  language?: string;
   referenceAudioUrl?: string;
   voiceId?: string;
 }): Promise<ZealmanAudioPollResult & { taskId: string | null; error?: string; referenceSupported?: boolean }> {
@@ -496,6 +497,8 @@ export async function submitZealmanTtsWorkflow(input: string | {
     const voiceKey = firstWorkflowKey(keys, [":voice_id", ":voice", ":speaker"]);
     if (voiceKey) inputValues[voiceKey] = request.voiceId.trim();
   }
+  const languageKey = firstWorkflowKey(keys, [":language", ":lang", ":locale", ":language_code"]);
+  if (languageKey && request.language?.trim()) inputValues[languageKey] = request.language.trim();
   keys.filter((key) => key.endsWith(":filename_prefix")).forEach((key) => { inputValues[key] = "aimj_tts"; });
   const result = await submitZealmanWorkflowById(baseUrl, workflow, inputValues, config.workflowTemplate);
   return { raw: result.raw, sourceUrl: null, taskId: result.taskId, referenceSupported, ...(result.error ? { error: result.error } : {}) };
