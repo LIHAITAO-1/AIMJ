@@ -1804,6 +1804,12 @@ export default function AutoStudio() {
     audioLanguageRef.current = audioLanguage;
   }, [audioLanguage]);
 
+  function changeAudioLanguage(value: string) {
+    const nextLanguage = normalizeAutoAudioLanguage(value);
+    setAudioLanguage(nextLanguage);
+    if (nextLanguage !== "zh-CN") setAudioProcessingEnabled(true);
+  }
+
   useEffect(() => {
     let cancelled = false;
     void fetch("/api/auto/audio/languages", { cache: "no-store" })
@@ -3797,7 +3803,9 @@ export default function AutoStudio() {
           setNotice(`视频已生成，但尾帧提取失败：${frameError instanceof Error ? frameError.message : "未知错误"}`);
         }
       }
-      const finalVideoUrl = audioProcessingEnabledRef.current
+      // 选择非中文语言后，生成视频默认同步生成当前语言配音；中文仍遵循原有 TTS 开关设置。
+      const shouldGenerateSelectedAudio = audioProcessingEnabledRef.current || audioLanguageRef.current !== "zh-CN";
+      const finalVideoUrl = shouldGenerateSelectedAudio
         ? await (
             finalizeShotAudioRef.current?.(projectId, { ...shot, videoUrl }, videoUrl)
             || finalizeShotAudio(projectId, { ...shot, videoUrl }, videoUrl)
@@ -6028,7 +6036,7 @@ export default function AutoStudio() {
                 <select
                   aria-label="配音语言"
                   value={audioLanguage}
-                  onChange={(event) => setAudioLanguage(normalizeAutoAudioLanguage(event.target.value))}
+                  onChange={(event) => changeAudioLanguage(event.target.value)}
                 >
                   {audioLanguages.map((language) => (
                     <option key={language.code} value={language.code}>{language.label}</option>
@@ -6992,7 +7000,7 @@ export default function AutoStudio() {
               <div className="voice-settings">
                 <label>
                   配音语言
-                  <select value={audioLanguage} onChange={(event) => setAudioLanguage(normalizeAutoAudioLanguage(event.target.value))}>
+                  <select value={audioLanguage} onChange={(event) => changeAudioLanguage(event.target.value)}>
                     {audioLanguages.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
                   </select>
                 </label>
