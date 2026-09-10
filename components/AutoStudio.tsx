@@ -5,6 +5,7 @@ import {
   AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
   compactStoryboardPrompt,
+  extractScriptSceneAssetNames,
   parseAutoScriptScenes,
   splitAutoScriptScenes,
   type AutoDialogueSegment,
@@ -736,10 +737,10 @@ function scriptShotsFromText(
   );
   return parsedScenes.map((scene, index) => {
     const resolvedSceneIds = Array.from(new Set(scene.sceneNames
-      .map((sceneName) => sourceScenes.find((item) => item.name === sceneName)?.id)
+      .map((sceneName) => sourceScenes.find((item) => sceneNamesReferToSameAsset(item.name, sceneName))?.id)
       .filter((id): id is string => Boolean(id))));
-    const resolvedScene = sourceScenes.find((item) => item.id === resolvedSceneIds[0]) || sourceScenes[index % Math.max(1, sourceScenes.length)];
-    const sceneIds = resolvedSceneIds.length ? resolvedSceneIds : resolvedScene?.id ? [resolvedScene.id] : [];
+    // 没有匹配到地点时保留空引用并在界面中暴露问题，绝不能按数组下标绑定到错误场景。
+    const sceneIds = resolvedSceneIds;
     const generatedPrompt = buildAutoStoryboardPrompt(scene, scene.estimatedDurationSec, visualMode);
     const characterIds = sourceCharacters
       .filter((character) => scene.characterNames.includes(character.name))
@@ -1086,6 +1087,41 @@ function makeEmptyProject(
 
 function normalizedSceneKey(value: string): string {
   return value.normalize("NFKC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+}
+
+function sceneNamesReferToSameAsset(assetName: string, scriptName: string): boolean {
+  const assetKey = normalizedSceneKey(assetName);
+  const scriptKey = normalizedSceneKey(scriptName);
+  if (!assetKey || !scriptKey) return false;
+  if (assetKey === scriptKey) return true;
+  // 仅接受足够具体的单向包含关系，例如“赵辰的香港公寓”对应“香港公寓”。
+  return (assetKey.length >= 3 && assetKey.includes(scriptKey))
+    || (scriptKey.length >= 3 && scriptKey.includes(assetKey));
+}
+
+function mergeScenesWithScriptAssets(script: string, detectedScenes: Scene[]): Scene[] {
+  const scriptSceneNames = extractScriptSceneAssetNames(script);
+  if (!scriptSceneNames.length) return detectedScenes;
+
+  const usedDetectedIndexes = new Set<number>();
+  const canonicalScenes = scriptSceneNames.map((name) => {
+    const detectedIndex = detectedScenes.findIndex((scene, index) =>
+      !usedDetectedIndexes.has(index) && sceneNamesReferToSameAsset(scene.name, name));
+    const detected = detectedIndex >= 0 ? detectedScenes[detectedIndex] : undefined;
+    if (detectedIndex >= 0) usedDetectedIndexes.add(detectedIndex);
+    const key = normalizedSceneKey(name);
+    return {
+      id: detected?.id || `scene-script-${encodeURIComponent(key).replace(/%/g, "")}`,
+      name,
+      time: detected?.time || "日 / 内",
+      description: detected?.description || `剧本场次地点“${name}”的稳定环境资产，请补充空间结构、材质和光线。`,
+      image: detected?.image || "/styles/illustration/02.jpg",
+      style: detected?.style || DEFAULT_IMAGE_STYLE,
+      imageTask: detected?.imageTask,
+    };
+  });
+  // 仍保留模型从正文中额外识别到的地点，但场次标题资产始终排在前面并使用原始名称。
+  return [...canonicalScenes, ...detectedScenes.filter((_, index) => !usedDetectedIndexes.has(index))];
 }
 
 // 历史项目曾按包含关系合并地点。加载时按剧本场次拆回精确地点，并保留镜头的媒体与状态字段。
@@ -2203,7 +2239,7 @@ export default function AutoStudio() {
         };
       },
     );
-    const nextScenes: Scene[] = (Array.isArray(entityData.scenes) ? entityData.scenes : []).map(
+    const detectedScenes: Scene[] = (Array.isArray(entityData.scenes) ? entityData.scenes : []).map(
       (value, index) => {
         const item = value as Partial<Scene>;
         return {
@@ -2228,7 +2264,10 @@ export default function AutoStudio() {
       },
     );
     const sourceCharacters = nextCharacters.length ? nextCharacters : fallback.characters;
-    const sourceScenes = nextScenes.length ? nextScenes : fallback.scenes;
+    const sourceScenes = mergeScenesWithScriptAssets(
+      task.script,
+      detectedScenes.length ? detectedScenes : fallback.scenes,
+    );
     // 保留同名道具的用户编辑和已生成参考图，避免识别结果覆盖资产。
     const sourceProps = Array.from(
       new Map([...project.props, ...(nextProps.length ? nextProps : fallback.props)].map((prop) => [prop.name, prop])).values(),
@@ -2565,7 +2604,7 @@ export default function AutoStudio() {
           image: characterSeed[index % characterSeed.length].image,
         }),
       );
-      const nextScenes: Scene[] = (entityData.scenes || []).map(
+      const detectedScenes: Scene[] = (entityData.scenes || []).map(
         (item: Partial<Scene>, index: number) => ({
           id:
             sceneSeed.find((seed) => seed.name === item.name)?.id ||
@@ -2590,7 +2629,10 @@ export default function AutoStudio() {
       const sourceCharacters = nextCharacters.length
         ? nextCharacters
         : fallback.characters;
-      const sourceScenes = nextScenes.length ? nextScenes : fallback.scenes;
+      const sourceScenes = mergeScenesWithScriptAssets(
+        scriptSnapshot,
+        detectedScenes.length ? detectedScenes : fallback.scenes,
+      );
       // 重新识别剧本时保留用户已编辑或已生成参考图的同名道具，避免资产被覆盖。
       const sourceProps = Array.from(
         new Map(

@@ -89,7 +89,7 @@ function unique(values: string[]): string[] {
 }
 
 // 仅统一格式差异，不改变场景名称本身，避免把两个地点按包含关系合并。
-function normalizeSceneName(value: string): string {
+export function normalizeAutoSceneName(value: string): string {
   return value
     .normalize("NFKC")
     .replace(/\s+/g, " ")
@@ -331,7 +331,7 @@ function parseCompatibleScript(script: string, knownCharacterNames: string[] = [
     const sourceText = bodyLines.join("\n").trim() || "根据剧本补充分镜内容。";
     const mentionedCharacters = knownCharacterNames.filter((name) => sourceText.includes(name));
     const characterNames = unique([...declaredCharacters, ...mentionedCharacters]);
-    const sceneName = knownSceneNames.find((name) => normalizeSceneName(name) === normalizeSceneName(header.sceneName)) || header.sceneName;
+    const sceneName = knownSceneNames.find((name) => normalizeAutoSceneName(name) === normalizeAutoSceneName(header.sceneName)) || header.sceneName;
     const episodeNo = Number(header.sceneNo.split("-")[0]) || 1;
     return buildScene({
       episodeNo,
@@ -352,10 +352,20 @@ export function parseAutoScriptScenes(script: string, knownSceneNames: string[] 
   const parsed = parseAutoScript(script, knownCharacterNames);
   return parsed.scenes.map((scene) => {
     const mappedNames = scene.sceneNames.map((name) =>
-      knownSceneNames.find((known) => normalizeSceneName(known) === normalizeSceneName(name)) || name,
+      knownSceneNames.find((known) => normalizeAutoSceneName(known) === normalizeAutoSceneName(name)) || name,
     );
     return { ...scene, sceneNames: unique(mappedNames), sceneName: mappedNames[0] || scene.sceneName };
   });
+}
+
+// 场次标题中的地点是分镜绑定的权威来源，不能因实体模型漏提或改名而丢失。
+export function extractScriptSceneAssetNames(script: string): string[] {
+  return unique(
+    parseAutoScriptScenes(script)
+      .flatMap((scene) => scene.sceneNames)
+      .map((name) => name.trim())
+      .filter((name) => name && name !== "未命名场景"),
+  );
 }
 
 // 将场次中的每个剧情节拍拆成独立分镜，15 秒只作为单镜头接口上限。

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractCharactersAndScenes } from "@/lib/aiExtract";
+import { extractScriptSceneAssetNames } from "@/lib/auto-storyboard";
 import { languageModelChatJson } from "@/lib/language-model";
 import { normalizeLanguageModel } from "@/lib/language-model-types";
 
@@ -35,6 +36,43 @@ type ExtractResp = {
   scenes: SceneOut[];
   props: PropOut[];
 };
+
+function normalizedSceneKey(value: string) {
+  return value.normalize("NFKC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+}
+
+function sceneNamesReferToSameAsset(assetName: string, scriptName: string) {
+  const assetKey = normalizedSceneKey(assetName);
+  const scriptKey = normalizedSceneKey(scriptName);
+  if (!assetKey || !scriptKey) return false;
+  if (assetKey === scriptKey) return true;
+  return (assetKey.length >= 3 && assetKey.includes(scriptKey))
+    || (scriptKey.length >= 3 && scriptKey.includes(assetKey));
+}
+
+function mergeScenesWithScriptAssets(
+  script: string,
+  detectedScenes: SceneOut[],
+  fallbackScenes: SceneOut[],
+): SceneOut[] {
+  const scriptSceneNames = extractScriptSceneAssetNames(script);
+  if (!scriptSceneNames.length) return detectedScenes.length ? detectedScenes : fallbackScenes;
+
+  const candidates = detectedScenes.length ? detectedScenes : fallbackScenes;
+  const usedIndexes = new Set<number>();
+  const canonicalScenes = scriptSceneNames.map((name) => {
+    const matchIndex = candidates.findIndex((scene, index) =>
+      !usedIndexes.has(index) && sceneNamesReferToSameAsset(scene.name, name));
+    const match = matchIndex >= 0 ? candidates[matchIndex] : undefined;
+    if (matchIndex >= 0) usedIndexes.add(matchIndex);
+    return {
+      // 场次标题名称不可由模型替换，避免后续分镜按名称找不到地点资产。
+      name,
+      description: match?.description || `剧本场次地点“${name}”的稳定环境资产，请补充空间结构、材质和光线。`,
+    };
+  });
+  return [...canonicalScenes, ...candidates.filter((_, index) => !usedIndexes.has(index))];
+}
 
 function normalizeCharacterDescription(text: string) {
   const src = (text || "").trim();
@@ -81,10 +119,11 @@ export async function POST(req: NextRequest) {
         description: c.description || "",
         backstory: c.backstory || "",
       })),
-      scenes: fallbackBase.scenes.map((s) => ({
-        name: s.name,
-        description: s.description,
-      })),
+      scenes: mergeScenesWithScriptAssets(
+        script,
+        [],
+        fallbackBase.scenes.map((s) => ({ name: s.name, description: s.description })),
+      ),
       props: fallbackBase.props.map((prop) => ({
         name: prop.name,
         description: prop.description,
@@ -114,11 +153,12 @@ export async function POST(req: NextRequest) {
           .filter((x) => x?.name)
           .map((x) => ({ ...x, description: normalizeCharacterDescription(x.description || "") }))
       : [];
-    const scenes = Array.isArray(result.data.scenes)
+    const detectedScenes = Array.isArray(result.data.scenes)
       ? result.data.scenes
           .filter((x) => x?.name)
           .map((x) => ({ ...x, description: normalizeSceneDescription(x.description || "") }))
       : [];
+    const scenes = mergeScenesWithScriptAssets(script, detectedScenes, fallback.scenes)
     const props = Array.isArray(result.data.props)
       ? result.data.props
           .filter((x) => x?.name)
