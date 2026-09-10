@@ -323,12 +323,10 @@ async function submitZealmanWorkflowById(
   const data = await parseResponse(response);
   const taskId = responseTaskId(data);
   if (!response.ok || data.success === false || !taskId) {
-    const directResult = await submitDirectComfyPrompt(baseUrl, workflowTemplate, inputValues);
-    if (directResult.taskId) return directResult;
     return {
-      raw: { standard: data, direct: directResult.raw },
+      raw: data,
       taskId: null,
-      error: `Zealman 工作流提交失败：${readableError(data, `HTTP ${response.status}`)}；${directResult.error}`,
+      error: `Zealman 工作流提交失败：${readableError(data, `HTTP ${response.status}`)}`,
     };
   }
   return { raw: data, taskId };
@@ -497,8 +495,8 @@ export async function submitZealmanTtsWorkflow(input: string | {
     const voiceKey = firstWorkflowKey(keys, [":voice_id", ":voice", ":speaker"]);
     if (voiceKey) inputValues[voiceKey] = request.voiceId.trim();
   }
-  const languageKey = firstWorkflowKey(keys, [":language", ":lang", ":locale", ":language_code"]);
-  if (languageKey && request.language?.trim()) inputValues[languageKey] = request.language.trim();
+  // FishAudio 工作流中的语言字段属于 Whisper 参考音频识别节点，不接受 en-US 这类网页语言代码；
+  // 保留工作流的 auto 默认值，让 Whisper 识别参考音频，让 FishAudio 根据翻译后的文本自动判断发音语言。
   keys.filter((key) => key.endsWith(":filename_prefix")).forEach((key) => { inputValues[key] = "aimj_tts"; });
   const result = await submitZealmanWorkflowById(baseUrl, workflow, inputValues, config.workflowTemplate);
   return { raw: result.raw, sourceUrl: null, taskId: result.taskId, referenceSupported, ...(result.error ? { error: result.error } : {}) };
