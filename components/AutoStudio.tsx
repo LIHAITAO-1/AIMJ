@@ -1605,7 +1605,8 @@ export default function AutoStudio() {
   const [assistantAttachments, setAssistantAttachments] = useState<AssistantAttachment[]>([]);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantThinking, setAssistantThinking] = useState("");
-  const assistantThinkingRef = useRef<HTMLDivElement>(null);
+  const [assistantExpandedThinking, setAssistantExpandedThinking] = useState<string[]>([]);
+  const assistantMessagesRef = useRef<HTMLDivElement>(null);
   const [assistantPending, setAssistantPending] = useState<AssistantCommand[]>([]);
   const assistantUndoRef = useRef<StudioProject | null>(null);
   const [assistantUndoAvailable, setAssistantUndoAvailable] = useState(false);
@@ -1632,9 +1633,9 @@ export default function AutoStudio() {
   }, [workspaceKey, activeProjectId]);
 
   useEffect(() => {
-    const element = assistantThinkingRef.current;
+    const element = assistantMessagesRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [assistantThinking]);
+  }, [assistantMessages, assistantThinking, assistantBusy]);
 
   function assistantDragStart(event: ReactPointerEvent<HTMLDivElement>) {
     if ((event.target as HTMLElement).closest("button")) return;
@@ -1675,11 +1676,20 @@ export default function AutoStudio() {
   async function sendAssistantMessage() {
     const message = assistantInput.trim();
     if (!message || assistantBusy || !workspaceKey) return;
+    const attachments = assistantAttachments;
+    const localUserMessage: AssistantMessage = {
+      id: `local-${Date.now()}`,
+      role: "user",
+      content: message,
+      attachments,
+      createdAt: new Date().toISOString(),
+    };
     setAssistantBusy(true);
     setAssistantInput("");
     setAssistantThinking("AI 正在准备分析…");
+    setAssistantMessages((current) => [...current, localUserMessage]);
     try {
-      const response = await fetch("/api/auto/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, message, attachments: assistantAttachments, project: assistantProjectSnapshot }) });
+      const response = await fetch("/api/auto/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, message, attachments, project: assistantProjectSnapshot }) });
       if (!response.ok || !response.body) throw new Error("助手服务未返回有效响应");
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -1699,15 +1709,17 @@ export default function AutoStudio() {
           let payload: any;
           try { payload = JSON.parse(dataLine.slice(5).trim()); } catch { continue; }
           if (eventType === "thinking_start") setAssistantThinking(String(payload.text || ""));
-          else if (eventType === "thinking_delta") setAssistantThinking((current) => `${current}${current ? "\n" : ""}${String(payload.text || "")}`);
-          else if (eventType === "thinking_done" && payload.text) setAssistantThinking((current) => `${current}\n${payload.text}`);
+          else if (eventType === "thinking_delta") setAssistantThinking((current) => payload.append === "text"
+            ? `${current}${String(payload.text || "")}`
+            : `${current}${current ? "\n" : ""}${String(payload.text || "")}`);
+          else if (eventType === "thinking_done" && payload.text) setAssistantThinking(String(payload.text));
           else if (eventType === "answer") data.message = payload.message;
           else if (eventType === "commands") data.response = { commands: payload.commands };
           else if (eventType === "error") throw new Error(String(payload.message || "助手请求失败"));
         }
       }
       if (!response.ok || !data.ok) throw new Error(data.error || "助手请求失败");
-      if (data.message) setAssistantMessages((current) => [...current, { id: `local-${Date.now()}`, role: "user", content: message, attachments: assistantAttachments, createdAt: new Date().toISOString() }, data.message]);
+      if (data.message) setAssistantMessages((current) => [...current, data.message]);
       setAssistantAttachments([]);
       if (Array.isArray(data.response?.commands)) {
         const commands = data.response.commands as AssistantCommand[];
@@ -7355,18 +7367,24 @@ export default function AutoStudio() {
             <div><strong>AI 助手</strong><small>{title || "当前剧本"}</small></div>
             <button type="button" onClick={() => setAssistantOpen(false)} aria-label="关闭 AI 助手">×</button>
           </div>
-          <div ref={assistantThinkingRef} className={`auto-assistant-thinking ${assistantBusy ? "is-active" : ""}`} aria-live="polite">
-            <strong>AI 思考摘要</strong>
-            <div>{assistantThinking || "等待新的请求"}</div>
-          </div>
-          <div className="auto-assistant-messages">
+          <div ref={assistantMessagesRef} className="auto-assistant-messages">
             {!assistantMessages.length && <div className="auto-assistant-empty">可以问我场次问题、人物特点，或直接修改剧本与分镜。</div>}
             {assistantMessages.map((item) => (
               <div className={`auto-assistant-message is-${item.role}`} key={item.id}>
+                {item.role === "assistant" && item.thinkingSummary && (() => {
+                  const expanded = assistantExpandedThinking.includes(item.id);
+                  return <div className="auto-assistant-thought">
+                    <button type="button" aria-expanded={expanded} onClick={() => setAssistantExpandedThinking((current) => expanded ? current.filter((id) => id !== item.id) : [...current, item.id])}>
+                      <span>思考摘要</span><span aria-hidden="true">{expanded ? "⌃" : "⌄"}</span>
+                    </button>
+                    {expanded && <div>{item.thinkingSummary}</div>}
+                  </div>;
+                })()}
                 <div className="auto-assistant-bubble">{item.content}</div>
                 {item.attachments?.map((attachment) => <img key={attachment.url} src={attachment.url} alt={attachment.name || "附件"} />)}
               </div>
             ))}
+            {assistantBusy && assistantThinking && <div className="auto-assistant-thinking-live" aria-live="polite"><strong>思考摘要</strong><div>{assistantThinking}</div></div>}
             {assistantPending.length > 0 && (
               <div className="auto-assistant-confirm">
                 <strong>需要确认的操作</strong><p>{assistantPending[0].summary}</p>

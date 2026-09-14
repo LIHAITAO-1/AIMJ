@@ -18,6 +18,8 @@ export type AssistantMessage = {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  // 仅保存可向用户展示的阶段进度或模型摘要，不保存隐藏推理过程。
+  thinkingSummary?: string;
   attachments: AssistantAttachment[];
   commands?: AssistantCommand[];
   createdAt: string;

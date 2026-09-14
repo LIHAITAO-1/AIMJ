@@ -3,7 +3,7 @@ import { randomUUID } from "crypto";
 import { isAssistantCommandName, type AssistantAttachment, type AssistantCommand, type AssistantMessage, type AssistantResponse } from "@/lib/auto-assistant";
 import { ensureAutoProjectSchema } from "@/lib/server/auto-projects";
 
-type Row = { id: string; role: AssistantMessage["role"]; content: string; attachments_json: unknown; commands_json: unknown; created_at: Date | string };
+type Row = { id: string; role: AssistantMessage["role"]; content: string; thinking_summary: string | null; attachments_json: unknown; commands_json: unknown; created_at: Date | string };
 
 function key(value: unknown) {
   const result = String(value || "").trim();
@@ -29,6 +29,7 @@ function toMessage(row: Row): AssistantMessage {
     id: row.id,
     role: row.role,
     content: row.content,
+    thinkingSummary: row.thinking_summary || undefined,
     attachments: Array.isArray(attachments) ? attachments as AssistantAttachment[] : [],
     commands: Array.isArray(commands) ? commands as AssistantCommand[] : undefined,
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(),
@@ -42,11 +43,13 @@ export async function ensureAutoAssistantSchema(pool: Pool) {
     create table if not exists auto_assistant_messages (
       id text primary key, workspace_key text not null, project_id text not null,
       role text not null check (role in ('user','assistant','system')),
-      content text not null default '', attachments_json jsonb not null default '[]'::jsonb,
+      content text not null default '', thinking_summary text, attachments_json jsonb not null default '[]'::jsonb,
       commands_json jsonb, created_at timestamptz not null default now()
     );
     create index if not exists auto_assistant_messages_idx on auto_assistant_messages(workspace_key, project_id, created_at);
   `);
+  // 已部署项目通过幂等迁移补充摘要字段，历史消息保持可读。
+  await pool.query("alter table auto_assistant_messages add column if not exists thinking_summary text");
 }
 
 export async function listAssistantMessages(pool: Pool, workspaceKey: string, projectId: string) {
@@ -54,7 +57,7 @@ export async function listAssistantMessages(pool: Pool, workspaceKey: string, pr
   const workspace = key(workspaceKey);
   await assertProjectAccess(pool, workspace, projectId);
   const result = await pool.query<Row>(
-    "select id, role, content, attachments_json, commands_json, created_at from auto_assistant_messages where workspace_key=$1 and project_id=$2 order by created_at asc limit 500",
+    "select id, role, content, thinking_summary, attachments_json, commands_json, created_at from auto_assistant_messages where workspace_key=$1 and project_id=$2 order by created_at asc limit 500",
     [workspace, projectId],
   );
   return result.rows.map(toMessage);
@@ -66,10 +69,10 @@ export async function saveAssistantMessage(pool: Pool, workspaceKey: string, pro
   await assertProjectAccess(pool, workspace, projectId);
   const id = randomUUID();
   await pool.query(
-    "insert into auto_assistant_messages(id,workspace_key,project_id,role,content,attachments_json,commands_json) values($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)",
-    [id, workspace, projectId, input.role, input.content.slice(0, 100000), JSON.stringify(input.attachments || []), input.commands ? JSON.stringify(input.commands) : null],
+    "insert into auto_assistant_messages(id,workspace_key,project_id,role,content,thinking_summary,attachments_json,commands_json) values($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)",
+    [id, workspace, projectId, input.role, input.content.slice(0, 100000), input.thinkingSummary?.slice(0, 20000) || null, JSON.stringify(input.attachments || []), input.commands ? JSON.stringify(input.commands) : null],
   );
-  const rows = await pool.query<Row>("select id, role, content, attachments_json, commands_json, created_at from auto_assistant_messages where id=$1", [id]);
+  const rows = await pool.query<Row>("select id, role, content, thinking_summary, attachments_json, commands_json, created_at from auto_assistant_messages where id=$1", [id]);
   return toMessage(rows.rows[0]);
 }
 

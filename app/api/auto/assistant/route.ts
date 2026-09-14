@@ -62,12 +62,15 @@ export async function POST(req: NextRequest) {
       async start(controller) {
         const encoder = new TextEncoder(); const reader = upstream.body!.getReader(); const decoder = new TextDecoder();
         const fallbackPhases = ["正在读取当前剧本", "正在定位相关场次或资产", "正在检查角色、场景和分镜关系", "正在生成回答或操作建议", "正在准备执行结果"];
-        let phaseIndex = 0; let fallbackTimer: ReturnType<typeof setInterval> | undefined; let buffer = ""; let output = ""; let thinking = ""; let closed = false;
+        let phaseIndex = 0; let fallbackTimer: ReturnType<typeof setInterval> | undefined; let buffer = ""; let output = ""; let thinking = ""; let hasModelSummary = false; let closed = false;
         const send = (type: string, data: unknown) => { if (!closed) controller.enqueue(encoder.encode(sseEvent(type, data))); };
         const close = () => { if (!closed) { closed = true; controller.close(); } };
+        const appendThinking = (text: string, separator = "\n") => { if (text) thinking = `${thinking}${thinking ? separator : ""}${text}`; };
         try {
-          send("thinking_start", { text: "AI 正在分析当前剧本" }); send("thinking_delta", { text: fallbackPhases[phaseIndex++] });
-          fallbackTimer = setInterval(() => { if (phaseIndex < fallbackPhases.length && !thinking) send("thinking_delta", { text: fallbackPhases[phaseIndex++] }); }, 900);
+          send("thinking_start", { text: "AI 正在分析当前剧本" });
+          const sendFallbackPhase = () => { const phase = fallbackPhases[phaseIndex++]; if (phase && !hasModelSummary) { appendThinking(phase); send("thinking_delta", { text: phase, append: "line" }); } };
+          sendFallbackPhase();
+          fallbackTimer = setInterval(() => { if (phaseIndex < fallbackPhases.length) sendFallbackPhase(); }, 900);
           while (true) {
             const result = await reader.read(); if (result.done) break; buffer += decoder.decode(result.value, { stream: true });
             const frames = buffer.split(/\r?\n\r?\n/); buffer = frames.pop() || "";
@@ -75,16 +78,18 @@ export async function POST(req: NextRequest) {
               const dataLine = frame.split(/\r?\n/).find((line) => line.startsWith("data:")); if (!dataLine) continue;
               const raw = dataLine.slice(5).trim(); if (!raw || raw === "[DONE]") continue; let event: any; try { event = JSON.parse(raw); } catch { continue; }
               const type = String(event.type || ""); const delta = typeof event.delta === "string" ? event.delta : "";
-              if (type.includes("reasoning_summary_text.delta") || type.includes("reasoning_summary.delta")) { if (delta) { thinking += delta; send("thinking_delta", { text: delta }); } }
+              if (type.includes("reasoning_summary_text.delta") || type.includes("reasoning_summary.delta")) { if (delta) { if (!hasModelSummary) { thinking = ""; send("thinking_start", { text: "AI 正在整理思考摘要" }); } hasModelSummary = true; appendThinking(delta, ""); send("thinking_delta", { text: delta, append: "text" }); } }
               else if (type === "response.output_text.delta") output += delta;
               else if (type === "response.completed" && event.response) output = responseText(event.response) || output;
             }
           }
           if (buffer.trim()) { const dataLine = buffer.split(/\r?\n/).find((line) => line.startsWith("data:")); if (dataLine) { try { const event = JSON.parse(dataLine.slice(5).trim()); if (event.type === "response.completed" && event.response) output = responseText(event.response) || output; } catch { /* 忽略流末尾不完整帧。 */ } } }
           if (!output) throw new Error("OpenAI 未返回有效回答");
-          if (fallbackTimer) clearInterval(fallbackTimer); send("thinking_done", { text: thinking || "分析完成" });
+          if (fallbackTimer) clearInterval(fallbackTimer);
+          const summary = thinking || "已完成当前剧本与相关资源的分析。";
+          send("thinking_done", { text: summary });
           const parsed = normalizeAssistantResponse(JSON.parse(extractJson(output)));
-          const assistant = await saveAssistantMessage(getPool(), workspaceKey, projectId, { role: "assistant", content: parsed.answer, attachments: [], commands: parsed.commands });
+          const assistant = await saveAssistantMessage(getPool(), workspaceKey, projectId, { role: "assistant", content: parsed.answer, thinkingSummary: summary, attachments: [], commands: parsed.commands });
           send("answer", { answer: parsed.answer, message: assistant }); send("commands", { commands: parsed.commands }); close();
         } catch (error) { if (fallbackTimer) clearInterval(fallbackTimer); send("error", { message: error instanceof Error ? error.message : "AI 助手请求失败" }); close(); }
         finally { reader.releaseLock(); }
