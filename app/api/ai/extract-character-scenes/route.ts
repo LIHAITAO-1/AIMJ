@@ -128,6 +128,76 @@ function normalizeSceneDescription(text: string) {
   return /不出现人物|无人|无人物/.test(cleaned) ? cleaned : `${cleaned}。要求：不出现人物。`;
 }
 
+async function enrichStructuredEntities(
+  script: string,
+  entities: ExtractResp,
+  languageModel: unknown,
+  signal: AbortSignal,
+): Promise<{ data: ExtractResp; usedModel: boolean; model: string }> {
+  // 规整剧本中的角色名和地点名由解析器冻结；模型只补充具体描述，不能新增、删除或改名。
+  const fallback = {
+    characters: entities.characters.map((item) => ({ ...item })),
+    scenes: entities.scenes.map((item) => ({ ...item })),
+    props: entities.props.map((item) => ({ ...item })),
+  } satisfies ExtractResp;
+  const lockedCharacters = entities.characters.map((item) => item.name);
+  const lockedScenes = entities.scenes.map((item) => item.name);
+  const result = await languageModelChatJson<Partial<ExtractResp>>(
+    languageModel,
+    [
+      {
+        role: "system",
+        content:
+          "你是短剧角色与场景设定补全助手。剧本中的角色名和场景名已经由代码锁定，你只能为锁定清单补充具体、可用于文生图的描述，不能新增、删除、合并、改名或调换顺序。必须输出JSON对象：{ characters: [{name, ageGroup, gender, description, backstory}], scenes: [{name, description}] }。角色description只写角色本身的可视化特征：年龄感、脸部特征、发型、服装、体态、气质和时代线索；不要写环境、镜头或空泛模板句。角色backstory根据剧本中的身份、行为和台词写具体经历与动机，不要编造会改变剧情的事实。场景description只写地点主资产：空间结构、建筑或室内布局、材质、光线、天气和时代氛围；严禁出现人物。剧本没有明确说明的地方可以做不改变剧情的合理视觉补足，但不要用“请补充”“依据剧本补充”“建立稳定设定”等模板句。每条description和backstory尽量具体，80~260字。",
+      },
+      {
+        role: "user",
+        content: `锁定的角色清单：${JSON.stringify(lockedCharacters)}\n锁定的场景清单：${JSON.stringify(lockedScenes)}\n\n请基于以下规整剧本补全设定：\n${script}`,
+      },
+    ],
+    fallback,
+    { operation: "补全角色与场景描述", signal },
+  );
+
+  const validAgeGroups = new Set<CharacterOut["ageGroup"]>(["婴儿", "幼儿", "儿童", "青少年", "青年", "成年", "中年", "年长者", "老年"]);
+  const validGenders = new Set<CharacterOut["gender"]>(["男", "女", "其他"]);
+  const returnedCharacters = Array.isArray(result.data.characters) ? result.data.characters : [];
+  const returnedScenes = Array.isArray(result.data.scenes) ? result.data.scenes : [];
+  const characterByName = new Map(returnedCharacters.map((item) => [String(item?.name || "").trim(), item]));
+  const sceneByName = new Map(returnedScenes.map((item) => [String(item?.name || "").trim(), item]));
+
+  return {
+    data: {
+      characters: entities.characters.map((item) => {
+        const generated = characterByName.get(item.name);
+        const ageGroup = typeof generated?.ageGroup === "string" && validAgeGroups.has(generated.ageGroup as CharacterOut["ageGroup"])
+          ? generated.ageGroup as CharacterOut["ageGroup"]
+          : item.ageGroup;
+        const gender = typeof generated?.gender === "string" && validGenders.has(generated.gender as CharacterOut["gender"])
+          ? generated.gender as CharacterOut["gender"]
+          : item.gender;
+        return {
+          ...item,
+          ageGroup,
+          gender,
+          description: normalizeCharacterDescription(typeof generated?.description === "string" ? generated.description : item.description),
+          backstory: typeof generated?.backstory === "string" && generated.backstory.trim() ? generated.backstory.trim() : item.backstory,
+        };
+      }),
+      scenes: entities.scenes.map((item) => {
+        const generated = sceneByName.get(item.name);
+        return {
+          ...item,
+          description: normalizeSceneDescription(typeof generated?.description === "string" ? generated.description : item.description),
+        };
+      }),
+      props: entities.props,
+    },
+    usedModel: result.usedModel,
+    model: result.model,
+  };
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as { script?: string; languageModel?: unknown };
@@ -139,9 +209,10 @@ export async function POST(req: NextRequest) {
     const languageModel = normalizeLanguageModel(body.languageModel);
     const structuredEntities = extractStructuredEntities(script);
     if (structuredEntities) {
+      const enriched = await enrichStructuredEntities(script, structuredEntities, languageModel, req.signal);
       return NextResponse.json({
-        ...structuredEntities,
-        provider: "parser",
+        ...enriched.data,
+        provider: enriched.usedModel ? enriched.model : "parser",
         languageModel,
       });
     }
