@@ -29,7 +29,7 @@ type H3AudioVariant = {
   error?: string;
 };
 // 公共 H3 工作台的默认模型与清晰度，AutoDL 任务也通过服务端代理提交。
-const DEFAULT_VIDEO_PROVIDER: VideoProvider = "autodl-h3";
+const DEFAULT_VIDEO_PROVIDER: VideoProvider = "h3";
 const DEFAULT_H3_QUALITY: H3Quality = "high";
 const DEFAULT_AUTODL_QUALITY: AutoDLQuality = "768p";
 const VIDEO_PROVIDER_OPTIONS: Array<{ id: VideoProvider; label: string; hint: string }> = [
