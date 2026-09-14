@@ -1726,7 +1726,16 @@ export default function AutoStudio() {
         const riskyNames = new Set(["set_script", "delete_character", "delete_scene", "delete_prop", "delete_project", "analyze_script", "generate_character_image", "generate_character_sheet", "generate_scene_image", "generate_prop_image", "generate_all_character_images", "generate_all_character_sheets", "generate_all_scene_images", "generate_all_prop_images", "generate_shot_video", "generate_all_videos", "regenerate_all_videos", "cancel_all_videos", "download_image", "download_all_videos"]);
         const safe = commands.filter((item) => item.risk !== "confirm" && !riskyNames.has(item.name));
         const pending = commands.filter((item) => item.risk === "confirm" || riskyNames.has(item.name));
-        for (const command of safe) await executeAssistantCommand(command);
+        for (const command of safe) {
+          try {
+            await executeAssistantCommand(command);
+            appendAssistantSystemMessage(`已执行：${command.summary}`);
+          } catch (commandError) {
+            const messageText = commandError instanceof Error ? commandError.message : "助手命令执行失败";
+            setError(messageText);
+            appendAssistantSystemMessage(`执行失败：${messageText}`);
+          }
+        }
         setAssistantPending(pending);
       }
     } catch (sendError) { setError(sendError instanceof Error ? sendError.message : "助手请求失败"); }
@@ -1738,59 +1747,91 @@ export default function AutoStudio() {
     const previous = projects.find((item) => item.id === activeProjectIdRef.current);
     if (previous) { assistantUndoRef.current = previous; setAssistantUndoAvailable(true); }
     const args = command.args || {};
-    const id = String(args.id || "");
+    // 模型可能按命令语义返回 characterId/sceneId/propId/shotId，统一归一化为内部资源 ID。
+    const id = String(args.id || args.characterId || args.sceneId || args.propId || args.shotId || "");
     const findCharacter = () => characters.find((item) => item.id === id || item.name === args.name);
     const findScene = () => scenes.find((item) => item.id === id || item.name === args.name);
     const findProp = () => props.find((item) => item.id === id || item.name === args.name);
+    const requireTarget = <T,>(target: T | undefined, label: string): T => {
+      if (!target) throw new Error(`助手未找到要操作的${label}（${id || String(args.name || "未提供名称")}）`);
+      return target;
+    };
     switch (command.name) {
-      case "set_title": setTitle(String(args.title || "")); break;
-      case "set_script": updateScriptInput(String(args.script || "")); break;
-      case "update_character": { const item = findCharacter(); if (item) saveCharacter({ ...item, ...args, id: item.id } as Character); break; }
-      case "update_scene": { const item = findScene(); if (item) saveScene({ ...item, ...args, id: item.id } as Scene); break; }
-      case "update_prop": { const item = findProp(); if (item) saveProp({ ...item, ...args, id: item.id } as Prop); break; }
-      case "delete_character": deleteCharacter(id || String(args.characterId || ""), true); break;
-      case "delete_scene": deleteScene(id || String(args.sceneId || ""), true); break;
-      case "delete_prop": deleteProp(id || String(args.propId || ""), true); break;
-      case "update_shot": { if (id) updateShot(id, args as Partial<Shot>); break; }
+      case "set_title": { const nextTitle = String(args.title || "").trim(); if (!nextTitle) throw new Error("助手修改剧名失败：剧名不能为空"); setTitle(nextTitle); setNotice(`助手已修改剧名：${nextTitle}`); break; }
+      case "set_script": { const nextScript = String(args.script || "").trim(); if (!nextScript) throw new Error("助手修改剧本失败：剧本内容不能为空"); updateScriptInput(nextScript); setNotice("助手已更新剧本内容，请重新分析后生成分镜"); break; }
+      case "update_character": { const item = requireTarget(findCharacter(), "角色"); saveCharacter({ ...item, ...args, id: item.id } as Character); setNotice(`助手已更新角色：${item.name}`); break; }
+      case "update_scene": { const item = requireTarget(findScene(), "场景"); saveScene({ ...item, ...args, id: item.id } as Scene); setNotice(`助手已更新场景：${item.name}`); break; }
+      case "update_prop": { const item = requireTarget(findProp(), "道具"); saveProp({ ...item, ...args, id: item.id } as Prop); setNotice(`助手已更新道具：${item.name}`); break; }
+      case "delete_character": { const target = requireTarget(characters.find((item) => item.id === id || item.id === String(args.characterId || "") || item.name === args.name), "角色"); deleteCharacter(target.id, true); setNotice(`助手已删除角色：${target.name}`); break; }
+      case "delete_scene": { const target = requireTarget(scenes.find((item) => item.id === id || item.id === String(args.sceneId || "") || item.name === args.name), "场景"); deleteScene(target.id, true); setNotice(`助手已删除场景：${target.name}`); break; }
+      case "delete_prop": { const target = requireTarget(props.find((item) => item.id === id || item.id === String(args.propId || "") || item.name === args.name), "道具"); deleteProp(target.id, true); setNotice(`助手已删除道具：${target.name}`); break; }
+      case "update_shot": { requireTarget(shots.find((shot) => shot.id === id), "分镜"); updateShot(id, args as Partial<Shot>); setNotice("助手已更新分镜"); break; }
       case "set_config": {
         if (typeof args.ratio === "string") setRatio(args.ratio);
         if (typeof args.autoDownload === "boolean") setAutoDownload(args.autoDownload);
         if (typeof args.inheritPreviousShot === "boolean") setInheritPreviousShot(args.inheritPreviousShot);
         if (typeof args.audioProcessingEnabled === "boolean") setAudioProcessingEnabled(args.audioProcessingEnabled);
+        if (typeof args.audioLanguage === "string") changeAudioLanguage(args.audioLanguage);
         if (args.visualMode === "anime" || args.visualMode === "live-action") setVisualMode(args.visualMode);
         if (args.model === "h3" || args.model === "autodl-h3" || args.model === "seedance-mini" || args.model === "seedance-pro") setModel(args.model);
+        if (args.languageModel) setLanguageModel(normalizeLanguageModel(args.languageModel));
+        if (args.h3Quality === "standard" || args.h3Quality === "high") setH3Quality(args.h3Quality);
+        if (args.autoDLQuality === "480p" || args.autoDLQuality === "768p" || args.autoDLQuality === "1080p") setAutoDLQuality(args.autoDLQuality);
+        if ([12, 14, 16, 18, 20].includes(Number(args.scriptFontSize))) setScriptFontSize(Number(args.scriptFontSize) as ScriptFontSize);
+        setNotice("助手已更新生成配置");
         break;
       }
-      case "create_character": setSelectedCharacter({ id: `character-${Date.now()}`, name: String(args.name || "新角色"), gender: String(args.gender || "未知"), age: String(args.age || "未知"), role: String(args.role || "剧本角色"), description: String(args.description || ""), backstory: String(args.backstory || ""), image: "/styles/illustration/01.jpg", style: DEFAULT_IMAGE_STYLE }); break;
-      case "create_scene": setSelectedScene({ id: `scene-${Date.now()}`, name: String(args.name || "新场景"), time: String(args.time || "日 / 内"), description: String(args.description || ""), image: "/styles/illustration/02.jpg", style: DEFAULT_IMAGE_STYLE }); break;
-      case "create_prop": setSelectedProp({ id: `prop-${Date.now()}`, name: String(args.name || "新道具"), description: String(args.description || ""), image: "/styles/illustration/02.jpg", style: DEFAULT_IMAGE_STYLE }); break;
+      case "create_character": { const item: Character = { id: `character-${Date.now()}`, name: String(args.name || "新角色"), gender: String(args.gender || "未知"), age: String(args.age || "未知"), role: String(args.role || "剧本角色"), description: String(args.description || ""), backstory: String(args.backstory || ""), image: "/styles/illustration/01.jpg", style: DEFAULT_IMAGE_STYLE }; saveCharacter(item); setNotice(`助手已创建角色：${item.name}`); break; }
+      case "create_scene": { const item: Scene = { id: `scene-${Date.now()}`, name: String(args.name || "新场景"), time: String(args.time || "日 / 内"), description: String(args.description || ""), image: "/styles/illustration/02.jpg", style: DEFAULT_IMAGE_STYLE }; saveScene(item); setNotice(`助手已创建场景：${item.name}`); break; }
+      case "create_prop": { const item: Prop = { id: `prop-${Date.now()}`, name: String(args.name || "新道具"), description: String(args.description || ""), image: "/styles/illustration/02.jpg", style: DEFAULT_IMAGE_STYLE }; saveProp(item); setNotice(`助手已创建道具：${item.name}`); break; }
       case "analyze_script": await analyzeScript(); break;
-      case "generate_character_image": { const item = findCharacter(); if (item) await generateCharacterTextImage(item); break; }
-      case "generate_character_sheet": { const item = findCharacter(); if (item) await generateCharacterSheet(item); break; }
-      case "generate_scene_image": { const item = findScene(); if (item) await generateSceneImage(item); break; }
-      case "generate_prop_image": { const item = findProp(); if (item) await generatePropImage(item); break; }
+      case "generate_character_image": { const item = requireTarget(findCharacter(), "角色"); await generateCharacterTextImage(item); break; }
+      case "generate_character_sheet": { const item = requireTarget(findCharacter(), "角色"); await generateCharacterSheet(item); break; }
+      case "generate_scene_image": { const item = requireTarget(findScene(), "场景"); await generateSceneImage(item); break; }
+      case "generate_prop_image": { const item = requireTarget(findProp(), "道具"); await generatePropImage(item); break; }
       case "generate_all_character_images": await generateAllCharacterImages(); break;
       case "generate_all_character_sheets": await generateAllCharacterSheets(); break;
       case "generate_all_scene_images": await generateAllSceneImages(); break;
       case "generate_all_prop_images": await generateAllPropImages(); break;
-      case "generate_shot_video": { const item = shots.find((shot) => shot.id === id); if (item) await generateShot(item); break; }
+      case "generate_shot_video": { const item = requireTarget(shots.find((shot) => shot.id === id), "分镜"); await generateShot(item); break; }
       case "generate_all_videos": await generateAll(); break;
       case "regenerate_all_videos": await regenerateAll(); break;
       case "cancel_all_videos": await cancelAllVideoGeneration(); break;
-      case "download_image": { const item = findCharacter() || findScene() || findProp(); if (item?.image) await downloadImageUrl(item.image, `${item.name}-图片`); break; }
+      case "download_image": { const item = requireTarget(findCharacter() || findScene() || findProp(), "图片资源"); if (!item.image) throw new Error(`助手下载失败：${item.name}没有可下载图片`); await downloadImageUrl(item.image, `${item.name}-图片`); break; }
       case "download_all_videos": await downloadAll(); break;
-      case "switch_tab": if (["script", "characters", "scenes", "props", "storyboard", "settings"].includes(String(args.tab))) setTab(String(args.tab) as Tab); break;
-      case "delete_project": deleteProject(activeProjectId); break;
-      default: break;
+      case "switch_tab": { const nextTab = String(args.tab || ""); if (!["script", "characters", "scenes", "props", "storyboard", "settings"].includes(nextTab)) throw new Error(`助手无法切换到无效页面：${nextTab}`); setTab(nextTab as Tab); break; }
+      case "delete_project": { if (projects.length <= 1) throw new Error("至少保留一个剧本，无法删除当前唯一项目"); deleteProject(activeProjectId); break; }
+      default: throw new Error(`助手命令未实现：${command.name}`);
     }
   }
 
   async function confirmAssistantCommand() {
-    const [command, ...rest] = assistantPending;
-    if (!command) return;
-    setAssistantPending(rest);
-    await executeAssistantCommand(command);
-    void fetch("/api/auto/assistant/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, event: "approved", summary: command.summary }) }).catch(() => undefined);
+    const pending = assistantPending;
+    if (!pending.length) return;
+    setAssistantPending([]);
+    const results: string[] = [];
+    for (const command of pending) {
+      try {
+        await executeAssistantCommand(command);
+        results.push(`✓ ${command.summary}`);
+      } catch (error) {
+        results.push(`✕ ${error instanceof Error ? error.message : "执行失败"}`);
+      }
+    }
+    const resultText = results.join("；");
+    appendAssistantSystemMessage(`确认执行结果：${resultText}`);
+    setNotice(`助手确认执行完成：${resultText}`);
+    void fetch("/api/auto/assistant/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, event: "approved", summary: resultText }) }).catch(() => undefined);
+  }
+
+  function appendAssistantSystemMessage(content: string) {
+    setAssistantMessages((current) => [...current, {
+      id: `local-system-${Date.now()}-${Math.random()}`,
+      role: "system",
+      content,
+      attachments: [],
+      createdAt: new Date().toISOString(),
+    }]);
   }
 
   function cancelAssistantCommands() {
