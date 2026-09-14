@@ -79,12 +79,13 @@ function formatElapsed(seconds: number): string {
 }
 
 function convertReferenceAliases(prompt: string, imageCount: number, videoCount: number, audioCount: number): string {
-  return prompt.replace(/@(v|a)?(\d+)(?=$|[\s，。；、,.!?！？:：])/gi, (match, kind: string | undefined, rawIndex: string) => {
+  // 标签后不再强制要求空格或标点，@1人物、@2赵辰均可直接识别。
+  return prompt.replace(/@(v|a)?(\d+)/gi, (match, kind: string | undefined, rawIndex: string) => {
     const index = Number(rawIndex);
     const limit = kind?.toLowerCase() === "v" ? videoCount : kind?.toLowerCase() === "a" ? audioCount : imageCount;
     if (!Number.isInteger(index) || index < 1 || index > limit) {
       const label = kind?.toLowerCase() === "v" ? "参考视频" : kind?.toLowerCase() === "a" ? "参考音频" : "参考图";
-      throw new Error(`${match} 没有对应的${label}。标签后请添加空格或标点。`);
+      throw new Error(`${match} 没有对应的${label}。请检查标签编号是否与已上传资源对应。`);
     }
     return kind?.toLowerCase() === "v" ? `<Video ${index}>` : kind?.toLowerCase() === "a" ? `<Audio ${index}>` : `<Picture ${index}>`;
   });
@@ -755,7 +756,7 @@ export default function PublicH3Studio() {
               {mode === "image2video-first-last" && <div className="space-y-3">{referenceSlot("start", "首帧")}{referenceSlot("end", "尾帧")}</div>}
               {mode === "reference2video" && (
                 <div className="space-y-3">
-                  <p className="text-xs leading-5 text-[#6f86b6]">至少添加一种参考资源。图片使用 @1 至 @9，视频使用 @v1 至 @v3，音频使用 @a1 至 @a3；标签后须接空格或标点。</p>
+                  <p className="text-xs leading-5 text-[#6f86b6]">至少添加一种参考资源。图片使用 @1 至 @9，视频使用 @v1 至 @v3，音频使用 @a1 至 @a3；标签后可直接接人物名或动作。</p>
                   {Array.from({ length: referenceCount }, (_, index) => referenceSlot(referenceSlotId(index), `参考图 @${index + 1}`))}
                   <div className="grid grid-cols-2 gap-2">
                     <button type="button" disabled={referenceCount >= REFERENCE_LIMIT || busy} className="border border-[#2b416e] bg-[#12264f] px-3 py-2 text-sm text-[#dbe9ff] hover:bg-[#18366d] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setReferenceCount((count) => Math.min(REFERENCE_LIMIT, count + 1))}>添加参考图</button>

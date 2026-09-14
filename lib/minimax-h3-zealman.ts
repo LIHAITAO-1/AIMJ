@@ -238,13 +238,17 @@ async function buildInputValues(
   setRequired(inputValues, widthKey, width, "宽度");
   setRequired(inputValues, heightKey, height, "高度");
 
-  // 图片节点即使未在面板中开放，也必须填入工作流里的必填 LoadImage 输入。
+  // 图片节点即使未在面板中开放，也需要纳入参数清理，避免 Zealman 保存的
+  // 示例图片继续作为默认值传入 H3 多参考工作流。
   const imageKeys = Array.from(new Set([...keys, ...Object.keys(values)].filter((key) => key.endsWith(":image"))));
+  if (imageKeys.length < imageNames.length) {
+    throw new Error(`Zealman 工作流只开放 ${imageKeys.length} 个参考图参数，当前需要 ${imageNames.length} 个`);
+  }
+  // Zealman 会把工作流保存的 formValues 一并带入任务。先清空全部图片槽位，
+  // 再按网页上传顺序写入实际图片，避免模板中的默认女性或示例图片混入任务。
+  imageKeys.forEach((key) => { inputValues[key] = ""; });
+  imageNames.forEach((name, index) => { inputValues[imageKeys[index]] = name; });
   if (imageNames.length) {
-    if (imageKeys.length < imageNames.length) {
-      throw new Error(`Zealman 工作流只开放 ${imageKeys.length} 个参考图参数，当前需要 ${imageNames.length} 个`);
-    }
-    imageNames.forEach((name, index) => { inputValues[imageKeys[index]] = name; });
     if (input.mode === "image2video-first" || input.mode === "image2video-camera") {
       if (imageKeys.length > 1) inputValues[imageKeys[1]] = imageNames[0];
     }
