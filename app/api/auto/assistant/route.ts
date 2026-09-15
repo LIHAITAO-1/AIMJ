@@ -17,6 +17,36 @@ function extractJson(text: string) {
   return start >= 0 && end > start ? text.slice(start, end + 1) : text;
 }
 
+// 从尚未闭合的 JSON 中安全提取 answer 字段，供 SSE 增量显示使用。
+function extractStreamingAnswer(text: string): string {
+  const match = /"answer"\s*:\s*"/.exec(text);
+  if (!match) return "";
+  let result = "";
+  let escaped = false;
+  for (let index = match.index + match[0].length; index < text.length; index += 1) {
+    const character = text[index];
+    if (!escaped) {
+      if (character === '"') break;
+      if (character === "\\") { escaped = true; continue; }
+      result += character;
+      continue;
+    }
+    escaped = false;
+    const escapedCharacters: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+    if (character === "u") {
+      const code = text.slice(index + 1, index + 5);
+      if (!/^[\da-fA-F]{4}$/.test(code)) break;
+      result += String.fromCharCode(Number.parseInt(code, 16));
+      index += 4;
+    } else result += escapedCharacters[character] ?? character;
+  }
+  return result;
+}
+
+function wait(milliseconds: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+}
+
 function sseEvent(type: string, data: unknown) {
   return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -62,10 +92,17 @@ export async function POST(req: NextRequest) {
       async start(controller) {
         const encoder = new TextEncoder(); const reader = upstream.body!.getReader(); const decoder = new TextDecoder();
         const fallbackPhases = ["正在读取当前剧本", "正在定位相关场次或资产", "正在检查角色、场景和分镜关系", "正在生成回答或操作建议", "正在准备执行结果"];
-        let phaseIndex = 0; let fallbackTimer: ReturnType<typeof setInterval> | undefined; let buffer = ""; let output = ""; let thinking = ""; let hasModelSummary = false; let closed = false;
+        let phaseIndex = 0; let fallbackTimer: ReturnType<typeof setInterval> | undefined; let buffer = ""; let output = ""; let thinking = ""; let streamedAnswer = ""; let hasModelSummary = false; let closed = false;
         const send = (type: string, data: unknown) => { if (!closed) controller.enqueue(encoder.encode(sseEvent(type, data))); };
         const close = () => { if (!closed) { closed = true; controller.close(); } };
         const appendThinking = (text: string, separator = "\n") => { if (text) thinking = `${thinking}${thinking ? separator : ""}${text}`; };
+        const emitAnswerDelta = (answer: string) => {
+          if (!answer.startsWith(streamedAnswer)) return;
+          const delta = answer.slice(streamedAnswer.length);
+          if (!delta) return;
+          streamedAnswer = answer;
+          send("answer_delta", { text: delta });
+        };
         try {
           send("thinking_start", { text: "AI 正在分析当前剧本" });
           const sendFallbackPhase = () => { const phase = fallbackPhases[phaseIndex++]; if (phase && !hasModelSummary) { appendThinking(phase); send("thinking_delta", { text: phase, append: "line" }); } };
@@ -79,7 +116,10 @@ export async function POST(req: NextRequest) {
               const raw = dataLine.slice(5).trim(); if (!raw || raw === "[DONE]") continue; let event: any; try { event = JSON.parse(raw); } catch { continue; }
               const type = String(event.type || ""); const delta = typeof event.delta === "string" ? event.delta : "";
               if (type.includes("reasoning_summary_text.delta") || type.includes("reasoning_summary.delta")) { if (delta) { if (!hasModelSummary) { thinking = ""; send("thinking_start", { text: "AI 正在整理思考摘要" }); } hasModelSummary = true; appendThinking(delta, ""); send("thinking_delta", { text: delta, append: "text" }); } }
-              else if (type === "response.output_text.delta") output += delta;
+              else if (type === "response.output_text.delta") {
+                output += delta;
+                emitAnswerDelta(extractStreamingAnswer(output));
+              }
               else if (type === "response.completed" && event.response) output = responseText(event.response) || output;
             }
           }
@@ -89,6 +129,19 @@ export async function POST(req: NextRequest) {
           const summary = thinking || "已完成当前剧本与相关资源的分析。";
           send("thinking_done", { text: summary });
           const parsed = normalizeAssistantResponse(JSON.parse(extractJson(output)));
+          if (parsed.answer.startsWith(streamedAnswer)) {
+            emitAnswerDelta(parsed.answer);
+          } else if (!streamedAnswer) {
+            // 兼容某些网关仅在 completed 事件返回完整结果：仍保持打字式输出体验。
+            for (const character of Array.from(parsed.answer)) {
+              streamedAnswer += character;
+              send("answer_delta", { text: character });
+              await wait(12);
+            }
+          } else {
+            streamedAnswer = parsed.answer;
+            send("answer_reset", { answer: parsed.answer });
+          }
           const assistant = await saveAssistantMessage(getPool(), workspaceKey, projectId, { role: "assistant", content: parsed.answer, thinkingSummary: summary, attachments: [], commands: parsed.commands });
           send("answer", { answer: parsed.answer, message: assistant }); send("commands", { commands: parsed.commands }); close();
         } catch (error) { if (fallbackTimer) clearInterval(fallbackTimer); send("error", { message: error instanceof Error ? error.message : "AI 助手请求失败" }); close(); }

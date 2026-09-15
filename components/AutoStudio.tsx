@@ -1605,6 +1605,7 @@ export default function AutoStudio() {
   const [assistantAttachments, setAssistantAttachments] = useState<AssistantAttachment[]>([]);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantThinking, setAssistantThinking] = useState("");
+  const [assistantStreamingAnswer, setAssistantStreamingAnswer] = useState("");
   const [assistantExpandedThinking, setAssistantExpandedThinking] = useState<string[]>([]);
   const assistantMessagesRef = useRef<HTMLDivElement>(null);
   const [assistantPending, setAssistantPending] = useState<AssistantCommand[]>([]);
@@ -1635,7 +1636,7 @@ export default function AutoStudio() {
   useEffect(() => {
     const element = assistantMessagesRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [assistantMessages, assistantThinking, assistantBusy]);
+  }, [assistantMessages, assistantThinking, assistantStreamingAnswer, assistantBusy]);
 
   function assistantDragStart(event: ReactPointerEvent<HTMLDivElement>) {
     if ((event.target as HTMLElement).closest("button")) return;
@@ -1687,6 +1688,7 @@ export default function AutoStudio() {
     setAssistantBusy(true);
     setAssistantInput("");
     setAssistantThinking("AI 正在准备分析…");
+    setAssistantStreamingAnswer("");
     setAssistantMessages((current) => [...current, localUserMessage]);
     try {
       const response = await fetch("/api/auto/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, projectId: activeProjectId, message, attachments, project: assistantProjectSnapshot }) });
@@ -1713,6 +1715,8 @@ export default function AutoStudio() {
             ? `${current}${String(payload.text || "")}`
             : `${current}${current ? "\n" : ""}${String(payload.text || "")}`);
           else if (eventType === "thinking_done" && payload.text) setAssistantThinking(String(payload.text));
+          else if (eventType === "answer_delta") setAssistantStreamingAnswer((current) => `${current}${String(payload.text || "")}`);
+          else if (eventType === "answer_reset") setAssistantStreamingAnswer(String(payload.answer || ""));
           else if (eventType === "answer") data.message = payload.message;
           else if (eventType === "commands") data.response = { commands: payload.commands };
           else if (eventType === "error") throw new Error(String(payload.message || "助手请求失败"));
@@ -1739,7 +1743,7 @@ export default function AutoStudio() {
         setAssistantPending(pending);
       }
     } catch (sendError) { setError(sendError instanceof Error ? sendError.message : "助手请求失败"); }
-    finally { setAssistantBusy(false); }
+    finally { setAssistantBusy(false); setAssistantStreamingAnswer(""); }
   }
 
   async function executeAssistantCommand(command: AssistantCommand) {
@@ -7426,6 +7430,7 @@ export default function AutoStudio() {
               </div>
             ))}
             {assistantBusy && assistantThinking && <div className="auto-assistant-thinking-live" aria-live="polite"><strong>思考摘要</strong><div>{assistantThinking}</div></div>}
+            {assistantBusy && assistantStreamingAnswer && <div className="auto-assistant-message is-assistant is-streaming" aria-live="polite"><div className="auto-assistant-bubble">{assistantStreamingAnswer}<span className="auto-assistant-caret" aria-hidden="true" /></div></div>}
             {assistantPending.length > 0 && (
               <div className="auto-assistant-confirm">
                 <strong>需要确认的操作</strong><p>{assistantPending[0].summary}</p>
