@@ -13,7 +13,11 @@ MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO=U02-minimax_h3_图生视频基础版-V2
 MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO_FIRST_LAST=U02-minimax_h3_图生视频基础版-V2
 MINIMAX_H3_ZEALMAN_WORKFLOW_IMAGE2VIDEO_CAMERA=U02-minimax_h3_图生视频基础版-V2
 MINIMAX_H3_ZEALMAN_WORKFLOW_REFERENCE2VIDEO=U06-9图版API-V5
+# 可选：Auto 设置中选择“导演台”时使用。名称必须与 Zealman 工作流 ID 完全一致。
+MINIMAX_H3_ZEALMAN_WORKFLOW_DIRECTOR=U10-DaSiWa-MiniMaxH3-MythicAlchemy-v16导演台
 ```
+
+导演台是独立的可选 H3 工作流。未配置 `MINIMAX_H3_ZEALMAN_WORKFLOW_DIRECTOR` 时，Auto 默认仍使用标准 H3；在 Auto 的“生成配置”中选择“导演台”后才会提交到该工作流。
 
 服务端会调用 `/api/workflow/generate`，用 `/api/workflow/result` 轮询，并把结果继续通过网站自己的 `/api/public/h3/video/file` 播放。H3 重模型任务完成后会调用面板的显存清理接口。
 

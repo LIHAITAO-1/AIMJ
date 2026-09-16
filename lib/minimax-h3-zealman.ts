@@ -4,6 +4,7 @@ import type {
   MiniMaxH3Request,
   MiniMaxH3SubmitResult,
   MiniMaxH3VideoMode,
+  MiniMaxH3WorkflowProfile,
 } from "./minimax-h3";
 
 type ZealmanResponse = Record<string, unknown>;
@@ -19,6 +20,8 @@ const DEFAULT_WORKFLOWS: Record<MiniMaxH3VideoMode, string> = {
   "image2video-camera": "U02-minimax_h3_图生视频基础版-V2",
   reference2video: "U06-9图版API-V5",
 };
+
+const DIRECTOR_WORKFLOW_ENV_NAME = "MINIMAX_H3_ZEALMAN_WORKFLOW_DIRECTOR";
 
 const WORKFLOW_ENV_NAMES: Record<MiniMaxH3VideoMode, string> = {
   text2video: "MINIMAX_H3_ZEALMAN_WORKFLOW_TEXT2VIDEO",
@@ -53,7 +56,14 @@ export function isZealmanConfigured(): boolean {
   return Boolean(process.env.MINIMAX_H3_ZEALMAN_URL?.trim());
 }
 
-function workflowId(mode: MiniMaxH3VideoMode): string {
+function workflowId(mode: MiniMaxH3VideoMode, profile: MiniMaxH3WorkflowProfile = "standard"): string {
+  if (profile === "director") {
+    const directorWorkflow = process.env[DIRECTOR_WORKFLOW_ENV_NAME]?.trim();
+    if (!directorWorkflow) {
+      throw new Error(`未配置 ${DIRECTOR_WORKFLOW_ENV_NAME}，请先填写 Zealman 导演台工作流 ID`);
+    }
+    return directorWorkflow;
+  }
   return process.env[WORKFLOW_ENV_NAMES[mode]]?.trim() || DEFAULT_WORKFLOWS[mode];
 }
 
@@ -200,7 +210,7 @@ function firstKey(keys: string[], predicate: (key: string) => boolean): string |
 }
 
 function promptKey(keys: string[], values: Record<string, unknown>): string | null {
-  return firstKey(keys, (key) => key.endsWith(":prompt")) || firstKey(keys, (key) => {
+  return firstKey(keys, (key) => key.endsWith(":prompt") || key.endsWith(":text")) || firstKey(keys, (key) => {
     const value = values[key];
     return key.endsWith(":value") && typeof value === "string";
   });
@@ -220,7 +230,8 @@ async function buildInputValues(
   input: MiniMaxH3Request,
   imageNames: string[],
 ): Promise<{ inputValues: Record<string, unknown>; workflowTemplate: WorkflowTemplate }> {
-  const id = workflowId(input.mode);
+  const profile = input.workflowProfile || "standard";
+  const id = workflowId(input.mode, profile);
   const config = await readWorkflowConfig(baseUrl, id);
   const keys = enabledKeys(config.apiConfig);
   const values = config.apiConfig.formValues || {};
@@ -231,12 +242,22 @@ async function buildInputValues(
   const prompt = [input.prompt.trim(), input.cameraScript?.trim()].filter(Boolean).join("\n");
 
   setRequired(inputValues, promptKey(keys, values), prompt, "提示词");
-  setRequired(inputValues, durationKey(keys, values), duration, "时长");
+  const durationInputKey = durationKey(keys, values);
+  if (profile === "standard") {
+    setRequired(inputValues, durationInputKey, duration, "时长");
+  } else if (durationInputKey) {
+    inputValues[durationInputKey] = duration;
+  }
 
-  const widthKey = firstKey(keys, (key) => key.includes(":自定义宽"));
-  const heightKey = firstKey(keys, (key) => key.includes(":自定义高"));
-  setRequired(inputValues, widthKey, width, "宽度");
-  setRequired(inputValues, heightKey, height, "高度");
+  const widthKey = firstKey(keys, (key) => key.includes(":自定义宽") || key.endsWith(":width"));
+  const heightKey = firstKey(keys, (key) => key.includes(":自定义高") || key.endsWith(":height"));
+  if (profile === "standard") {
+    setRequired(inputValues, widthKey, width, "宽度");
+    setRequired(inputValues, heightKey, height, "高度");
+  } else {
+    if (widthKey) inputValues[widthKey] = width;
+    if (heightKey) inputValues[heightKey] = height;
+  }
 
   // 图片节点即使未在面板中开放，也需要纳入参数清理，避免 Zealman 保存的
   // 示例图片继续作为默认值传入 H3 多参考工作流。
@@ -376,7 +397,7 @@ export async function submitZealmanH3Video(input: MiniMaxH3Request): Promise<Min
   }
 
   const { inputValues, workflowTemplate } = await buildInputValues(baseUrl, input, imageNames);
-  return submitZealmanWorkflowById(baseUrl, workflowId(input.mode), inputValues, workflowTemplate);
+  return submitZealmanWorkflowById(baseUrl, workflowId(input.mode, input.workflowProfile || "standard"), inputValues, workflowTemplate);
 }
 
 function outputFromResults(data: ZealmanResponse): { filename: string; subfolder: string; type: string } | null {

@@ -16,8 +16,11 @@ export type MiniMaxH3VideoMode =
   | "image2video-camera"
   | "reference2video";
 
+export type MiniMaxH3WorkflowProfile = "standard" | "director";
+
 export interface MiniMaxH3Request {
   mode: MiniMaxH3VideoMode;
+  workflowProfile?: MiniMaxH3WorkflowProfile;
   prompt: string;
   duration?: number;
   resolution?: string;

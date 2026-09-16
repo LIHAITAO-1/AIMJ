@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { submitMiniMaxH3Video, type MiniMaxH3VideoMode } from "@/lib/minimax-h3";
+import { submitMiniMaxH3Video, type MiniMaxH3VideoMode, type MiniMaxH3WorkflowProfile } from "@/lib/minimax-h3";
 
 type RequestBody = {
   mode?: MiniMaxH3VideoMode;
+  workflowProfile?: MiniMaxH3WorkflowProfile;
   prompt?: string;
   duration?: number;
   resolution?: string;
@@ -48,6 +49,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as RequestBody;
     const mode = body.mode;
+    const workflowProfile = body.workflowProfile === "director" ? "director" : "standard";
     const prompt = body.prompt?.trim() || "";
     if (!mode || !MODES.has(mode)) {
       return NextResponse.json({ ok: false, error: "请选择有效的视频生成模式" }, { status: 400 });
@@ -80,6 +82,7 @@ export async function POST(req: NextRequest) {
 
     const result = await submitMiniMaxH3Video({
       mode,
+      workflowProfile,
       prompt,
       duration: body.duration,
       resolution: body.resolution,

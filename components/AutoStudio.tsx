@@ -32,6 +32,7 @@ import type {
 type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
 type ModelKey = "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
 type H3Quality = "standard" | "high";
+type H3WorkflowProfile = "standard" | "director";
 type AutoDLQuality = "480p" | "768p" | "1080p";
 type ScriptFontSize = 12 | 14 | 16 | 18 | 20;
 type ShotStatus =
@@ -306,6 +307,7 @@ type StudioProject = {
   audioLanguage: string;
   visualMode: "live-action" | "anime";
   h3Quality: H3Quality;
+  h3WorkflowProfile: H3WorkflowProfile;
   autoDLQuality: AutoDLQuality;
   scriptFontSize: ScriptFontSize;
   updatedAt: string;
@@ -313,6 +315,7 @@ type StudioProject = {
 
 // 集中维护 Auto 页面各项默认配置，避免新建项目和页面初始状态不一致。
 const DEFAULT_H3_QUALITY: H3Quality = "high";
+const DEFAULT_H3_WORKFLOW_PROFILE: H3WorkflowProfile = "standard";
 const DEFAULT_AUTO_DL_QUALITY: AutoDLQuality = "768p";
 const DEFAULT_SCRIPT_FONT_SIZE: ScriptFontSize = 14;
 
@@ -1085,6 +1088,7 @@ function makeEmptyProject(
     audioLanguage: "zh-CN",
     visualMode: "live-action",
     h3Quality: DEFAULT_H3_QUALITY,
+    h3WorkflowProfile: DEFAULT_H3_WORKFLOW_PROFILE,
     autoDLQuality: DEFAULT_AUTO_DL_QUALITY,
     scriptFontSize: DEFAULT_SCRIPT_FONT_SIZE,
     updatedAt: new Date().toISOString(),
@@ -1451,6 +1455,10 @@ function normalizeProject(value: unknown, index: number): StudioProject | null {
       source.h3Quality === "high" || source.h3Quality === "standard"
         ? source.h3Quality
         : DEFAULT_H3_QUALITY,
+    h3WorkflowProfile:
+      source.h3WorkflowProfile === "director"
+        ? "director"
+        : DEFAULT_H3_WORKFLOW_PROFILE,
     autoDLQuality:
       source.autoDLQuality === "480p" ||
       source.autoDLQuality === "1080p"
@@ -1533,6 +1541,7 @@ export default function AutoStudio() {
   const [audioBatchRunning, setAudioBatchRunning] = useState(false);
   const [visualMode, setVisualMode] = useState<"live-action" | "anime">("live-action");
   const [h3Quality, setH3Quality] = useState<H3Quality>(DEFAULT_H3_QUALITY);
+  const [h3WorkflowProfile, setH3WorkflowProfile] = useState<H3WorkflowProfile>(DEFAULT_H3_WORKFLOW_PROFILE);
   const [autoDLQuality, setAutoDLQuality] =
     useState<AutoDLQuality>(DEFAULT_AUTO_DL_QUALITY);
   const [scriptFontSize, setScriptFontSize] =
@@ -1620,8 +1629,8 @@ export default function AutoStudio() {
   const assistantProjectSnapshot = useMemo(() => ({
     id: activeProjectId, title, script, characters, scenes, props, shots, model,
     languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled, audioLanguage,
-    visualMode, h3Quality, autoDLQuality, scriptFontSize,
-  }), [activeProjectId, title, script, characters, scenes, props, shots, model, languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled, audioLanguage, visualMode, h3Quality, autoDLQuality, scriptFontSize]);
+    visualMode, h3Quality, h3WorkflowProfile, autoDLQuality, scriptFontSize,
+  }), [activeProjectId, title, script, characters, scenes, props, shots, model, languageModel, ratio, autoDownload, inheritPreviousShot, audioProcessingEnabled, audioLanguage, visualMode, h3Quality, h3WorkflowProfile, autoDLQuality, scriptFontSize]);
 
   useEffect(() => {
     if (!workspaceKey || !activeProjectId) return;
@@ -1780,6 +1789,7 @@ export default function AutoStudio() {
         if (args.model === "h3" || args.model === "autodl-h3" || args.model === "seedance-mini" || args.model === "seedance-pro") setModel(args.model);
         if (args.languageModel) setLanguageModel(normalizeLanguageModel(args.languageModel));
         if (args.h3Quality === "standard" || args.h3Quality === "high") setH3Quality(args.h3Quality);
+        if (args.h3WorkflowProfile === "standard" || args.h3WorkflowProfile === "director") setH3WorkflowProfile(args.h3WorkflowProfile);
         if (args.autoDLQuality === "480p" || args.autoDLQuality === "768p" || args.autoDLQuality === "1080p") setAutoDLQuality(args.autoDLQuality);
         if ([12, 14, 16, 18, 20].includes(Number(args.scriptFontSize))) setScriptFontSize(Number(args.scriptFontSize) as ScriptFontSize);
         setNotice("助手已更新生成配置");
@@ -1959,6 +1969,7 @@ export default function AutoStudio() {
         setAudioLanguage(normalizeAutoAudioLanguage(activeProject.audioLanguage));
         setVisualMode(activeProject.visualMode);
         setH3Quality(activeProject.h3Quality);
+        setH3WorkflowProfile(activeProject.h3WorkflowProfile);
         setAutoDLQuality(activeProject.autoDLQuality);
         setScriptFontSize(activeProject.scriptFontSize);
       }
@@ -2040,6 +2051,7 @@ export default function AutoStudio() {
           setAudioLanguage(normalizeAutoAudioLanguage(activeProject.audioLanguage));
           setVisualMode(activeProject.visualMode);
           setH3Quality(activeProject.h3Quality);
+          setH3WorkflowProfile(activeProject.h3WorkflowProfile);
           setAutoDLQuality(activeProject.autoDLQuality);
           setScriptFontSize(activeProject.scriptFontSize);
           setNotice("已从服务器恢复剧本");
@@ -2083,6 +2095,7 @@ export default function AutoStudio() {
               audioLanguage,
               visualMode,
               h3Quality,
+              h3WorkflowProfile,
               autoDLQuality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
@@ -2122,6 +2135,7 @@ export default function AutoStudio() {
     audioLanguage,
     visualMode,
     h3Quality,
+    h3WorkflowProfile,
     autoDLQuality,
     scriptFontSize,
   ]);
@@ -4103,6 +4117,7 @@ export default function AutoStudio() {
             duration: Math.min(15, shot.duration),
             videoAspectRatio: ratio,
             resolution: h3Quality,
+            workflowProfile: h3WorkflowProfile,
             imageUrl: h3FirstFrame?.url,
             startImageUrl: h3FirstFrame?.url,
             referenceImageUrls: h3ExtraReferences
@@ -5272,6 +5287,7 @@ export default function AutoStudio() {
     setAudioLanguage(normalizeAutoAudioLanguage(project.audioLanguage));
     setVisualMode(project.visualMode ?? "live-action");
     setH3Quality(project.h3Quality ?? DEFAULT_H3_QUALITY);
+    setH3WorkflowProfile(project.h3WorkflowProfile ?? DEFAULT_H3_WORKFLOW_PROFILE);
     setAutoDLQuality(project.autoDLQuality ?? DEFAULT_AUTO_DL_QUALITY);
     setScriptFontSize(project.scriptFontSize ?? DEFAULT_SCRIPT_FONT_SIZE);
     setSelectedCharacter(null);
@@ -5305,6 +5321,7 @@ export default function AutoStudio() {
               audioLanguage,
               visualMode,
               h3Quality,
+              h3WorkflowProfile,
               autoDLQuality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
@@ -5338,6 +5355,7 @@ export default function AutoStudio() {
               audioProcessingEnabled,
               visualMode,
               h3Quality,
+              h3WorkflowProfile,
               autoDLQuality,
               scriptFontSize,
               updatedAt: new Date().toISOString(),
@@ -6555,18 +6573,37 @@ export default function AutoStudio() {
                     </select>
                   </label>
                   {model === "h3" && (
-                    <label>
-                      H3 清晰度
-                      <select
-                        value={h3Quality}
-                        onChange={(event) =>
-                          setH3Quality(event.target.value as H3Quality)
-                        }
-                      >
-                        <option value="standard">标准</option>
-                        <option value="high">高清</option>
-                      </select>
-                    </label>
+                    <>
+                      <label>
+                        H3 工作流
+                        <select
+                          value={h3WorkflowProfile}
+                          onChange={(event) =>
+                            setH3WorkflowProfile(event.target.value as H3WorkflowProfile)
+                          }
+                        >
+                          <option value="standard">标准 H3</option>
+                          <option value="director">导演台</option>
+                        </select>
+                      </label>
+                      <label>
+                        H3 清晰度
+                        <select
+                          value={h3Quality}
+                          onChange={(event) =>
+                            setH3Quality(event.target.value as H3Quality)
+                          }
+                        >
+                          <option value="standard">标准</option>
+                          <option value="high">高清</option>
+                        </select>
+                      </label>
+                      {h3WorkflowProfile === "director" && (
+                        <p>
+                          导演台需要在服务端配置 <strong>MINIMAX_H3_ZEALMAN_WORKFLOW_DIRECTOR</strong>；未配置时不会影响标准 H3。
+                        </p>
+                      )}
+                    </>
                   )}
                   {model === "autodl-h3" && (
                     <label>
