@@ -5,7 +5,6 @@ import {
   AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
   compactStoryboardPrompt,
-  extractScriptSceneAssetNames,
   parseAutoScriptScenes,
   splitAutoScriptScenes,
   type AutoDialogueSegment,
@@ -28,168 +27,60 @@ import type {
   AssistantCommand,
   AssistantMessage,
 } from "@/lib/auto-assistant";
-
-type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
-type ModelKey = "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
-type H3Quality = "standard" | "high";
-type H3WorkflowProfile = "standard" | "director";
-type AutoDLQuality = "480p" | "768p" | "1080p";
-type ScriptFontSize = 12 | 14 | 16 | 18 | 20;
-type ShotStatus =
-  | "idle"
-  | "queued"
-  | "processing"
-  | "ready"
-  | "failed"
-  | "stopped";
-
-type ImageTaskAction = "character-sheet" | "character-text" | "scene" | "prop";
-type CharacterBatchAction = "character-text" | "character-sheet" | null;
-type CharacterType = "individual" | "group";
-type ImageGenerationOptions = {
-  silent?: boolean;
-  onFailure?: (message: string) => void;
-};
-
-type PendingImageTask = {
-  taskId: string;
-  action: ImageTaskAction;
-  startedAt: number;
-};
-
-type PendingAnalysisTask = {
-  id: string;
-  script: string;
-  startedAt: number;
-  visualMode: "live-action" | "anime";
-  languageModel: LanguageModelKey;
-  // 实体识别完成后立即展示角色和场景，分镜继续在后台生成。
-  entitiesReady?: boolean;
-};
-
-type Character = {
-  id: string;
-  name: string;
-  gender: string;
-  age: string;
-  role: string;
-  description: string;
-  backstory: string;
-  image: string;
-  characterType?: CharacterType;
-  referenceImage?: string;
-  style?: string;
-  imageTask?: PendingImageTask;
-  voiceAsset?: AutoVoiceAsset;
-  voiceAssets?: Record<string, AutoVoiceAsset>;
-};
-
-type Scene = {
-  id: string;
-  name: string;
-  time: string;
-  description: string;
-  image: string;
-  style?: string;
-  imageTask?: PendingImageTask;
-};
-
-type Prop = {
-  id: string;
-  name: string;
-  description: string;
-  image: string;
-  style?: string;
-  imageTask?: PendingImageTask;
-};
-
-const IMAGE_STYLE_PRESETS = [
-  {
-    value: "cinematic-realistic",
-    label: "电影写实",
-    prompt:
-      "电影级写实风格，真实人物与真实材质，电影布光，细腻皮肤纹理，统一的视觉连续性",
-  },
-  {
-    value: "pixel-art",
-    label: "像素风",
-    prompt: "精致像素艺术风格，清晰像素边缘，复古游戏色彩，统一像素比例",
-  },
-  {
-    value: "miyazaki-anime",
-    label: "宫崎骏动漫风",
-    prompt: "温暖手绘动画风格，柔和自然光，细腻背景，富有想象力的日式动画质感",
-  },
-  {
-    value: "ink-wash",
-    label: "国风水墨",
-    prompt: "中国水墨画风格，留白构图，墨色层次，东方审美，简洁而有意境",
-  },
-  {
-    value: "3d-animation",
-    label: "3D动画",
-    prompt: "高质量3D动画风格，立体建模，柔和材质，清晰轮廓，统一角色比例",
-  },
-  {
-    value: "comic-illustration",
-    label: "漫画插画",
-    prompt: "精致漫画插画风格，清晰线稿，丰富色彩，戏剧化构图，统一角色设定",
-  },
-] as const;
-
-const DEFAULT_IMAGE_STYLE = IMAGE_STYLE_PRESETS[0].value;
-
-function stylePromptFor(value?: string) {
-  return (
-    IMAGE_STYLE_PRESETS.find((item) => item.value === value)?.prompt ||
-    IMAGE_STYLE_PRESETS[0].prompt
-  );
-}
-
-function normalizeImageTask(value: unknown): PendingImageTask | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const item = value as Partial<PendingImageTask>;
-  if (
-    typeof item.taskId !== "string" ||
-    !item.taskId ||
-    (item.action !== "character-sheet" &&
-      item.action !== "character-text" &&
-      item.action !== "scene" &&
-      item.action !== "prop") ||
-    typeof item.startedAt !== "number" ||
-    !Number.isFinite(item.startedAt)
-  ) {
-    return undefined;
-  }
-  return {
-    taskId: item.taskId,
-    action: item.action,
-    startedAt: item.startedAt,
-  };
-}
-
-function normalizeAnalysisTask(value: unknown): PendingAnalysisTask | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const item = value as Partial<PendingAnalysisTask>;
-  if (
-    typeof item.id !== "string" ||
-    !/^[A-Za-z0-9-]{20,80}$/.test(item.id) ||
-    typeof item.script !== "string" ||
-    !item.script.trim() ||
-    typeof item.startedAt !== "number" ||
-    !Number.isFinite(item.startedAt)
-  ) {
-    return undefined;
-  }
-  return {
-    id: item.id,
-    script: item.script,
-    startedAt: item.startedAt,
-    visualMode: item.visualMode === "anime" ? "anime" : "live-action",
-    languageModel: normalizeLanguageModel(item.languageModel),
-    entitiesReady: item.entitiesReady === true,
-  };
-}
+import {
+  DEFAULT_AUTO_DL_QUALITY,
+  DEFAULT_H3_QUALITY,
+  DEFAULT_H3_WORKFLOW_PROFILE,
+  DEFAULT_IMAGE_STYLE,
+  DEFAULT_SCRIPT_FONT_SIZE,
+  IMAGE_STYLE_PRESETS,
+  stylePromptFor,
+} from "@/lib/auto-studio/constants";
+import {
+  generatedCameraDescription,
+  generatedMatchesShot,
+  audioVariantFor,
+  audioVideoUrlFor,
+  isGroupCharacter,
+  isRetryableVideoError,
+  isUsableVisualAsset,
+  normalizeProject,
+  mergeScenesWithScriptAssets,
+  makeEmptyProject,
+  normalizeShotForRender,
+  primarySceneId,
+  autoDLResolutionFor,
+  videoErrorMessage,
+  parseVideoApiResponse,
+  sceneNamesReferToSameAsset,
+} from "@/lib/auto-studio/normalization";
+import type {
+  Character,
+  CharacterBatchAction,
+  CharacterType,
+  H3Quality,
+  H3WorkflowProfile,
+  ImageGenerationOptions,
+  ImageTaskAction,
+  ModelKey,
+  PendingAnalysisTask,
+  PendingImageTask,
+  Prop,
+  Scene,
+  ScriptFontSize,
+  StudioProject,
+  Tab,
+  AutoDLQuality,
+  GeneratedStoryboardShot,
+  Shot,
+  VideoQueueInfo,
+  ShotStatus,
+} from "@/lib/auto-studio/types";
+import { LoadingImage, LoadingVideo } from "@/components/auto-studio/MediaPreview";
+import { AutoSidebar } from "@/components/auto-studio/Sidebar";
+import { persistLegacyAutoImageUrl } from "@/lib/auto-studio/media";
+import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
+import { pollAutoAudioTask, pollAutoLipSyncTask } from "@/lib/auto-studio/tasks/audio";
 
 function isUsableCharacterReference(value?: string): boolean {
   const source = value?.trim() || "";
@@ -203,122 +94,6 @@ function isUsableCharacterReference(value?: string): boolean {
   }
 }
 
-type Shot = {
-  id: string;
-  number: number;
-  sceneNo: string;
-  shotIndex?: number;
-  shotCount?: number;
-  time: string;
-  // sceneId 保留为旧项目兼容的主场景；新逻辑始终读取有序 sceneIds。
-  sceneId: string;
-  sceneIds: string[];
-  characterIds: string[];
-  propIds: string[];
-  duration: number;
-  continuity: boolean;
-  story: string;
-  beatIds?: string[];
-  camera: string;
-  prompt?: string;
-  subshots?: AutoSubshot[];
-  dialogueSegments?: AutoDialogueSegment[];
-  status: ShotStatus;
-  videoUrl: string;
-  // 保存原始视频、对白音频和最终合成视频，刷新后仍能继续使用。
-  finalVideoUrl?: string;
-  audioUrl?: string;
-  audioTaskId?: string;
-  audioStatus?: "processing" | "ready" | "failed";
-  lipSyncStatus?: "processing" | "ready" | "skipped" | "failed";
-  audioError?: string;
-  audioVariants?: Record<string, AutoAudioVariant>;
-  // 当前镜头完成后提取的尾帧，用于下一镜头承接。
-  lastFrameUrl?: string;
-  error: string;
-  // 保存外部视频任务信息，等待超时或刷新页面后仍可继续查询结果。
-  taskId?: string;
-  provider?: ModelKey;
-  taskStartedAt?: number;
-};
-
-type VideoQueueInfo = {
-  position: number | null;
-  ahead: number | null;
-  total: number;
-  isRunning: boolean;
-};
-
-type GeneratedStoryboardShot = {
-  scriptSceneId?: string;
-  sceneNo?: string;
-  shotIndex?: number;
-  shotCount?: number;
-  sceneName?: string;
-  time?: string;
-  sourceText?: string;
-  characterNames?: string[];
-  durationSec?: number;
-  prompt?: string;
-  beatIds?: string[];
-  subshots?: AutoSubshot[];
-  dialogueSegments?: AutoDialogueSegment[];
-  imagePrompt?: string;
-  videoPrompt?: string;
-  scriptLine?: string;
-  cameraNote?: string;
-  shotType?: string;
-  angle?: string;
-  movement?: string;
-  lens?: string;
-};
-
-function generatedCameraDescription(shot: GeneratedStoryboardShot | undefined) {
-  if (!shot) return "";
-  const cameraNote =
-    typeof shot.cameraNote === "string" ? shot.cameraNote.trim() : "";
-  const details = [shot.shotType, shot.angle, shot.movement, shot.lens]
-    .filter(
-      (item): item is string =>
-        typeof item === "string" && item.trim().length > 0,
-    )
-    .map((item) => item.trim());
-  return Array.from(new Set([cameraNote, ...details]))
-    .filter(Boolean)
-    .join("，");
-}
-
-type StudioProject = {
-  id: string;
-  title: string;
-  sourceScript: string;
-  script: string;
-  characters: Character[];
-  scenes: Scene[];
-  props: Prop[];
-  shots: Shot[];
-  analysisTask?: PendingAnalysisTask;
-  model: ModelKey;
-  languageModel: LanguageModelKey;
-  ratio: string;
-  autoDownload: boolean;
-  inheritPreviousShot: boolean;
-  audioProcessingEnabled: boolean;
-  audioLanguage: string;
-  visualMode: "live-action" | "anime";
-  h3Quality: H3Quality;
-  h3WorkflowProfile: H3WorkflowProfile;
-  autoDLQuality: AutoDLQuality;
-  scriptFontSize: ScriptFontSize;
-  updatedAt: string;
-};
-
-// 集中维护 Auto 页面各项默认配置，避免新建项目和页面初始状态不一致。
-const DEFAULT_H3_QUALITY: H3Quality = "high";
-const DEFAULT_H3_WORKFLOW_PROFILE: H3WorkflowProfile = "standard";
-const DEFAULT_AUTO_DL_QUALITY: AutoDLQuality = "768p";
-const DEFAULT_SCRIPT_FONT_SIZE: ScriptFontSize = 14;
-
 function persistProjectsLocally(projects: StudioProject[], activeProjectId: string) {
   try {
     window.localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(projects));
@@ -326,125 +101,6 @@ function persistProjectsLocally(projects: StudioProject[], activeProjectId: stri
   } catch {
     // 自动保存仍会继续尝试，缓存空间不足时由页面统一提示。
   }
-}
-
-type LoadingImageProps = {
-  src?: string;
-  alt: string;
-  onPersistentUrl?: (url: string) => void;
-};
-
-const persistedAutoImageUrls = new Map<string, Promise<string>>();
-
-function persistLegacyAutoImageUrl(imageUrl: string): Promise<string> {
-  const source = new URL(imageUrl, window.location.origin);
-  if (source.pathname !== "/api/auto/images/file") return Promise.resolve(imageUrl);
-  const cached = persistedAutoImageUrls.get(source.toString());
-  if (cached) return cached;
-  const request = fetch("/api/auto/images/persist", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      taskId: source.searchParams.get("taskId") || "",
-      filename: source.searchParams.get("filename") || "",
-      subfolder: source.searchParams.get("subfolder") || "",
-      type: source.searchParams.get("type") || "output",
-    }),
-  })
-    .then(async (response) => {
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok || typeof data.url !== "string") {
-        throw new Error(data.error || "旧图片持久化失败");
-      }
-      return data.url;
-    })
-    .catch((error) => {
-      persistedAutoImageUrls.delete(source.toString());
-      throw error;
-    });
-  persistedAutoImageUrls.set(source.toString(), request);
-  return request;
-}
-
-function LoadingImage({ src, alt, onPersistentUrl }: LoadingImageProps) {
-  const normalizedSrc = typeof src === "string" ? src.trim() : "";
-  const [settledSrc, setSettledSrc] = useState("");
-  const [imageFailed, setImageFailed] = useState(false);
-  const migrationAttempted = useRef("");
-  const isSystemPlaceholder = normalizedSrc.startsWith("/styles/");
-  const showImage = Boolean(normalizedSrc) && !isSystemPlaceholder && !imageFailed;
-  const loading = showImage && settledSrc !== normalizedSrc;
-
-  useEffect(() => {
-    setSettledSrc("");
-    setImageFailed(false);
-  }, [normalizedSrc]);
-
-  useEffect(() => {
-    if (loading || !normalizedSrc || migrationAttempted.current === normalizedSrc) return;
-    const source = new URL(normalizedSrc, window.location.origin);
-    if (source.pathname !== "/api/auto/images/file" || !onPersistentUrl) return;
-    migrationAttempted.current = normalizedSrc;
-    let cancelled = false;
-    void persistLegacyAutoImageUrl(normalizedSrc)
-      .then((url) => {
-        if (!cancelled && url !== normalizedSrc) onPersistentUrl(url);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [loading, normalizedSrc, onPersistentUrl]);
-
-  return (
-    <div className="auto-image-loading" aria-busy={loading}>
-      {loading && <span className="result-spinner auto-media-spinner" aria-hidden="true" />}
-      {showImage ? (
-        <img
-          src={normalizedSrc}
-          alt={alt}
-          onLoad={() => setSettledSrc(normalizedSrc)}
-          onError={() => {
-            // 图片地址失效时使用统一占位图，不把系统示例图当作真实角色图。
-            setImageFailed(true);
-            setSettledSrc(normalizedSrc);
-          }}
-        />
-      ) : (
-        <span className="auto-image-fallback" aria-hidden="true" />
-      )}
-    </div>
-  );
-}
-
-type LoadingVideoProps = {
-  src: string;
-};
-
-function LoadingVideo({ src }: LoadingVideoProps) {
-  const normalizedSrc = src.trim();
-  const [settledSrc, setSettledSrc] = useState("");
-  const loading = Boolean(normalizedSrc) && settledSrc !== normalizedSrc;
-
-  useEffect(() => {
-    if (!normalizedSrc) setSettledSrc("");
-  }, [normalizedSrc]);
-
-  return (
-    <div className={`result-video-frame ${loading ? "is-loading" : ""}`}>
-      {loading && <span className="result-spinner auto-media-spinner" aria-hidden="true" />}
-      {normalizedSrc ? (
-        <video
-          src={normalizedSrc}
-          controls
-          playsInline
-          onLoadedData={() => setSettledSrc(normalizedSrc)}
-          onCanPlay={() => setSettledSrc(normalizedSrc)}
-          onError={() => setSettledSrc(normalizedSrc)}
-        />
-      ) : null}
-    </div>
-  );
 }
 
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
@@ -457,121 +113,11 @@ const VIDEO_POLL_INTERVAL_MS = 3_500;
 const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const VIDEO_POLL_TIMEOUT = "VIDEO_POLL_TIMEOUT";
 const VIDEO_LAST_FRAME_TIMEOUT_MS = 120_000;
-const AUDIO_POLL_INTERVAL_MS = 10_000;
-const AUDIO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 // 图片任务同样由服务器异步执行，刷新后按任务创建时间恢复查询。
 const IMAGE_POLL_INTERVAL_MS = 10_000;
 const IMAGE_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const IMAGE_POLL_TIMEOUT = "IMAGE_POLL_TIMEOUT";
 
-type VideoApiResponse = {
-  ok?: boolean;
-  error?: string;
-  status?: string;
-  taskId?: string;
-  videoUrl?: string;
-  queue?: VideoQueueInfo;
-};
-
-// 网关超时可能返回 HTML，先读取文本并给出可理解的接口错误，避免 JSON 解析报错掩盖真实原因。
-async function parseVideoApiResponse(response: Response): Promise<VideoApiResponse> {
-  const text = await response.text();
-  try {
-    const data = JSON.parse(text) as VideoApiResponse;
-    if (data && typeof data === "object" && !Array.isArray(data)) return data;
-  } catch {
-    // 由下面的统一错误信息说明非 JSON 响应状态。
-  }
-  const contentType = response.headers.get("content-type") || "未知响应类型";
-  const detail = text
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 240);
-  throw new Error([
-    `视频接口返回异常：HTTP ${response.status}`,
-    contentType,
-    detail ? `服务端信息：${detail}` : "",
-  ].filter(Boolean).join("，"));
-}
-
-// 统一处理空 Error.message，避免失败状态只有“生成失败”而没有任何可追踪信息。
-function videoErrorMessage(error: unknown, fallback = "视频生成失败，服务端未返回具体原因"): string {
-  if (error instanceof Error && error.message.trim()) return error.message.trim();
-  if (typeof error === "string" && error.trim()) return error.trim();
-  return fallback;
-}
-
-// 新分析结果必须用剧情节拍 ID 精确匹配；只有旧数据没有节拍 ID 时才兼容镜号匹配。
-function generatedMatchesShot(item: GeneratedStoryboardShot, shot: Shot): boolean {
-  if (item.sceneNo !== shot.sceneNo) return false;
-  const expected = shot.beatIds || [];
-  if (expected.length) return Array.isArray(item.beatIds) && JSON.stringify(item.beatIds) === JSON.stringify(expected);
-  return Number(item.shotIndex || 0) === Number(shot.shotIndex || 0);
-}
-
-// 仅对服务端生成失败重试，主动停止、过期轮询和参数错误必须保持原状态。
-function isRetryableVideoError(error: unknown): boolean {
-  const message = videoErrorMessage(error);
-  if (message === "TASK_STOPPED" || message === "STALE_VIDEO_TASK" || message === VIDEO_POLL_TIMEOUT) return false;
-  if (error instanceof Error && error.name === "AbortError") return false;
-  return !/(参数|校验|缺少|无效|不支持|INVALID|VALIDATION|ABORTED|CANCELLED)/i.test(message);
-}
-
-function autoDLResolutionFor(ratio: string, quality: AutoDLQuality): AutoDLVideoResolution {
-  const vertical = ratio === "9:16" || ratio === "3:4";
-  if (quality === "480p") return vertical ? "480p竖" : "480p横";
-  if (quality === "1080p") return vertical ? "1080p竖" : "1080p横";
-  return vertical ? "768p竖" : "768p横";
-}
-
-function isGroupCharacter(character?: Pick<Character, "characterType"> | null): boolean {
-  return character?.characterType === "group";
-}
-
-function safeIdList(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-    : [];
-}
-
-function isUsableVisualAsset(value?: string): boolean {
-  const source = value?.trim() || "";
-  if (!source) return false;
-  try {
-    const url = new URL(source, "http://auto.local");
-    return !url.pathname.startsWith("/styles/");
-  } catch {
-    return false;
-  }
-}
-
-function normalizeSceneIds(value: unknown, legacySceneId: unknown, fallbackId = ""): string[] {
-  const sceneIds = safeIdList(value);
-  if (sceneIds.length) return sceneIds;
-  const legacy = typeof legacySceneId === "string" ? legacySceneId.trim() : "";
-  return legacy ? [legacy] : fallbackId ? [fallbackId] : [];
-}
-
-function primarySceneId(shot: Pick<Shot, "sceneId" | "sceneIds">): string {
-  return shot.sceneIds[0] || shot.sceneId;
-}
-
-function normalizeShotForRender(shot: Shot): Shot {
-  // 兼容固定道具功能上线前保存的旧分镜，避免异常字段中断整张分镜表渲染。
-  return {
-    ...shot,
-    sceneIds: normalizeSceneIds(shot.sceneIds, shot.sceneId),
-    sceneId: primarySceneId({ ...shot, sceneIds: normalizeSceneIds(shot.sceneIds, shot.sceneId) }),
-    characterIds: safeIdList(shot.characterIds),
-    propIds: safeIdList(shot.propIds),
-    error: shot.status === "failed"
-      ? shot.error?.trim() || "视频任务失败，未返回具体原因"
-      : shot.error || "",
-  };
-}
 const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
   const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
   return /^[A-Za-z0-9_-]{20,160}$/.test(configured)
@@ -1064,418 +610,6 @@ function nextProjectTitle(projects: StudioProject[]): string {
   let suffix = 2;
   while (titles.has(`${baseTitle}${suffix}`)) suffix += 1;
   return `${baseTitle}${suffix}`;
-}
-
-function makeEmptyProject(
-  id = `project-${Date.now()}`,
-  projectTitle = "新剧本",
-): StudioProject {
-  return {
-    id,
-    title: projectTitle,
-    sourceScript: "",
-    script: "",
-    characters: [],
-    scenes: [],
-    props: [],
-    shots: [],
-    model: "h3",
-    languageModel: "deepseek-v4-flash",
-    ratio: "9:16",
-    autoDownload: true,
-    inheritPreviousShot: false,
-    audioProcessingEnabled: false,
-    audioLanguage: "zh-CN",
-    visualMode: "live-action",
-    h3Quality: DEFAULT_H3_QUALITY,
-    h3WorkflowProfile: DEFAULT_H3_WORKFLOW_PROFILE,
-    autoDLQuality: DEFAULT_AUTO_DL_QUALITY,
-    scriptFontSize: DEFAULT_SCRIPT_FONT_SIZE,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-function normalizeVoiceAssets(value: unknown): Record<string, AutoVoiceAsset> {
-  if (!value || typeof value !== "object") return {};
-  const result: Record<string, AutoVoiceAsset> = {};
-  for (const [language, raw] of Object.entries(value)) {
-    if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(language)) continue;
-    if (!raw || typeof raw !== "object") continue;
-    const item = raw as Partial<AutoVoiceAsset>;
-    result[language] = {
-      provider: typeof item.provider === "string" ? item.provider : undefined,
-      voiceId: typeof item.voiceId === "string" ? item.voiceId : undefined,
-      referenceAudioUrl: typeof item.referenceAudioUrl === "string" ? item.referenceAudioUrl : undefined,
-      status: item.status === "processing" || item.status === "ready" || item.status === "failed" ? item.status : undefined,
-      taskId: typeof item.taskId === "string" ? item.taskId : undefined,
-      error: typeof item.error === "string" ? item.error : undefined,
-    };
-  }
-  return result;
-}
-
-function normalizeAudioVariants(item: Partial<Shot>): Record<string, AutoAudioVariant> {
-  const result: Record<string, AutoAudioVariant> = {};
-  if (item.audioVariants && typeof item.audioVariants === "object") {
-    for (const [language, raw] of Object.entries(item.audioVariants)) {
-      if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(language)) continue;
-      if (!raw || typeof raw !== "object") continue;
-      const variant = raw as Partial<AutoAudioVariant>;
-      const translatedSegments = Array.isArray(variant.translatedSegments)
-        ? variant.translatedSegments.filter((segment) =>
-            Boolean(segment && typeof segment.characterName === "string" && typeof segment.text === "string"),
-          ).map((segment) => ({
-            characterName: segment.characterName,
-            text: segment.text,
-            startSec: Number(segment.startSec) || 0,
-            endSec: Number(segment.endSec) || 0,
-          }))
-        : undefined;
-      result[language] = {
-        language,
-        translatedSegments,
-        audioUrl: typeof variant.audioUrl === "string" ? variant.audioUrl : undefined,
-        audioTaskId: typeof variant.audioTaskId === "string" ? variant.audioTaskId : undefined,
-        audioStatus: variant.audioStatus === "processing" || variant.audioStatus === "ready" || variant.audioStatus === "failed" ? variant.audioStatus : undefined,
-        finalVideoUrl: typeof variant.finalVideoUrl === "string" ? variant.finalVideoUrl : undefined,
-        sourceVideoUrl: typeof variant.sourceVideoUrl === "string" ? variant.sourceVideoUrl : undefined,
-        lipSyncStatus: variant.lipSyncStatus === "processing" || variant.lipSyncStatus === "ready" || variant.lipSyncStatus === "skipped" || variant.lipSyncStatus === "failed" ? variant.lipSyncStatus : undefined,
-        audioError: typeof variant.audioError === "string" ? variant.audioError : undefined,
-        sourceDialogueHash: typeof variant.sourceDialogueHash === "string" ? variant.sourceDialogueHash : undefined,
-      };
-    }
-  }
-  if (!result["zh-CN"] && (item.audioUrl || item.finalVideoUrl || item.audioTaskId)) {
-    result["zh-CN"] = {
-      language: "zh-CN",
-      translatedSegments: item.dialogueSegments,
-      audioUrl: typeof item.audioUrl === "string" ? item.audioUrl : undefined,
-      audioTaskId: typeof item.audioTaskId === "string" ? item.audioTaskId : undefined,
-      audioStatus: item.audioStatus,
-      finalVideoUrl: typeof item.finalVideoUrl === "string" ? item.finalVideoUrl : undefined,
-      sourceVideoUrl: typeof item.videoUrl === "string" ? item.videoUrl : undefined,
-      lipSyncStatus: item.lipSyncStatus,
-      audioError: typeof item.audioError === "string" ? item.audioError : undefined,
-    };
-  }
-  return result;
-}
-
-function audioVariantFor(shot: Shot, language: string): AutoAudioVariant | undefined {
-  return shot.audioVariants?.[language]
-    || (language === "zh-CN" && (shot.audioUrl || shot.finalVideoUrl)
-      ? {
-          language,
-          audioUrl: shot.audioUrl,
-          finalVideoUrl: shot.finalVideoUrl,
-          audioStatus: shot.audioStatus,
-          lipSyncStatus: shot.lipSyncStatus,
-          audioError: shot.audioError,
-          audioTaskId: shot.audioTaskId,
-          sourceVideoUrl: shot.videoUrl,
-        }
-      : undefined);
-}
-
-function audioVideoUrlFor(shot: Shot, language: string): string {
-  const variant = audioVariantFor(shot, language);
-  return variant?.finalVideoUrl || (language === "zh-CN" ? shot.finalVideoUrl : "") || shot.videoUrl;
-}
-
-function normalizedSceneKey(value: string): string {
-  return value.normalize("NFKC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
-}
-
-function sceneNamesReferToSameAsset(assetName: string, scriptName: string): boolean {
-  const assetKey = normalizedSceneKey(assetName);
-  const scriptKey = normalizedSceneKey(scriptName);
-  if (!assetKey || !scriptKey) return false;
-  if (assetKey === scriptKey) return true;
-  // 仅接受足够具体的单向包含关系，例如“赵辰的香港公寓”对应“香港公寓”。
-  return (assetKey.length >= 3 && assetKey.includes(scriptKey))
-    || (scriptKey.length >= 3 && scriptKey.includes(assetKey));
-}
-
-function mergeScenesWithScriptAssets(script: string, detectedScenes: Scene[]): Scene[] {
-  const scriptSceneNames = extractScriptSceneAssetNames(script);
-  if (!scriptSceneNames.length) return detectedScenes;
-
-  const usedDetectedIndexes = new Set<number>();
-  const canonicalScenes = scriptSceneNames.map((name) => {
-    const detectedIndex = detectedScenes.findIndex((scene, index) =>
-      !usedDetectedIndexes.has(index) && sceneNamesReferToSameAsset(scene.name, name));
-    const detected = detectedIndex >= 0 ? detectedScenes[detectedIndex] : undefined;
-    if (detectedIndex >= 0) usedDetectedIndexes.add(detectedIndex);
-    const key = normalizedSceneKey(name);
-    return {
-      id: detected?.id || `scene-script-${encodeURIComponent(key).replace(/%/g, "")}`,
-      name,
-      time: detected?.time || "日 / 内",
-      description: detected?.description || `剧本场次地点“${name}”的稳定环境资产，请补充空间结构、材质和光线。`,
-      image: detected?.image || "/styles/illustration/02.jpg",
-      style: detected?.style || DEFAULT_IMAGE_STYLE,
-      imageTask: detected?.imageTask,
-    };
-  });
-  // 仍保留模型从正文中额外识别到的地点，但场次标题资产始终排在前面并使用原始名称。
-  return [...canonicalScenes, ...detectedScenes.filter((_, index) => !usedDetectedIndexes.has(index))];
-}
-
-// 历史项目曾按包含关系合并地点。加载时按剧本场次拆回精确地点，并保留镜头的媒体与状态字段。
-function repairHistoricalSceneAssignments(
-  script: string,
-  scenes: Scene[],
-  shots: Shot[],
-): { scenes: Scene[]; shots: Shot[] } {
-  if (!script.trim()) return { scenes, shots };
-  const parsedScenes = parseAutoScriptScenes(script);
-  const names = Array.from(new Set(parsedScenes.flatMap((scene) => scene.sceneNames)
-    .map((name) => name.trim())
-    .filter((name) => name && name !== "未命名场景")));
-  if (!names.length) return { scenes, shots };
-
-  const nextScenes = [...scenes];
-  const idsByName = new Map(nextScenes.map((scene) => [normalizedSceneKey(scene.name), scene.id]));
-  for (const name of names) {
-    const key = normalizedSceneKey(name);
-    if (idsByName.has(key)) continue;
-    // 只在历史修复时从复合场景复制资源；正常分析流程始终走精确名称匹配。
-    const composite = nextScenes.find((scene) => {
-      const sourceKey = normalizedSceneKey(scene.name);
-      return sourceKey !== key && sourceKey.includes(key);
-    });
-    const id = `scene-script-${encodeURIComponent(key).replace(/%/g, "")}`;
-    nextScenes.push({
-      ...(composite || {}),
-      id,
-      name,
-      time: composite?.time || "日 / 内",
-      description: composite?.description || "请补充场景、光线与材质设定。",
-      image: composite?.image || "/styles/illustration/02.jpg",
-      style: composite?.style || DEFAULT_IMAGE_STYLE,
-      imageTask: composite?.imageTask,
-    });
-    idsByName.set(key, id);
-  }
-
-  const targetIdsBySceneNo = new Map<string, string[]>();
-  for (const parsed of parsedScenes) {
-    const ids = Array.from(new Set(parsed.sceneNames
-      .map((name) => idsByName.get(normalizedSceneKey(name)))
-      .filter((id): id is string => Boolean(id))));
-    if (ids.length) targetIdsBySceneNo.set(parsed.sceneNo, ids);
-  }
-  const nextShots = shots.map((shot) => {
-    const sceneIds = targetIdsBySceneNo.get(shot.sceneNo);
-    return sceneIds?.length ? { ...shot, sceneIds, sceneId: sceneIds[0] } : shot;
-  });
-  const referenced = new Set(nextShots.flatMap((shot) => shot.sceneIds));
-  const expectedKeys = new Set(names.map(normalizedSceneKey));
-  return {
-    scenes: nextScenes.filter((scene) => {
-      const key = normalizedSceneKey(scene.name);
-      // 删除已不再引用的复合场景，避免再次被人工选择并重新合并。
-      return expectedKeys.has(key) || referenced.has(scene.id)
-        || !names.some((name) => key !== normalizedSceneKey(name) && key.includes(normalizedSceneKey(name)));
-    }),
-    shots: nextShots,
-  };
-}
-
-function normalizeProject(value: unknown, index: number): StudioProject | null {
-  if (!value || typeof value !== "object") return null;
-  const source = value as Partial<StudioProject>;
-  const fallback = makeEmptyProject(
-    typeof source.id === "string"
-      ? source.id
-      : `project-${Date.now()}-${index}`,
-  );
-  const characters = Array.isArray(source.characters)
-    ? source.characters.filter(Boolean).map((value) => {
-        const item = value as Partial<Character>;
-        return {
-          ...item,
-          style:
-            typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE,
-          characterType: item.characterType === "group" ? "group" : "individual",
-          referenceImage:
-            typeof item.referenceImage === "string"
-              ? item.referenceImage
-              : undefined,
-          imageTask: normalizeImageTask(item.imageTask),
-          voiceAsset: item.voiceAsset && typeof item.voiceAsset === "object"
-            ? item.voiceAsset
-            : undefined,
-          voiceAssets: normalizeVoiceAssets(item.voiceAssets),
-        } as Character;
-      })
-    : [];
-  const scenes = Array.isArray(source.scenes)
-    ? source.scenes.filter(Boolean).map((value) => {
-        const item = value as Partial<Scene>;
-        return {
-          ...item,
-          style:
-            typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE,
-          imageTask: normalizeImageTask(item.imageTask),
-        } as Scene;
-      })
-    : [];
-  const props = Array.isArray(source.props)
-    ? source.props.filter(Boolean).map((value) => {
-        const item = value as Partial<Prop>;
-        return {
-          ...item,
-          id: typeof item.id === "string" ? item.id : `prop-migrated-${Date.now()}-${Math.random()}`,
-          name: typeof item.name === "string" ? item.name : "未命名道具",
-          description: typeof item.description === "string" ? item.description : "保持道具外观、材质、颜色和状态前后一致。",
-          image: typeof item.image === "string" ? item.image : "/styles/illustration/02.jpg",
-          style: typeof item.style === "string" ? item.style : DEFAULT_IMAGE_STYLE,
-          imageTask: normalizeImageTask(item.imageTask),
-        } as Prop;
-      })
-    : [];
-  const shots = Array.isArray(source.shots)
-    ? source.shots.filter(Boolean).map((shot) => {
-        const item = shot as Partial<Shot>;
-        return {
-          ...item,
-          id:
-            typeof item.id === "string"
-              ? item.id
-              : `shot-migrated-${Date.now()}-${Math.random()}`,
-          number: Number(item.number) || 1,
-          sceneNo: typeof item.sceneNo === "string" ? item.sceneNo : "1-1",
-          shotIndex:
-            typeof item.shotIndex === "number" && Number.isFinite(item.shotIndex)
-              ? item.shotIndex
-              : undefined,
-          shotCount:
-            typeof item.shotCount === "number" && Number.isFinite(item.shotCount)
-              ? item.shotCount
-              : undefined,
-          time: typeof item.time === "string" ? item.time : "日 / 内",
-          sceneIds: normalizeSceneIds(item.sceneIds, item.sceneId, scenes[0]?.id || ""),
-          sceneId: normalizeSceneIds(item.sceneIds, item.sceneId, scenes[0]?.id || "")[0] || "",
-          characterIds: safeIdList(item.characterIds),
-          duration: Number(item.duration) || 8,
-          continuity: item.continuity === true,
-          story: typeof item.story === "string" ? item.story : "",
-          beatIds: safeIdList(item.beatIds),
-          camera: typeof item.camera === "string" ? item.camera : "",
-          prompt:
-            typeof item.prompt === "string" && item.prompt.trim()
-              ? compactStoryboardPrompt(item.prompt)
-              : [item.story, item.camera].filter(Boolean).join("\n\n"),
-          subshots: Array.isArray(item.subshots) ? item.subshots as AutoSubshot[] : [],
-          dialogueSegments: Array.isArray(item.dialogueSegments)
-            ? item.dialogueSegments as AutoDialogueSegment[]
-            : [],
-          propIds: safeIdList(item.propIds),
-          // 历史项目可能只有失败状态没有错误文本，加载时补上可识别的默认原因。
-          error:
-            item.status === "failed"
-              ? typeof item.error === "string" && item.error.trim()
-                ? item.error.trim()
-                : "视频任务失败，未返回具体原因"
-              : typeof item.error === "string"
-                ? item.error
-                : "",
-          status:
-            item.status === "ready" ||
-            item.status === "processing" ||
-            item.status === "queued" ||
-            item.status === "failed" ||
-            item.status === "stopped"
-              ? item.status
-              : "idle",
-          videoUrl: typeof item.videoUrl === "string" ? item.videoUrl : "",
-          finalVideoUrl: typeof item.finalVideoUrl === "string" ? item.finalVideoUrl : undefined,
-          audioUrl: typeof item.audioUrl === "string" ? item.audioUrl : undefined,
-          audioTaskId: typeof item.audioTaskId === "string" ? item.audioTaskId : undefined,
-          audioStatus:
-            item.audioStatus === "processing" || item.audioStatus === "ready" || item.audioStatus === "failed"
-              ? item.audioStatus
-              : undefined,
-          lipSyncStatus:
-            item.lipSyncStatus === "processing" || item.lipSyncStatus === "ready" || item.lipSyncStatus === "skipped" || item.lipSyncStatus === "failed"
-              ? item.lipSyncStatus
-              : undefined,
-          audioError: typeof item.audioError === "string" ? item.audioError : undefined,
-          audioVariants: normalizeAudioVariants(item),
-          lastFrameUrl: typeof item.lastFrameUrl === "string" ? item.lastFrameUrl : undefined,
-          taskId: typeof item.taskId === "string" ? item.taskId : undefined,
-          provider:
-            item.provider === "h3" ||
-            item.provider === "autodl-h3" ||
-            item.provider === "seedance-mini" ||
-            item.provider === "seedance-pro"
-              ? item.provider
-              : undefined,
-          taskStartedAt:
-            typeof item.taskStartedAt === "number" &&
-            Number.isFinite(item.taskStartedAt)
-              ? item.taskStartedAt
-              : undefined,
-        } as Shot;
-      })
-    : [];
-  const script = typeof source.script === "string" ? source.script : "";
-  const sourceScript = typeof source.sourceScript === "string" ? source.sourceScript : script;
-  const repaired = repairHistoricalSceneAssignments(script, scenes, shots);
-  return {
-    ...fallback,
-    ...source,
-    id: fallback.id,
-    title: typeof source.title === "string" ? source.title : fallback.title,
-    sourceScript,
-    script,
-    characters,
-    scenes: repaired.scenes,
-    props,
-    shots: repaired.shots,
-    analysisTask: normalizeAnalysisTask(source.analysisTask),
-    model:
-      source.model === "autodl-h3" ||
-      source.model === "seedance-mini" ||
-      source.model === "seedance-pro"
-        ? source.model
-        : "h3",
-    languageModel: normalizeLanguageModel(source.languageModel),
-    ratio:
-      typeof source.ratio === "string" && source.ratio !== "16:9"
-        ? source.ratio
-        : fallback.ratio,
-    autoDownload: source.autoDownload !== false,
-    inheritPreviousShot: source.inheritPreviousShot === true,
-    audioProcessingEnabled: source.audioProcessingEnabled === true,
-    audioLanguage: normalizeAutoAudioLanguage(source.audioLanguage),
-    visualMode: source.visualMode === "anime" ? "anime" : "live-action",
-    h3Quality:
-      source.h3Quality === "high" || source.h3Quality === "standard"
-        ? source.h3Quality
-        : DEFAULT_H3_QUALITY,
-    h3WorkflowProfile:
-      source.h3WorkflowProfile === "director"
-        ? "director"
-        : DEFAULT_H3_WORKFLOW_PROFILE,
-    autoDLQuality:
-      source.autoDLQuality === "480p" ||
-      source.autoDLQuality === "1080p"
-        ? source.autoDLQuality
-        : DEFAULT_AUTO_DL_QUALITY,
-    scriptFontSize:
-      source.scriptFontSize === 14 ||
-      source.scriptFontSize === 16 ||
-      source.scriptFontSize === 18 ||
-      source.scriptFontSize === 20
-        ? source.scriptFontSize
-        : DEFAULT_SCRIPT_FONT_SIZE,
-    updatedAt:
-      typeof source.updatedAt === "string"
-        ? source.updatedAt
-        : fallback.updatedAt,
-  };
 }
 
 function makeSampleProject(): StudioProject {
@@ -3230,42 +2364,6 @@ export default function AutoStudio() {
     return frame;
   }
 
-  async function pollAutoAudio(taskId: string): Promise<string> {
-    const deadline = Date.now() + AUDIO_POLL_MAX_DURATION_MS;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => window.setTimeout(resolve, AUDIO_POLL_INTERVAL_MS));
-      if (Date.now() >= deadline) break;
-      const response = await fetch("/api/auto/audio/tts/result", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ taskId }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) throw new Error(data.error || "TTS 状态查询失败");
-      if (data.status === "failed") throw new Error(data.error || "TTS 生成失败");
-      if (data.status === "ready" && typeof data.audioUrl === "string") return data.audioUrl;
-    }
-    throw new Error("AUDIO_POLL_TIMEOUT");
-  }
-
-  async function pollAutoLipSync(taskId: string): Promise<string> {
-    const deadline = Date.now() + AUDIO_POLL_MAX_DURATION_MS;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => window.setTimeout(resolve, AUDIO_POLL_INTERVAL_MS));
-      if (Date.now() >= deadline) break;
-      const response = await fetch("/api/auto/video/lipsync/result", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ taskId }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) throw new Error(data.error || "口型同步状态查询失败");
-      if (data.status === "failed") throw new Error(data.error || "口型同步失败");
-      if (data.status === "ready" && typeof data.videoUrl === "string") return data.videoUrl;
-    }
-    throw new Error("AUDIO_POLL_TIMEOUT");
-  }
-
   async function finishShotAudio(projectId: string, shot: Shot, videoUrl: string, audioUrl: string): Promise<string> {
     if (!audioProcessingEnabledRef.current) return videoUrl;
     updateProjectShot(projectId, shot.id, { audioUrl, audioTaskId: undefined, audioStatus: "ready", audioError: "" });
@@ -3283,7 +2381,7 @@ export default function AutoStudio() {
     } else if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "queued" && typeof lipSyncData.taskId === "string") {
       updateProjectShot(projectId, shot.id, { lipSyncStatus: "processing" });
       try {
-        finalVideoUrl = await pollAutoLipSync(String(lipSyncData.taskId));
+        finalVideoUrl = await pollAutoLipSyncTask(String(lipSyncData.taskId));
         lipSyncReady = true;
       } catch (error) {
         if (error instanceof Error && error.message === "AUDIO_POLL_TIMEOUT") {
@@ -3329,7 +2427,7 @@ export default function AutoStudio() {
       let audioUrl = typeof ttsData.audioUrl === "string" ? String(ttsData.audioUrl) : "";
       if (!audioUrl && ttsData.status === "queued" && typeof ttsData.taskId === "string") {
         updateProjectShot(projectId, shot.id, { audioTaskId: String(ttsData.taskId), audioStatus: "processing" });
-        audioUrl = await pollAutoAudio(String(ttsData.taskId));
+        audioUrl = await pollAutoAudioTask(String(ttsData.taskId));
       }
       if (!audioUrl) throw new Error("TTS 未返回音频任务或音频地址");
       return await finishShotAudio(projectId, shot, videoUrl, audioUrl);
@@ -3353,7 +2451,7 @@ export default function AutoStudio() {
     if (audioFinalizing.current.has(key)) return;
     audioFinalizing.current.add(key);
     try {
-      const audioUrl = await pollAutoAudio(shot.audioTaskId);
+      const audioUrl = await pollAutoAudioTask(shot.audioTaskId);
       await finishShotAudio(projectId, shot, shot.videoUrl, audioUrl);
     } catch (error) {
       const message = error instanceof Error ? error.message : "TTS 任务查询失败";
@@ -3399,7 +2497,7 @@ export default function AutoStudio() {
         let audioUrl = typeof data.audioUrl === "string" ? data.audioUrl : "";
         if (!audioUrl && data.status === "queued" && typeof data.taskId === "string") {
           updateProjectShot(projectId, shot.id, { audioTaskId: data.taskId, audioStatus: "processing" });
-          audioUrl = await pollAutoAudio(data.taskId);
+          audioUrl = await pollAutoAudioTask(data.taskId);
         }
         if (!audioUrl) throw new Error("TTS 未返回音频任务或音频地址");
         audioUrls.push(audioUrl);
@@ -3521,7 +2619,7 @@ export default function AutoStudio() {
     } else if (lipSyncResponse.ok && lipSyncData.ok && lipSyncData.status === "queued" && typeof lipSyncData.taskId === "string") {
       patchShotAudioVariant(projectId, shot.id, language, { lipSyncStatus: "processing" });
       try {
-        finalVideoUrl = await pollAutoLipSync(String(lipSyncData.taskId));
+        finalVideoUrl = await pollAutoLipSyncTask(String(lipSyncData.taskId));
         lipSyncReady = true;
       } catch (error) {
         if (error instanceof Error && error.message === "AUDIO_POLL_TIMEOUT") {
@@ -3616,7 +2714,7 @@ export default function AutoStudio() {
         let audioUrl = typeof data.audioUrl === "string" ? data.audioUrl : "";
         if (!audioUrl && data.status === "queued" && typeof data.taskId === "string") {
           patchShotAudioVariant(projectId, shot.id, targetLanguage, { audioTaskId: data.taskId, audioStatus: "processing" });
-          audioUrl = await pollAutoAudio(data.taskId);
+          audioUrl = await pollAutoAudioTask(data.taskId);
         }
         if (!audioUrl) throw new Error("TTS 未返回音频任务或音频地址");
         audioUrls.push(audioUrl);
@@ -3659,7 +2757,7 @@ export default function AutoStudio() {
     if (audioFinalizing.current.has(key)) return;
     audioFinalizing.current.add(key);
     try {
-      const audioUrl = await pollAutoAudio(taskId);
+      const audioUrl = await pollAutoAudioTask(taskId);
       await finishShotAudioVariant(projectId, shot, shot.videoUrl, audioUrl, language);
     } catch (error) {
       const message = error instanceof Error ? error.message : "TTS 任务查询失败";
@@ -3783,12 +2881,7 @@ export default function AutoStudio() {
     taskStartedAt: number,
     generationToken: string,
   ): Promise<string> {
-    const endpoint =
-      provider === "h3"
-        ? "/api/public/h3/video/result"
-        : provider === "autodl-h3"
-          ? "/api/public/autodl/video/result"
-          : "/api/seedance/video/result";
+    const endpoint = videoResultEndpoint(provider);
     const deadline = taskStartedAt + VIDEO_POLL_MAX_DURATION_MS;
     const taskKey = videoTaskKey(projectId, shotId);
     const controller = new AbortController();
@@ -4146,18 +3239,11 @@ export default function AutoStudio() {
             })),
             generateAudio: audioProcessingEnabledRef.current,
           };
-      const response = await fetch(
-        isH3
-          ? "/api/public/h3/video"
-          : isAutoDL
-            ? "/api/public/autodl/video"
-            : "/api/public/seedance/video",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
-      );
+      const response = await fetch(videoSubmitEndpoint(model), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
       const data = await parseVideoApiResponse(response);
       if (!response.ok || !data.ok || !data.taskId)
         throw new Error(data.error || "视频任务提交失败");
@@ -5391,87 +4477,17 @@ export default function AutoStudio() {
     setNotice("剧本已删除");
   }
 
-  function navItem(id: Tab, icon: string, label: string, count?: number) {
-    return (
-      <button
-        type="button"
-        className={`auto-nav-item ${tab === id ? "is-active" : ""}`}
-        onClick={() => setTab(id)}
-      >
-        <span className="auto-nav-icon">{icon}</span>
-        <span>{label}</span>
-        {typeof count === "number" && <b>{count}</b>}
-      </button>
-    );
-  }
-
   return (
     <div className="auto-app">
-      <aside className="auto-sidebar">
-        <div className="auto-logo">
-          {/* 使用统一品牌标记，侧栏、浏览器标签和项目入口保持一致。 */}
-          <img src="/icon.svg" alt="叮咛短剧图标" />
-          <div>
-            <strong>AUTO</strong>
-            <small>剧本视频工作台</small>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="auto-new-script"
-          onClick={createNewProject}
-        >
-          <span>＋</span> 新建剧本
-        </button>
-        <div className="auto-nav-label">工作台</div>
-        <div className="auto-script-nav">
-          <button
-            type="button"
-            className={`auto-nav-item ${tab === "script" ? "is-active" : ""}`}
-            aria-haspopup="listbox"
-            onClick={() => setTab("script")}
-          >
-            <span className="auto-nav-icon">▤</span>
-            <span>剧本</span>
-            <span className="auto-script-nav-arrow" aria-hidden="true">›</span>
-            <b>{projects.length}</b>
-          </button>
-          <div className="auto-script-selector" role="listbox" aria-label="选择剧本">
-            <div className="auto-script-selector-head">
-              <strong>全部剧本</strong>
-              <span>{projects.length} 个</span>
-            </div>
-            <div className="auto-script-selector-list">
-              {projects.map((project) => (
-                <button
-                  type="button"
-                  key={project.id}
-                  role="option"
-                  aria-selected={project.id === activeProjectId}
-                  className={project.id === activeProjectId ? "is-active" : ""}
-                  onClick={() => switchProject(project)}
-                >
-                  <span>{project.title || "未命名剧本"}</span>
-                  <small>
-                    {project.shots.length ? `${project.shots.length} 个分镜` : "空白剧本"}
-                  </small>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-        {navItem("characters", "◎", "角色", characters.length)}
-        {navItem("scenes", "⌂", "场景", scenes.length)}
-        {navItem("props", "▣", "道具", props.length)}
-        {navItem("storyboard", "▦", "分镜", shots.length)}
-        <div className="auto-sidebar-divider" />
-        <div className="auto-nav-label">生成</div>
-        {navItem("settings", "⚙", "生成配置")}
-        <div className="auto-sidebar-footer">
-          <span className="status-dot" /> <span>算力服务已连接</span>
-          <small>v0.1</small>
-        </div>
-      </aside>
+      <AutoSidebar
+        projects={projects}
+        activeProjectId={activeProjectId}
+        tab={tab}
+        counts={{ characters: characters.length, scenes: scenes.length, props: props.length, shots: shots.length }}
+        onCreateProject={createNewProject}
+        onSwitchProject={switchProject}
+        onTabChange={setTab}
+      />
 
       <main className="auto-main">
         <header className="auto-topbar">

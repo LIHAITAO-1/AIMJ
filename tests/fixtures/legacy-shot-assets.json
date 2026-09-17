@@ -1,0 +1,22 @@
+{
+  "shot-fixture": {
+    "keyframePrompt": "旧关键帧",
+    "startFramePrompt": "",
+    "endFramePrompt": "",
+    "videoPrompt": "旧视频提示词",
+    "actionPrompt": "",
+    "sfx": "",
+    "bgm": "",
+    "dialogue": "",
+    "imageModel": "即梦",
+    "videoModel": "Seedance 2 mini",
+    "lens": "中景",
+    "movement": "静止",
+    "angle": "平视",
+    "refMode": "single",
+    "resolution": "480p",
+    "videoAspectRatio": "16:9",
+    "durationSec": 3,
+    "legacyField": "keep"
+  }
+}

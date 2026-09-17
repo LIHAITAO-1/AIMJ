@@ -1,0 +1,17 @@
+{
+  "id": "project-legacy-fixture",
+  "title": "旧项目样本",
+  "sourceScript": "## 第1集\n### 1-1 日/内 教室\n沈默走进教室。",
+  "script": "## 第1集\n### 1-1 日/内 教室\n沈默走进教室。",
+  "characters": [
+    { "id": "character-fixture", "name": "沈默", "image": "legacy-character.png" }
+  ],
+  "scenes": [
+    { "id": "scene-fixture", "name": "赵辰的教室", "time": "日 / 内", "description": "旧场景", "image": "legacy-scene.png" }
+  ],
+  "props": [],
+  "shots": [
+    { "id": "shot-fixture", "number": 1, "sceneId": "scene-fixture", "characterIds": ["character-fixture"], "duration": 5, "story": "沈默走进教室", "camera": "中景", "status": "failed", "videoUrl": "legacy-video.mp4" }
+  ],
+  "model": "h3"
+}

@@ -9,6 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test": "vitest run",
     "db:init": "node scripts/init-remote-db.mjs",
     "lint": "next lint"
   },
@@ -37,6 +38,7 @@
     "eslint-config-next": "14.2.5",
     "postcss": "^8",
     "tailwindcss": "^3.4.1",
+    "vitest": "^2.1.9",
     "typescript": "^5"
   }
 }

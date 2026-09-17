@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
@@ -12,171 +11,66 @@ import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { getStylePromptByPresetId } from "@/lib/stylePrompt";
 import { cacheShotVideoLocally, deleteShotVideoCache } from "@/lib/shot-video-cache";
 import { CachedShotVideoPreview } from "@/components/CachedShotVideo";
-import { APP_NAME } from "@/lib/brand";
 import type { Chapter, Character, Drama, Scene, Shot, ShotVideoTask, Work } from "@/lib/types";
 import { createId } from "@/lib/id";
-
-const STEPS = ["剧本", "角色", "场景", "分镜", "制作", "作品"] as const;
-const STEP_KEYS = ["script", "characters", "scenes", "storyboard", "production", "works"] as const;
-type StepKey = (typeof STEP_KEYS)[number];
-
-const STEP_META: Record<
-  StepKey,
-  {
-    title: string;
-    description: string;
-  }
-> = {
-  script: {
-    title: "剧本整理",
-    description: "先确认本集剧本内容，后面的角色、场景和分镜都会围绕这份文本展开。",
-  },
-  characters: {
-    title: "角色设定",
-    description: "为本集涉及的角色补齐形象与设定，方便后续关键帧和视频生成保持一致。",
-  },
-  scenes: {
-    title: "场景设定",
-    description: "整理本集场景素材，让分镜和镜头生成始终落在统一空间里。",
-  },
-  storyboard: {
-    title: "分镜拆解",
-    description: "把剧本拆成具体镜头，并提前确认时长、角色和场景关联。",
-  },
-  production: {
-    title: "镜头制作",
-    description: "围绕单个镜头生成关键帧、参考图和视频片段，再组合成完整作品。",
-  },
-  works: {
-    title: "作品输出",
-    description: "查看已生成的成片，下载、复核或继续调整制作结果。",
-  },
-};
-
-const AGE_OPTIONS = ["婴儿", "幼儿", "儿童", "青少年", "青年", "成年", "中年", "年长者", "老年"];
-const GENDER_OPTIONS = ["男", "女", "其他"];
-const LENS_OPTIONS = ["特写", "中景", "远景", "超远景", "主观视角", "过肩"];
-const MOVEMENT_OPTIONS = ["静止", "平移", "俯仰", "缩放", "跟踪", "环绕", "摇臂", "手持"];
-const ANGLE_OPTIONS = ["俯视", "仰视", "平视", "侧面", "背面", "鸟瞰", "虫视"];
-
-const STORYBOARD_LABEL_MAP: Record<string, string> = {
-  "standard": "标准",
-  "key frame": "关键帧",
-  "close-up": "特写",
-  "medium shot": "中景",
-  "wide shot": "远景",
-  "long shot": "远景",
-  "eye-level": "平视",
-  "low-angle": "仰视",
-  "high-angle": "俯视",
-  "static": "静止",
-  "pan": "横摇",
-  "tilt": "俯仰",
-  "push in": "推近",
-  "pull out": "拉远",
-  "tracking": "跟拍",
-  "zoom": "缩放",
-};
-
-function normalizeStoryboardLabel(value: string | undefined, fallback: string): string {
-  const normalized = (value || "").trim();
-  return STORYBOARD_LABEL_MAP[normalized.toLowerCase()] || normalized || fallback;
-}
-
-type CharacterDraft = {
-  id?: string;
-  name: string;
-  ageGroup: string;
-  gender: string;
-  description: string;
-  backstory: string;
-  imageUrl?: string;
-};
-
-type SceneDraft = {
-  id?: string;
-  name: string;
-  description: string;
-  imageUrl?: string;
-};
-
-type FrameType = "keyframe" | "startFrame" | "endFrame";
-type RefMode = "single" | "first-last";
-/** 即梦：720p / 1080p；MiniMax：768p / 1080p */
-type Resolution = ShotVideoTask["resolution"];
-type VideoAspectRatio = "16:9" | "9:16" | "4:3" | "3:4" | "1:1";
-type JimengMode = ShotVideoTask["mode"];
-type VideoGenProvider = ShotVideoTask["provider"];
-type SingleImageVideoMode = "image2video-first" | "image2video-camera";
+import {
+  appendProjectStyleToDescription,
+  coerceResolutionForVideoModel,
+  getSeedanceModelKey,
+  getVideoProviderByModel,
+  isSeedanceVideoModel,
+  isVideoAspectRatio,
+  migrateShotAssetsFromStorage,
+  normalizeStoryboardLabel,
+  readFileAsCloudUrl,
+  snapH3UiDurationSec,
+  snapJimengUiDurationSec,
+  snapMiniMaxUiDurationSec,
+  snapSeedanceUiDurationSec,
+  stripText2ImageWords,
+  svgPlaceholderDataUrl,
+  uploadDataUrlToCloud,
+  readFileAsDataURL,
+} from "@/lib/episode-editor/helpers";
+import type {
+  FrameType,
+  JimengMode,
+  RefMode,
+  Resolution,
+  ShotAssetState,
+  SingleImageVideoMode,
+  VideoAspectRatio,
+  VideoGenProvider,
+} from "@/lib/episode-editor/helpers";
+import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/episode-editor/tasks/video";
+import { EpisodeHeader } from "@/components/episode-editor/EpisodeHeader";
+import {
+  AGE_OPTIONS,
+  ANGLE_OPTIONS,
+  GENDER_OPTIONS,
+  LENS_OPTIONS,
+  MOVEMENT_OPTIONS,
+  STEP_KEYS,
+  STEP_META,
+  STEPS,
+  type CharacterDraft,
+  type FrameReferenceItem,
+  type SceneDraft,
+  type StepKey,
+} from "@/lib/episode-editor/constants";
+import {
+  CharacterStepView,
+  ScriptStepView,
+  SceneStepView,
+  StoryboardStepView,
+  WorksStepView,
+} from "@/components/episode-editor/EpisodeStepViews";
 
 const JIMENG_VIDEO_MODEL = "即梦视频";
 const MINIMAX_VIDEO_MODEL = "MiniMax视频";
 const MINIMAX_H3_VIDEO_MODEL = "MiniMax H3 (本地 RTX 4090)";
 const SEEDANCE_MINI_VIDEO_MODEL = "Seedance 2 mini";
 const SEEDANCE_PRO_VIDEO_MODEL = "Seedance 2.0";
-
-function isSeedanceVideoModel(videoModel: string): boolean {
-  return videoModel === SEEDANCE_MINI_VIDEO_MODEL || videoModel === SEEDANCE_PRO_VIDEO_MODEL;
-}
-
-function getSeedanceModelKey(videoModel: string): "seedance-mini" | "seedance-pro" {
-  return videoModel === SEEDANCE_PRO_VIDEO_MODEL ? "seedance-pro" : "seedance-mini";
-}
-
-function getVideoProviderByModel(videoModel: string): VideoGenProvider {
-  if (videoModel === MINIMAX_VIDEO_MODEL) return "minimax";
-  if (videoModel === MINIMAX_H3_VIDEO_MODEL) return "minimax-h3";
-  if (isSeedanceVideoModel(videoModel)) return "seedance";
-  return "jimeng";
-}
-
-type ShotAssetState = {
-  keyframeUrl?: string;
-  startFrameUrl?: string;
-  endFrameUrl?: string;
-  keyframePrompt: string;
-  startFramePrompt: string;
-  endFramePrompt: string;
-  videoPrompt: string;
-  actionPrompt: string;
-  sfx: string;
-  bgm: string;
-  dialogue: string;
-  imageModel: string;
-  videoModel: string;
-  lens: string;
-  movement: string;
-  angle: string;
-  selectedCharacterIds?: string[];
-  backgroundOverrideUrl?: string;
-  refMode: RefMode;
-  singleImageVideoMode: SingleImageVideoMode;
-  resolution: Resolution;
-  videoAspectRatio: VideoAspectRatio;
-  durationSec: number;
-  singleRefUrl?: string;
-  startRefUrl?: string;
-  endRefUrl?: string;
-  referenceVideoUrl?: string;
-  referenceAudioUrl?: string;
-  generateAudio?: boolean;
-  /** Seedance：使用上一镜头尾帧作为本镜头首帧参考 */
-  usePrevEndAsStart?: boolean;
-  /** Seedance：使用下一镜头首帧作为本镜头尾帧参考 */
-  useNextStartAsEnd?: boolean;
-  /** 开启后视频接口只送短 prompt，减少「Text Risk」类风控误杀（图生视频仍以参考图为主） */
-  compactVideoRiskPrompt?: boolean;
-};
-
-type FrameReferenceItem = {
-  label: string;
-  url: string;
-  source: "scene" | "character";
-  characterId?: string;
-  characterName?: string;
-  sceneName?: string;
-};
-
 function getCharacterPrimaryImageUrl(character: Character | null | undefined): string {
   if (!character?.images?.length) return "";
   const avatar = character.images.find((img) => img.type === "avatar" && img.url?.trim());
@@ -189,146 +83,6 @@ function isUsableReferenceImageUrl(url: string | undefined | null): boolean {
   const value = (url || "").trim();
   if (!value) return false;
   return /^https?:\/\//.test(value) || value.startsWith("data:image/");
-}
-
-/** 即梦 3.0 常见仅 5s / 10s；更短按 5s 提交以省计费 */
-function snapJimengUiDurationSec(sec: number): number {
-  const n = Math.round(Number(sec) || 5);
-  return n <= 7 ? 5 : 10;
-}
-
-/** 与 lib/minimax-video 一致：6s / 10s */
-function snapMiniMaxUiDurationSec(sec: number): number {
-  const n = Math.round(Number(sec) || 6);
-  return n <= 8 ? 6 : 10;
-}
-
-function snapSeedanceUiDurationSec(sec: number): number {
-  const n = Math.round(Number(sec) || 5);
-  return Math.max(4, Math.min(15, n));
-}
-
-function snapH3UiDurationSec(sec: number): number {
-  const n = Math.round(Number(sec) || 4);
-  return Math.max(4, Math.min(15, n));
-}
-
-function coerceResolutionForVideoModel(videoModel: string, resolution: string | undefined): Resolution {
-  const isMini = videoModel === MINIMAX_VIDEO_MODEL;
-  const isH3 = videoModel === MINIMAX_H3_VIDEO_MODEL;
-  const isSeedanceMini = videoModel === SEEDANCE_MINI_VIDEO_MODEL;
-  const isSeedancePro = videoModel === SEEDANCE_PRO_VIDEO_MODEL;
-  let r = String(resolution || "");
-  if (r === "480p") r = isMini ? "768p" : "720p";
-  if (isMini) {
-    if (r === "1080p") return "1080p";
-    if (r === "768p") return "768p";
-    return "768p";
-  }
-  if (isH3) return "768p";
-  if (isSeedanceMini) return "720p";
-  if (isSeedancePro) return r === "1080p" ? "1080p" : "720p";
-  if (r === "1080p") return "1080p";
-  return "720p";
-}
-
-function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetState>): Record<string, ShotAssetState> {
-  const out: Record<string, ShotAssetState> = {};
-  for (const [id, a] of Object.entries(parsed)) {
-    if (!a || typeof a !== "object") continue;
-    const vm = a.videoModel || SEEDANCE_MINI_VIDEO_MODEL;
-    const dur = Number(a.durationSec);
-    const durationSec = Number.isFinite(dur)
-      ? vm === MINIMAX_VIDEO_MODEL
-        ? snapMiniMaxUiDurationSec(dur)
-        : vm === MINIMAX_H3_VIDEO_MODEL
-          ? snapH3UiDurationSec(dur)
-        : isSeedanceVideoModel(vm)
-          ? snapSeedanceUiDurationSec(dur)
-        : snapJimengUiDurationSec(dur)
-      : vm === MINIMAX_VIDEO_MODEL
-        ? 6
-        : vm === MINIMAX_H3_VIDEO_MODEL
-          ? 4
-        : isSeedanceVideoModel(vm)
-          ? 5
-        : 5;
-    out[id] = {
-      ...a,
-      singleImageVideoMode: a.singleImageVideoMode || "image2video-camera",
-      resolution: coerceResolutionForVideoModel(vm, a.resolution as string),
-      durationSec,
-      usePrevEndAsStart: a.usePrevEndAsStart === true,
-      useNextStartAsEnd: a.useNextStartAsEnd === true,
-    };
-  }
-  return out;
-}
-
-function readFileAsDataURL(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("文件读取失败"));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function uploadDataUrlToCloud(dataUrl: string, filename: string): Promise<string | null> {
-  try {
-    const res = await fetch("/api/storage/upload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dataUrl, filename }),
-    });
-    const data = await res.json();
-    if (!res.ok) return null;
-    return data.url || null;
-  } catch {
-    return null;
-  }
-}
-
-async function readFileAsCloudUrl(file: File, fallbackPrefix: string): Promise<string> {
-  const dataUrl = await readFileAsDataURL(file);
-  const ext = file.name.split(".").pop() || "png";
-  const cloudUrl = await uploadDataUrlToCloud(dataUrl, `${fallbackPrefix}.${ext}`);
-  return cloudUrl || dataUrl;
-}
-
-function svgPlaceholderDataUrl(title: string, width = 768, height = 1024) {
-  const svg = `
-  <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-    <defs>
-      <linearGradient id="g" x1="0" x2="1" y1="0" y2="1">
-        <stop offset="0%" stop-color="#0b1636" />
-        <stop offset="100%" stop-color="#1f315d" />
-      </linearGradient>
-    </defs>
-    <rect width="100%" height="100%" fill="url(#g)" />
-    <text x="50%" y="48%" fill="#d9e7ff" font-size="24" text-anchor="middle" font-family="Arial, sans-serif">AI预览图</text>
-    <text x="50%" y="56%" fill="#8fb2ee" font-size="16" text-anchor="middle" font-family="Arial, sans-serif">${title
-      .replace(/[<>&"]/g, "")
-      .slice(0, 42)}</text>
-  </svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-function isVideoAspectRatio(value: string | undefined): value is VideoAspectRatio {
-  return value === "16:9" || value === "9:16" || value === "4:3" || value === "3:4" || value === "1:1";
-}
-
-function stripText2ImageWords(text: string) {
-  return (text || "").replace(/适合文生图/g, "").trim();
-}
-
-function appendProjectStyleToDescription(description: string, projectStylePrompt?: string) {
-  const cleanedDesc = stripText2ImageWords(description || "");
-  const style = (projectStylePrompt || "").trim();
-  if (!style) return cleanedDesc;
-  const line = `项目风格提示词：${style}`;
-  if (cleanedDesc.includes(line)) return cleanedDesc;
-  return cleanedDesc ? `${cleanedDesc}\n${line}` : line;
 }
 
 export default function EpisodePage() {
@@ -421,6 +175,35 @@ export default function EpisodePage() {
     setSceneLibrary(allScenes.filter((s) => !!s.imageUrl));
     if (ep) setScriptText(ep.script || "");
     if (sts.length && !selectedShotId) setSelectedShotId(sts[0].id);
+  }
+
+  async function uploadCharacterImage(character: Character, file: File) {
+    const url = await readFileAsCloudUrl(file, `character_${character.id}`);
+    const now = new Date().toISOString();
+    const avatar = character.images.find((image) => image.type === "avatar");
+    const images = avatar
+      ? character.images.map((image) => (image.type === "avatar" ? { ...image, url } : image))
+      : [...character.images, { id: createId(), type: "avatar" as const, url, createdAt: now }];
+    await db.characters.update(character.id, { images, updatedAt: now });
+    await refreshAll();
+  }
+
+  async function uploadSceneImage(scene: Scene, file: File) {
+    const url = await readFileAsCloudUrl(file, `scene_${scene.id}`);
+    await db.scenes.update(scene.id, { imageUrl: url, updatedAt: new Date().toISOString() });
+    await refreshAll();
+  }
+
+  function downloadWork(work: Work) {
+    const link = document.createElement("a");
+    link.href = work.videoUrl;
+    link.download = `${work.title}.mp4`;
+    link.click();
+  }
+
+  async function deleteWork(work: Work) {
+    await db.works.delete(work.id);
+    await refreshAll();
   }
 
   const selectedShot = useMemo(() => shots.find((s) => s.id === selectedShotId) || null, [shots, selectedShotId]);
@@ -738,14 +521,7 @@ export default function EpisodePage() {
           continue;
         }
         try {
-          const resultUrl =
-            task.provider === "minimax"
-              ? "/api/minimax/video/result"
-              : task.provider === "minimax-h3"
-                ? "/api/minimax-h3/video/result"
-              : task.provider === "seedance"
-                ? "/api/seedance/video/result"
-                : "/api/jimeng/video/result";
+          const resultUrl = videoResultEndpoint(task.provider);
           const resultBody =
             task.provider === "minimax" || task.provider === "minimax-h3" || task.provider === "seedance"
               ? JSON.stringify({ taskId: task.taskId })
@@ -1809,14 +1585,7 @@ export default function EpisodePage() {
       if (endImageUrl) reqBody.endImageUrl = endImageUrl;
     }
 
-    const videoApi =
-      provider === "minimax"
-        ? "/api/minimax/video"
-        : provider === "minimax-h3"
-          ? "/api/minimax-h3/video"
-        : provider === "seedance"
-          ? "/api/seedance/video"
-          : "/api/jimeng/video";
+      const videoApi = videoSubmitEndpoint(provider);
     if (provider === "seedance") {
       reqBody.modelKey = getSeedanceModelKey(asset.videoModel);
       reqBody.referenceVideoUrl = asset.referenceVideoUrl;
@@ -1946,272 +1715,76 @@ export default function EpisodePage() {
   return (
     <div className="bg-stage min-h-screen px-4 py-4 text-white lg:px-6">
       <div className="mx-auto w-full max-w-none space-y-5">
-        <header className="glass-card hero-sheen overflow-hidden px-4 py-4">
-          <div className="min-w-0">
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <Link href="/" className="glass-pill text-sm text-stage-soft hover:text-white">
-                返回工作台
-              </Link>
-              <button
-                type="button"
-                className="glass-pill text-sm text-stage-soft hover:text-white"
-                onClick={() => router.push(`/project/${projectId}`)}
-              >
-                返回项目
-              </button>
-              <span className="glass-pill text-xs">{APP_NAME}</span>
-            </div>
-
-            <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_660px]">
-              <div className="min-w-0">
-                <div className="text-2xl font-semibold text-white md:text-3xl">{episode.title}</div>
-                <div className="mt-1 text-sm text-stage-soft">{project.title}</div>
-                <p className="mt-2 max-w-3xl text-sm leading-6 text-stage-soft">{currentStepMeta.description}</p>
-
-                <div className="mt-3 flex flex-wrap gap-2 text-sm">
-                  <span className="glass-pill">{shots.length} 个镜头</span>
-                  <span className="glass-pill">{characters.length} 个角色</span>
-                  <span className="glass-pill">{scenes.length} 个场景</span>
-                  <span className="glass-pill">{works.length} 个作品</span>
-                </div>
-              </div>
-
-              <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {STEPS.map((label, index) => {
-                    const key = STEP_KEYS[index];
-                    const active = key === step;
-                    const completed = index < currentStepIndex;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        data-selected={active}
-                        onClick={() => setStep(key)}
-                        className="glass-option min-h-[84px] px-3 py-2.5 text-left"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-medium text-white">{label}</span>
-                          <span className="glass-pill px-2 py-1 text-[10px]">{completed ? "已完成" : index + 1}</span>
-                        </div>
-                        <div className="mt-1 text-[11px] leading-4 text-stage-soft">{STEP_META[key].title}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="glass-panel p-4">
-                  <p className="section-kicker">Episode workspace</p>
-                  <div className="mt-2 flex items-center justify-between gap-3">
-                    <h2 className="text-lg font-semibold text-white">{currentStepMeta.title}</h2>
-                    <span className="glass-pill text-[11px]">步骤 {currentStepIndex + 1}</span>
-                  </div>
-                  <p className="mt-2 text-sm leading-6 text-stage-soft">
-                    当前进度在第 {currentStepIndex + 1} 步。你可以按顺序推进，也可以随时回到前面的阶段继续调整。
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </header>
+        <EpisodeHeader
+          projectTitle={project.title}
+          episodeTitle={episode.title}
+          steps={STEPS}
+          stepKeys={STEP_KEYS}
+          stepMeta={STEP_META}
+          step={step}
+          currentStepIndex={currentStepIndex}
+          currentStepMeta={currentStepMeta}
+          counts={{ shots: shots.length, characters: characters.length, scenes: scenes.length, works: works.length }}
+          onStepChange={(nextStep) => setStep(nextStep as StepKey)}
+          onBackProject={() => router.push(`/project/${projectId}`)}
+        />
 
         <main className="space-y-4">
         {step === "script" && (
-          <div className="glass-card">
-            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-              <div>
-                <p className="section-kicker">Episode script</p>
-                <h3 className="mt-2 text-2xl font-semibold text-white">确认本集剧本</h3>
-                <p className="mt-2 text-sm leading-7 text-stage-soft">
-                  剧本是后续提取角色、识别场景和生成分镜的基础。建议先在这里把本集内容收顺。
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-3">
-                <button type="button" className="btn-secondary" onClick={() => setEditingScript(true)}>
-                  编辑剧本
-                </button>
-                <button type="button" className="btn-secondary" onClick={extractAI} disabled={extracting}>
-                  {extracting ? "正在提取角色与场景..." : "提取角色与场景"}
-                </button>
-                <button type="button" className="btn-primary" onClick={() => setStep("characters")}>
-                  下一步：角色设定
-                </button>
-              </div>
-            </div>
-            {!editingScript ? (
-              <div className="glass-panel max-h-[74vh] overflow-auto whitespace-pre-wrap font-mono text-sm leading-7 text-[#d7e5ff]">
-                {scriptText || "当前还没有本集剧本内容。"}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <textarea className="input h-[74vh] py-4 text-sm leading-7 outline-none" value={scriptText} onChange={(e) => setScriptText(e.target.value)} />
-                <div className="flex flex-wrap justify-end gap-3">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => {
-                      setScriptText(episode.script || "");
-                      setEditingScript(false);
-                    }}
-                  >
-                    取消
-                  </button>
-                  <button type="button" className="btn-primary" onClick={saveScript} disabled={savingScript}>
-                    {savingScript ? "正在保存..." : "保存剧本"}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          <ScriptStepView
+            scriptText={scriptText}
+            originalScript={episode.script || ""}
+            editing={editingScript}
+            extracting={extracting}
+            saving={savingScript}
+            onEditingChange={setEditingScript}
+            onScriptChange={setScriptText}
+            onExtract={extractAI}
+            onSave={saveScript}
+            onNext={() => setStep("characters")}
+          />
         )}
 
         {step === "characters" && (
-          <div className="glass-card">
-            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-              <div>
-                <p className="section-kicker">Character setup</p>
-                <h3 className="mt-2 text-2xl font-semibold text-white">统一角色设定</h3>
-                <p className="mt-2 text-sm leading-7 text-stage-soft">
-                  角色形象会被后续关键帧、参考图和视频镜头反复引用，建议先把核心角色整理完整。
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-3">
-                <button type="button" className="btn-secondary" onClick={generateAllCharacterImages} disabled={batchGeneratingCharacters || !characters.length}>
-                  {batchGeneratingCharacters ? "正在批量生成..." : "一键生成人物"}
-                </button>
-                <button type="button" className="btn-primary" onClick={() => setStep("scenes")}>
-                  下一步：场景设定
-                </button>
-              </div>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
-              <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setCharacterDraft({ name: "", ageGroup: "青年", gender: "其他", description: "", backstory: "" })}>
-                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
-                <div className="text-lg font-semibold text-white">新增角色</div>
-                <div className="mt-2 text-sm leading-7 text-stage-soft">补充角色名称、外观设定与背景故事，并生成统一形象。</div>
-              </button>
-              <button
-                type="button"
-                className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30"
-                onClick={() => {
-                  setCharacterLibraryMode("add");
-                  setCharacterLibraryOpen(true);
-                }}
-              >
-                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
-                <div className="text-lg font-semibold text-white">从角色库添加</div>
-                <div className="mt-2 text-sm leading-7 text-stage-soft">复用已有角色资产，加快整部短剧的人物统一。</div>
-              </button>
-              {characters.map((c) => (
-                <div key={c.id} className="glass-panel p-3">
-                  <div className="h-36 overflow-hidden rounded-2xl bg-white/5">{c.images[0]?.url ? <img src={c.images[0].url} alt="" className="h-full w-full object-cover object-top" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(c.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无形象</div>}</div>
-                  <div className="mt-2 text-sm font-semibold">{c.name}</div>
-                  <div className="mt-1 line-clamp-2 text-xs text-stage-soft">{c.description || c.backstory || "暂无描述"}</div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={() => setCharacterDraft({ id: c.id, name: c.name, ageGroup: c.ageGroup || "青年", gender: c.gender || "其他", description: c.description || "", backstory: c.backstory || "", imageUrl: c.images[0]?.url })}>编辑设定</button>
-                    <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={generatingCharacterIds.includes(c.id)} onClick={async () => { setGeneratingCharacterIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id])); const aiUrl = await generateAIImage("character", { name: c.name, description: c.description || "", ageGroup: c.ageGroup, gender: c.gender, backstory: c.backstory }); if (aiUrl) await upsertCharacterAvatar(c, aiUrl); setGeneratingCharacterIds((prev) => prev.filter((id) => id !== c.id)); await refreshAll(); }}>{generatingCharacterIds.includes(c.id) ? "正在生成..." : "AI 生成"}</button>
-                    <label className="btn-secondary cursor-pointer px-3 py-2 text-xs">上传形象<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `character_${c.id}`); const now = new Date().toISOString(); const avatar = c.images.find((x) => x.type === "avatar"); const images = avatar ? c.images.map((x) => (x.type === "avatar" ? { ...x, url } : x)) : [...c.images, { id: createId(), type: "avatar" as const, url, createdAt: now }]; await db.characters.update(c.id, { images, updatedAt: now }); await refreshAll(); input.value = ""; }} /></label>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+          <CharacterStepView
+            characters={characters}
+            generatingIds={generatingCharacterIds}
+            batchGenerating={batchGeneratingCharacters}
+            onCreate={() => setCharacterDraft({ name: "", ageGroup: "青年", gender: "其他", description: "", backstory: "" })}
+            onOpenLibrary={() => { setCharacterLibraryMode("add"); setCharacterLibraryOpen(true); }}
+            onEdit={(character) => setCharacterDraft({ id: character.id, name: character.name, ageGroup: character.ageGroup || "青年", gender: character.gender || "其他", description: character.description || "", backstory: character.backstory || "", imageUrl: character.images[0]?.url })}
+            onGenerate={async (character) => { setGeneratingCharacterIds((prev) => (prev.includes(character.id) ? prev : [...prev, character.id])); const aiUrl = await generateAIImage("character", { name: character.name, description: character.description || "", ageGroup: character.ageGroup, gender: character.gender, backstory: character.backstory }); if (aiUrl) await upsertCharacterAvatar(character, aiUrl); setGeneratingCharacterIds((prev) => prev.filter((id) => id !== character.id)); await refreshAll(); }}
+            onUpload={uploadCharacterImage}
+            onBatchGenerate={generateAllCharacterImages}
+            onNext={() => setStep("scenes")}
+          />
         )}
 
         {step === "scenes" && (
-          <div className="glass-card">
-            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-              <div>
-                <p className="section-kicker">Scene setup</p>
-                <h3 className="mt-2 text-2xl font-semibold text-white">统一场景素材</h3>
-                <p className="mt-2 text-sm leading-7 text-stage-soft">
-                  先把本集常用场景补齐，后面的分镜和镜头生成就能直接调用，不容易跑偏。
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-3">
-                <button type="button" className="btn-secondary" onClick={generateAllSceneImages} disabled={batchGeneratingScenes || !scenes.length}>
-                  {batchGeneratingScenes ? "正在批量生成..." : "一键生成场景"}
-                </button>
-                <button type="button" className="btn-primary" onClick={() => setStep("storyboard")}>
-                  下一步：分镜拆解
-                </button>
-              </div>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
-              <button type="button" className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30" onClick={() => setSceneDraft({ name: "", description: "" })}>
-                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
-                <div className="text-lg font-semibold text-white">新增场景</div>
-                <div className="mt-2 text-sm leading-7 text-stage-soft">补充场景名称、空间描述和参考图，让镜头拥有稳定背景。</div>
-              </button>
-              <button
-                type="button"
-                className="glass-panel min-h-[250px] border-dashed text-left hover:border-sky-400/30"
-                onClick={() => {
-                  setSceneLibraryMode("add");
-                  setSceneLibraryOpen(true);
-                }}
-              >
-                <div aria-hidden="true" className="flex h-36 items-center justify-center text-7xl font-extralight leading-none text-sky-200/80">+</div>
-                <div className="text-lg font-semibold text-white">从场景库添加</div>
-                <div className="mt-2 text-sm leading-7 text-stage-soft">复用已有场景资产，统一同一部短剧的空间风格。</div>
-              </button>
-              {scenes.map((s) => (
-                <div key={s.id} className="glass-panel p-3">
-                  <div className="h-36 overflow-hidden rounded-2xl bg-white/5">{s.imageUrl ? <img src={s.imageUrl} alt="" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = svgPlaceholderDataUrl(s.name, 360, 240); }} /> : <div className="flex h-full items-center justify-center text-stage-soft">暂无场景图</div>}</div>
-                  <div className="mt-2 text-sm font-semibold">{s.name}</div>
-                  <div className="mt-1 line-clamp-2 text-xs text-stage-soft">{s.description || "暂无描述"}</div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={() => setSceneDraft({ id: s.id, name: s.name, description: s.description, imageUrl: s.imageUrl })}>编辑场景</button>
-                    <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={generatingSceneIds.includes(s.id)} onClick={async () => { setGeneratingSceneIds((prev) => (prev.includes(s.id) ? prev : [...prev, s.id])); const aiUrl = await generateAIImage("scene", { name: s.name, description: s.description || "" }); if (aiUrl) await db.scenes.update(s.id, { imageUrl: aiUrl, updatedAt: new Date().toISOString() }); setGeneratingSceneIds((prev) => prev.filter((id) => id !== s.id)); await refreshAll(); }}>{generatingSceneIds.includes(s.id) ? "正在生成..." : "AI 生成"}</button>
-                    <label className="btn-secondary cursor-pointer px-3 py-2 text-xs">上传场景图<input type="file" accept="image/*" className="hidden" onChange={async (e) => { const input = e.currentTarget; const f = input.files?.[0]; if (!f) return; const url = await readFileAsCloudUrl(f, `scene_${s.id}`); await db.scenes.update(s.id, { imageUrl: url, updatedAt: new Date().toISOString() }); await refreshAll(); input.value = ""; }} /></label>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+          <SceneStepView
+            scenes={scenes}
+            generatingIds={generatingSceneIds}
+            batchGenerating={batchGeneratingScenes}
+            onCreate={() => setSceneDraft({ name: "", description: "" })}
+            onOpenLibrary={() => { setSceneLibraryMode("add"); setSceneLibraryOpen(true); }}
+            onEdit={(scene) => setSceneDraft({ id: scene.id, name: scene.name, description: scene.description, imageUrl: scene.imageUrl })}
+            onGenerate={async (scene) => { setGeneratingSceneIds((prev) => (prev.includes(scene.id) ? prev : [...prev, scene.id])); const aiUrl = await generateAIImage("scene", { name: scene.name, description: scene.description || "" }); if (aiUrl) await db.scenes.update(scene.id, { imageUrl: aiUrl, updatedAt: new Date().toISOString() }); setGeneratingSceneIds((prev) => prev.filter((id) => id !== scene.id)); await refreshAll(); }}
+            onUpload={uploadSceneImage}
+            onBatchGenerate={generateAllSceneImages}
+            onNext={() => setStep("storyboard")}
+          />
         )}
 
         {step === "storyboard" && (
-          <div className="glass-card storyboard-panel">
-            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-              <div>
-                <p className="section-kicker">Storyboard</p>
-                <h3 className="mt-2 text-2xl font-semibold text-white">拆解镜头分镜</h3>
-                <p className="mt-2 text-sm leading-7 text-stage-soft">
-                  这里会把剧本拆成镜头单元，并关联场景、角色和时长信息，方便后续直接进入生成。
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-3">
-                <button type="button" className="btn-secondary" onClick={generateShots} disabled={generatingShots}>{generatingShots ? "正在生成分镜..." : "根据剧本自动生成"}</button>
-                <button type="button" className="btn-primary" onClick={() => setStep("production")}>下一步：镜头制作</button>
-              </div>
-            </div>
-            <div className="space-y-3">
-              {shots.map((s, i) => (
-                <div key={s.id} className="glass-panel">
-                  <div className="mb-2 flex items-start gap-3"><div className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-xs">{i + 1}</div><div className="flex-1 text-sm leading-7">{s.scriptLine}</div><div className="glass-pill text-[11px]">{Math.round(s.durationMs / 1000)}s</div></div>
-                  <div className="mb-2 text-xs text-[#9fb4df]">镜头说明：{s.cameraNote || "中景固定镜头"}</div>
-                  {!!s.narration && (
-                    <div className="mb-2 whitespace-pre-wrap rounded-2xl border border-white/8 bg-black/20 p-3 text-xs leading-6 text-[#b9c9eb]">
-                      {s.narration
-                        .split("\n")
-                        .filter((line) => !line.startsWith("图片提示词：") && !line.startsWith("视频提示词："))
-                        .join("\n")}
-                    </div>
-                  )}
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="glass-pill">关联场景：{scenes.find((x) => x.id === s.sceneId)?.name || "未绑定"}</span>
-                    {getEffectiveShotCharacterIds(s).map((cid) => (
-                      <span key={cid} className="glass-pill">
-                        关联角色：{characters.find((c) => c.id === cid)?.name || "未知"}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-              {!shots.length && <div className="rounded-2xl border border-dashed border-white/12 p-6 text-sm text-stage-soft">当前还没有分镜，点击“根据剧本自动生成”开始拆解。</div>}
-            </div>
-          </div>
+          <StoryboardStepView
+            shots={shots}
+            scenes={scenes}
+            characters={characters}
+            generating={generatingShots}
+            onGenerate={generateShots}
+            onNext={() => setStep("production")}
+            getCharacterIds={getEffectiveShotCharacterIds}
+          />
         )}
 
         {step === "production" && (
@@ -3007,32 +2580,12 @@ export default function EpisodePage() {
         )}
 
         {step === "works" && (
-          <div className="glass-card">
-            <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-              <div>
-                <p className="section-kicker">Final works</p>
-                <h3 className="mt-2 text-2xl font-semibold text-white">查看作品成片</h3>
-                <p className="mt-2 text-sm leading-7 text-stage-soft">
-                  这里会汇总当前分集已经合成出来的作品，方便你复核、下载和清理版本。
-                </p>
-              </div>
-              <button type="button" className="btn-secondary" onClick={() => refreshAll()}>刷新列表</button>
-            </div>
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {works.map((w) => (
-                <div key={w.id} className="glass-panel p-3">
-                  <video src={w.videoUrl} controls className="h-44 w-full rounded-2xl object-cover" />
-                  <div className="mt-2 font-medium">{w.title}</div>
-                  <div className="mt-1 text-xs text-stage-soft">{w.clipCount} 个片段 · {w.durationSec}s</div>
-                  <div className="mt-3 flex gap-2 text-xs">
-                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={() => { const a = document.createElement("a"); a.href = w.videoUrl; a.download = `${w.title}.mp4`; a.click(); }}>下载作品</button>
-                    <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={async () => { await db.works.delete(w.id); await refreshAll(); }}>删除版本</button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            {!works.length && <div className="rounded-2xl border border-dashed border-white/12 p-6 text-sm text-stage-soft">当前还没有作品，先去“制作”阶段生成视频并合成。</div>}
-          </div>
+          <WorksStepView
+            works={works}
+            onRefresh={refreshAll}
+            onDownload={downloadWork}
+            onDelete={deleteWork}
+          />
         )}
         </main>
       </div>
