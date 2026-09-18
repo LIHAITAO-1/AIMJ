@@ -1,9 +1,11 @@
 "use client";
 
 import type { CanvasNodeKind } from "@/lib/episode-editor/canvas";
+import { AudioLines, Clapperboard, ImagePlus, LayoutGrid, Plus, Scissors } from "lucide-react";
 
 export type CanvasToolMenu = "image" | "video" | "audio" | "editor" | null;
 export type CanvasToolSpec = { label: string; kind: CanvasNodeKind; toolMode: string };
+export type CanvasNodePosition = { x: number; y: number };
 
 const TOOL_MENUS: Record<Exclude<CanvasToolMenu, null>, { label: string; items: CanvasToolSpec[] }> = {
   image: {
@@ -36,22 +38,23 @@ const TOOL_MENUS: Record<Exclude<CanvasToolMenu, null>, { label: string; items: 
     items: [
       { label: "文本输入", kind: "text", toolMode: "text-input" },
       { label: "图片参考", kind: "image", toolMode: "image-reference" },
+      { label: "视频参考", kind: "video", toolMode: "video-reference" },
       { label: "结果预览", kind: "output", toolMode: "output" },
     ],
   },
 };
 
-export function CanvasToolRail({ activeMenu, onToggleMenu, onAddNode }: { activeMenu: CanvasToolMenu; onToggleMenu: (menu: CanvasToolMenu) => void; onAddNode: (spec: CanvasToolSpec) => void }) {
+export function CanvasToolRail({ activeMenu, onToggleMenu, onAddNode }: { activeMenu: CanvasToolMenu; onToggleMenu: (menu: CanvasToolMenu) => void; onAddNode: (spec: CanvasToolSpec, position?: CanvasNodePosition) => void }) {
   return (
     <div className="canvas-tool-rail" aria-label="画布工具">
-      <button type="button" className="canvas-tool-plus" onClick={() => onToggleMenu(activeMenu ? null : "image")} aria-label="添加画布节点" title="添加节点">＋</button>
+      <button type="button" className="canvas-tool-plus" onClick={() => onToggleMenu(activeMenu ? null : "image")} aria-label="添加画布节点" title="添加节点"><Plus size={18} strokeWidth={2.4} /></button>
       <div className="canvas-tool-divider" />
-      <ToolButton label="图片创作" icon="▧" active={activeMenu === "image"} onClick={() => onToggleMenu(activeMenu === "image" ? null : "image")} />
-      <ToolButton label="视频创作" icon="▷" active={activeMenu === "video"} onClick={() => onToggleMenu(activeMenu === "video" ? null : "video")} />
-      <ToolButton label="音频创作" icon="⌁" active={activeMenu === "audio"} onClick={() => onToggleMenu(activeMenu === "audio" ? null : "audio")} />
+      <ToolButton label="图片创作" icon={<ImagePlus size={18} />} active={activeMenu === "image"} onClick={() => onToggleMenu(activeMenu === "image" ? null : "image")} />
+      <ToolButton label="视频创作" icon={<Clapperboard size={18} />} active={activeMenu === "video"} onClick={() => onToggleMenu(activeMenu === "video" ? null : "video")} />
+      <ToolButton label="音频创作" icon={<AudioLines size={18} />} active={activeMenu === "audio"} onClick={() => onToggleMenu(activeMenu === "audio" ? null : "audio")} />
       <div className="canvas-tool-divider" />
-      <ToolButton label="视频编辑器" icon="▦" active={activeMenu === "editor"} onClick={() => onToggleMenu(activeMenu === "editor" ? null : "editor")} />
-      <ToolButton label="画布整理" icon="⌗" active={false} onClick={() => onAddNode({ label: "整理备注", kind: "text", toolMode: "canvas-note" })} />
+      <ToolButton label="视频编辑器" icon={<Scissors size={18} />} active={activeMenu === "editor"} onClick={() => onToggleMenu(activeMenu === "editor" ? null : "editor")} />
+      <ToolButton label="画布整理" icon={<LayoutGrid size={18} />} active={false} onClick={() => onAddNode({ label: "整理备注", kind: "text", toolMode: "canvas-note" })} />
       {activeMenu && (
         <div className="canvas-tool-popover">
           <strong>{TOOL_MENUS[activeMenu].label}</strong>
@@ -62,6 +65,6 @@ export function CanvasToolRail({ activeMenu, onToggleMenu, onAddNode }: { active
   );
 }
 
-function ToolButton({ label, icon, active, onClick }: { label: string; icon: string; active: boolean; onClick: () => void }) {
+function ToolButton({ label, icon, active, onClick }: { label: string; icon: React.ReactNode; active: boolean; onClick: () => void }) {
   return <button type="button" className={`canvas-tool-button ${active ? "is-active" : ""}`} onClick={onClick} aria-label={label} title={label}><span aria-hidden="true">{icon}</span></button>;
 }

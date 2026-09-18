@@ -2,7 +2,7 @@ import type { Character, Scene, Shot } from "@/lib/types";
 import type { ShotAssetState } from "@/lib/episode-editor/helpers";
 
 export type CanvasMode = "shot" | "scene";
-export type CanvasNodeKind = "text" | "image" | "image-generate" | "video-generate" | "audio-generate" | "output";
+export type CanvasNodeKind = "text" | "image" | "video" | "image-generate" | "video-generate" | "audio-generate" | "output";
 
 export type CanvasNode = {
   id: string;
@@ -19,6 +19,17 @@ export type CanvasNode = {
 
 export type CanvasEdge = { id: string; source: string; target: string };
 export type CanvasDocument = { version: 1; mode: CanvasMode; scopeId: string; nodes: CanvasNode[]; edges: CanvasEdge[]; updatedAt: string };
+
+export const CANVAS_NODE_WIDTH = 220;
+export const CANVAS_NODE_HEIGHT = 150;
+
+export function canvasNodeBounds(node: CanvasNode) {
+  return { left: node.x, top: node.y, right: node.x + CANVAS_NODE_WIDTH, bottom: node.y + CANVAS_NODE_HEIGHT };
+}
+
+export function canvasBoundsOverlap(a: { left: number; top: number; right: number; bottom: number }, b: { left: number; top: number; right: number; bottom: number }) {
+  return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
+}
 
 export function canvasStorageKey(projectId: string, episodeId: string, mode: CanvasMode, scopeId: string) {
   return `aimj_canvas:${projectId}:${episodeId}:${mode}:${scopeId}`;

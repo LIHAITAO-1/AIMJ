@@ -6,8 +6,9 @@ import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { normalizeProject, type Character, type Scene, type Shot, type StudioProject } from "@/lib/auto-studio/normalization";
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
 import { createId } from "@/lib/id";
-import type { CanvasDocument, CanvasNode, CanvasNodeKind, CanvasMode } from "@/lib/episode-editor/canvas";
-import { CanvasToolRail, type CanvasToolMenu, type CanvasToolSpec } from "@/components/episode-editor/CanvasToolRail";
+import { canvasBoundsOverlap, canvasNodeBounds, type CanvasDocument, type CanvasNode, type CanvasNodeKind, type CanvasMode } from "@/lib/episode-editor/canvas";
+import { readFileAsCloudUrl } from "@/lib/episode-editor/helpers";
+import { CanvasToolRail, type CanvasNodePosition, type CanvasToolMenu, type CanvasToolSpec } from "@/components/episode-editor/CanvasToolRail";
 
 type AutoCanvasShot = Shot & {
   startFramePrompt?: string;
@@ -80,7 +81,12 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const [dragging, setDragging] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const [activeToolMenu, setActiveToolMenu] = useState<CanvasToolMenu>(null);
   const [selectedNodeId, setSelectedNodeId] = useState("");
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [connectingFrom, setConnectingFrom] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; canvasX: number; canvasY: number } | null>(null);
+  const [marquee, setMarquee] = useState<{ startX: number; startY: number; currentX: number; currentY: number } | null>(null);
+  const [panning, setPanning] = useState<{ clientX: number; clientY: number; scrollLeft: number; scrollTop: number } | null>(null);
+  const centeredCanvasKey = useRef("");
   const [ready, setReady] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const shots = useMemo(() => (project?.shots || []) as AutoCanvasShot[], [project]);
@@ -129,6 +135,22 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   }, [document, project?.id]);
 
   useEffect(() => {
+    if (!document || !canvasRef.current || centeredCanvasKey.current === `${document.mode}:${document.scopeId}`) return;
+    const frame = window.requestAnimationFrame(() => {
+      const stage = canvasRef.current;
+      if (!stage || !document.nodes.length) return;
+      const bounds = document.nodes.reduce((result, node) => {
+        const nodeBounds = canvasNodeBounds(node);
+        return { left: Math.min(result.left, nodeBounds.left), top: Math.min(result.top, nodeBounds.top), right: Math.max(result.right, nodeBounds.right), bottom: Math.max(result.bottom, nodeBounds.bottom) };
+      }, { left: Number.POSITIVE_INFINITY, top: Number.POSITIVE_INFINITY, right: 0, bottom: 0 });
+      stage.scrollLeft = Math.max(0, ((bounds.left + bounds.right) / 2) * zoom - stage.clientWidth / 2);
+      stage.scrollTop = Math.max(0, ((bounds.top + bounds.bottom) / 2) * zoom - stage.clientHeight / 2);
+      centeredCanvasKey.current = `${document.mode}:${document.scopeId}`;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [document?.mode, document?.scopeId, document?.nodes.length, zoom]);
+
+  useEffect(() => {
     if (!ready || !project) return;
     const timer = window.setTimeout(() => void fetch("/api/auto/projects", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceKey, project }) }).catch(() => setNotice("自动保存失败，当前画布仍保存在本机。")), 700);
     return () => window.clearTimeout(timer);
@@ -153,16 +175,17 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   }
 
   function addNode(kind: CanvasNodeKind) {
-    if (!document || !targetShot) return;
-    const node: CanvasNode = { id: createId(), kind, title: kind === "text" ? "新的文本" : "新的节点", x: 300 + document.nodes.length * 18, y: 110 + (document.nodes.length % 5) * 80, text: kind === "text" ? "" : undefined, shotId: targetShot.id };
-    setDocument({ ...document, nodes: [...document.nodes, node] });
+    const title = kind === "text" ? "新的文本" : kind === "image" ? "上传图片" : kind === "video" ? "上传视频" : "新的节点";
+    addToolNode({ label: title, kind, toolMode: kind });
   }
 
-  function addToolNode(spec: CanvasToolSpec) {
+  function addToolNode(spec: CanvasToolSpec, position?: CanvasNodePosition) {
     if (!document || !targetShot) return;
-    const node: CanvasNode = { id: createId(), kind: spec.kind, title: spec.label, toolMode: spec.toolMode, x: 320 + document.nodes.length * 18, y: 100 + (document.nodes.length % 5) * 90, text: spec.kind === "text" ? "" : undefined, shotId: targetShot.id };
+    const node: CanvasNode = { id: createId(), kind: spec.kind, title: spec.label, toolMode: spec.toolMode, x: position?.x ?? 320 + document.nodes.length * 18, y: position?.y ?? 100 + (document.nodes.length % 5) * 90, text: spec.kind === "text" ? "" : undefined, shotId: targetShot.id };
     setDocument({ ...document, nodes: [...document.nodes, node] });
     setSelectedNodeId(node.id);
+    setSelectedNodeIds([node.id]);
+    setContextMenu(null);
   }
 
   function handlePortClick(nodeId: string, port: "input" | "output") {
@@ -180,15 +203,81 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   }
 
   function startDrag(event: MouseEvent, node: CanvasNode) {
-    if (!canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    setDragging({ id: node.id, dx: (event.clientX - rect.left) / zoom - node.x, dy: (event.clientY - rect.top) / zoom - node.y });
+    event.stopPropagation();
+    const point = canvasPoint(event);
+    setSelectedNodeId(node.id);
+    setSelectedNodeIds((current) => current.includes(node.id) ? current : [node.id]);
+    setDragging({ id: node.id, dx: point.x - node.x, dy: point.y - node.y });
+  }
+
+  function canvasPoint(event: { clientX: number; clientY: number }) {
+    const stage = canvasRef.current;
+    if (!stage) return { x: 0, y: 0 };
+    const rect = stage.getBoundingClientRect();
+    return { x: (event.clientX - rect.left + stage.scrollLeft) / zoom, y: (event.clientY - rect.top + stage.scrollTop) / zoom };
+  }
+
+  function updateMarqueeSelection(selection: { startX: number; startY: number; currentX: number; currentY: number }) {
+    if (!document) return;
+    const box = { left: Math.min(selection.startX, selection.currentX), top: Math.min(selection.startY, selection.currentY), right: Math.max(selection.startX, selection.currentX), bottom: Math.max(selection.startY, selection.currentY) };
+    const ids = document.nodes.filter((node) => canvasBoundsOverlap(canvasNodeBounds(node), box)).map((node) => node.id);
+    setSelectedNodeIds(ids);
+    setSelectedNodeId(ids[0] || "");
+  }
+
+  function startCanvasPointer(event: React.MouseEvent) {
+    if (event.button === 2) {
+      event.preventDefault();
+      setContextMenu(null);
+      setPanning({ clientX: event.clientX, clientY: event.clientY, scrollLeft: canvasRef.current?.scrollLeft || 0, scrollTop: canvasRef.current?.scrollTop || 0 });
+      return;
+    }
+    if (event.button !== 0 || (event.target as HTMLElement).closest(".canvas-node, .canvas-tool-rail")) return;
+    const point = canvasPoint(event);
+    setContextMenu(null);
+    setSelectedNodeIds([]);
+    setSelectedNodeId("");
+    setMarquee({ startX: point.x, startY: point.y, currentX: point.x, currentY: point.y });
+  }
+
+  function moveCanvas(event: React.MouseEvent) {
+    if (panning && canvasRef.current) {
+      canvasRef.current.scrollLeft = panning.scrollLeft - (event.clientX - panning.clientX);
+      canvasRef.current.scrollTop = panning.scrollTop - (event.clientY - panning.clientY);
+      return;
+    }
+    if (marquee) {
+      const next = { ...marquee, ...canvasPoint(event) };
+      setMarquee(next);
+      updateMarqueeSelection(next);
+      return;
+    }
+    moveDrag(event);
+  }
+
+  function finishCanvasPointer() {
+    setDragging(null);
+    setPanning(null);
+    setMarquee(null);
+  }
+
+  function handleCanvasContextMenu(event: React.MouseEvent) {
+    event.preventDefault();
+    const point = canvasPoint(event);
+    setContextMenu({ x: event.clientX, y: event.clientY, canvasX: Math.max(20, point.x), canvasY: Math.max(20, point.y) });
+    setPanning(null);
+  }
+
+  function handleCanvasWheel(event: React.WheelEvent) {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    setZoom((current) => Math.max(0.35, Math.min(1.8, current + (event.deltaY < 0 ? 0.08 : -0.08))));
   }
 
   function moveDrag(event: MouseEvent) {
     if (!dragging || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    updateNode(dragging.id, { x: Math.max(12, (event.clientX - rect.left) / zoom - dragging.dx), y: Math.max(12, (event.clientY - rect.top) / zoom - dragging.dy) });
+    const point = canvasPoint(event);
+    updateNode(dragging.id, { x: Math.max(12, point.x - dragging.dx), y: Math.max(12, point.y - dragging.dy) });
   }
 
   async function generatePrompts() {
@@ -269,12 +358,19 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   if (!ready || !project || !document || !targetShot) return <div className="canvas-page-loading">正在打开镜界工作台...</div>;
   return (
     <div className="canvas-page">
-      <header className="canvas-topbar"><div className="canvas-title"><button type="button" className="canvas-back" onClick={() => router.push(`/auto?workspace=${encodeURIComponent(workspaceKey)}&projectId=${encodeURIComponent(projectId)}&tab=storyboard`)} aria-label="返回 Auto 分镜">←</button><div><strong>镜界工作台</strong><span>{project.title} / Auto 分镜</span></div></div><div className="canvas-toolbar"><div className="canvas-segment"><button type="button" className={mode === "shot" ? "is-active" : ""} onClick={() => { setMode("shot"); setDocument(null); }}>单镜头</button><button type="button" className={mode === "scene" ? "is-active" : ""} onClick={() => { setMode("scene"); setDocument(null); }}>场景合并</button></div><select value={targetShot.id} onChange={(event) => { setTargetShotId(event.target.value); setDocument(null); }} aria-label="选择目标镜头">{shots.map((shot) => <option key={shot.id} value={shot.id}>镜头 {shot.number}</option>)}</select><button type="button" onClick={() => void generatePrompts()}>统一生成提示词</button><button type="button" onClick={() => addNode("text")}>＋文本</button><button type="button" onClick={() => setZoom((value) => Math.min(1.35, value + 0.1))}>放大</button><button type="button" onClick={() => setZoom((value) => Math.max(0.55, value - 0.1))}>缩小</button></div></header>
-      <main className="canvas-layout"><section className="canvas-stage-shell"><div className="canvas-stage-head"><div><span className="canvas-eyebrow">AUTO / {mode === "scene" ? "SCENE" : "SHOT"}</span><h1>{mode === "scene" ? `${targetScene?.name || "当前场景"} · 合并编辑` : `镜头 ${targetShot.number} · 精细编辑`}</h1></div><div className="canvas-status">{notice || (connectingFrom ? "已选择输出点，请点击另一个节点的输入点完成连线" : "自动保存已开启，提示词和画布会回写 Auto 项目")}</div></div><div ref={canvasRef} className="canvas-stage" onMouseMove={moveDrag} onMouseUp={() => setDragging(null)} onMouseLeave={() => setDragging(null)}><CanvasToolRail activeMenu={activeToolMenu} onToggleMenu={setActiveToolMenu} onAddNode={addToolNode} /><div className="canvas-grid" style={{ transform: `scale(${zoom})`, transformOrigin: "0 0" }}><svg className="canvas-edges" width="2200" height="1300">{document.edges.map((edge) => { const source = document.nodes.find((node) => node.id === edge.source); const target = document.nodes.find((node) => node.id === edge.target); if (!source || !target) return null; return <path key={edge.id} d={`M ${source.x + 220} ${source.y + 70} C ${source.x + 300} ${source.y + 70}, ${target.x - 80} ${target.y + 70}, ${target.x} ${target.y + 70}`} />; })}</svg>{document.nodes.map((node) => <AutoCanvasNodeView key={node.id} node={node} selected={selectedNodeId === node.id} onSelect={setSelectedNodeId} onPortClick={handlePortClick} onDragStart={startDrag} onChange={updateNode} onGenerateFrame={generateFrame} onGenerateVideo={generateVideo} onRemove={(nodeId) => setDocument((current) => current ? { ...current, nodes: current.nodes.filter((item) => item.id !== nodeId), edges: current.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId) } : current)} />)}</div></div></section><aside className="canvas-agent"><div className="canvas-agent-head"><div><strong>镜界 Agent</strong><span>{mode === "scene" ? "正在关注当前场景" : `正在关注镜头 ${targetShot.number}`}</span></div><span className="agent-online">在线</span></div><div className="canvas-agent-messages">{!messages.length && <div className="canvas-agent-empty">可以让我重写首尾帧提示词、补充动作连续性，或生成当前镜头的图片和视频。</div>}{messages.map((message) => <div key={message.id} className={`canvas-message ${message.role}`}><div>{message.content}</div></div>)}{busy && <div className="canvas-message assistant"><div className="agent-typing">正在分析当前画布...</div></div>}{pendingAction && <div className="canvas-confirm"><strong>需要确认生成操作</strong><p>{pendingAction.summary || "执行当前镜头生成操作"}</p><div><button type="button" onClick={() => setPendingAction(null)}>取消</button><button type="button" className="agent-confirm" onClick={async () => { const action = pendingAction; setPendingAction(null); await executeAction(action); }}>确认执行</button></div></div>}</div><div className="canvas-agent-compose"><textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="描述你想修改的镜头内容..." rows={3} /><button type="button" onClick={() => void sendMessage()} disabled={busy || !input.trim()} aria-label="发送">↑</button></div></aside></main>
+      <header className="canvas-topbar"><div className="canvas-title"><button type="button" className="canvas-back" onClick={() => router.push(`/auto?workspace=${encodeURIComponent(workspaceKey)}&projectId=${encodeURIComponent(projectId)}&tab=storyboard`)} aria-label="返回 Auto 分镜">←</button><div><strong>镜界工作台</strong><span>{project.title} / Auto 分镜</span></div></div><div className="canvas-toolbar"><div className="canvas-segment"><button type="button" className={mode === "shot" ? "is-active" : ""} onClick={() => { setMode("shot"); setDocument(null); }}>单镜头</button><button type="button" className={mode === "scene" ? "is-active" : ""} onClick={() => { setMode("scene"); setDocument(null); }}>场景合并</button></div><select value={targetShot.id} onChange={(event) => { setTargetShotId(event.target.value); setDocument(null); }} aria-label="选择目标镜头">{shots.map((shot) => <option key={shot.id} value={shot.id}>镜头 {shot.number}</option>)}</select><button type="button" onClick={() => void generatePrompts()}>统一生成提示词</button><button type="button" onClick={() => addNode("text")}>＋文本</button><button type="button" onClick={() => addNode("image")}>＋图片</button><button type="button" onClick={() => addNode("video")}>＋视频</button><div className="canvas-zoom-control"><button type="button" onClick={() => setZoom((value) => Math.max(0.35, value - 0.1))} aria-label="缩小画布">−</button><span>{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => Math.min(1.8, value + 0.1))} aria-label="放大画布">＋</button></div></div></header>
+      <main className="canvas-layout"><section className="canvas-stage-shell"><div className="canvas-stage-head"><div><span className="canvas-eyebrow">AUTO / {mode === "scene" ? "SCENE" : "SHOT"}</span><h1>{mode === "scene" ? `${targetScene?.name || "当前场景"} · 合并编辑` : `镜头 ${targetShot.number} · 精细编辑`}</h1></div><div className="canvas-status">{notice || (connectingFrom ? "已选择输出点，请点击另一个节点的输入点完成连线" : "右键拖动画布，左键框选对象，Ctrl + 滚轮缩放")}</div></div><div ref={canvasRef} className="canvas-stage" onMouseDown={startCanvasPointer} onMouseMove={moveCanvas} onMouseUp={finishCanvasPointer} onMouseLeave={finishCanvasPointer} onContextMenu={handleCanvasContextMenu} onWheel={handleCanvasWheel}><CanvasToolRail activeMenu={activeToolMenu} onToggleMenu={setActiveToolMenu} onAddNode={addToolNode} /><div className="canvas-grid" style={{ transform: `scale(${zoom})`, transformOrigin: "0 0" }}><svg className="canvas-edges" width="2200" height="1300">{document.edges.map((edge) => { const source = document.nodes.find((node) => node.id === edge.source); const target = document.nodes.find((node) => node.id === edge.target); if (!source || !target) return null; return <path key={edge.id} d={`M ${source.x + 220} ${source.y + 70} C ${source.x + 300} ${source.y + 70}, ${target.x - 80} ${target.y + 70}, ${target.x} ${target.y + 70}`} />; })}</svg>{marquee && <div className="canvas-marquee" style={{ left: Math.min(marquee.startX, marquee.currentX), top: Math.min(marquee.startY, marquee.currentY), width: Math.abs(marquee.currentX - marquee.startX), height: Math.abs(marquee.currentY - marquee.startY) }} />}{document.nodes.map((node) => <AutoCanvasNodeView key={node.id} node={node} selected={selectedNodeIds.includes(node.id)} historyUrls={document.nodes.filter((item) => item.url && ((node.kind === "image" && (item.kind === "image" || item.kind === "image-generate")) || (node.kind === "video" && (item.kind === "video" || item.kind === "video-generate" || item.kind === "output")))).map((item) => item.url as string)} onSelect={(id) => { setSelectedNodeId(id); setSelectedNodeIds([id]); }} onPortClick={handlePortClick} onDragStart={startDrag} onChange={updateNode} onGenerateFrame={generateFrame} onGenerateVideo={generateVideo} onRemove={(nodeId) => setDocument((current) => current ? { ...current, nodes: current.nodes.filter((item) => item.id !== nodeId), edges: current.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId) } : current)} />)}</div>{contextMenu && <div className="canvas-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onMouseDown={(event) => event.stopPropagation()}><strong>插入节点</strong><button type="button" onClick={() => addToolNode({ label: "文本输入", kind: "text", toolMode: "text-input" }, contextMenu)}>插入文本节点</button><button type="button" onClick={() => addToolNode({ label: "图片参考", kind: "image", toolMode: "image-reference" }, contextMenu)}>插入图片节点</button><button type="button" onClick={() => addToolNode({ label: "视频参考", kind: "video", toolMode: "video-reference" }, contextMenu)}>插入视频节点</button></div>}</div></section><aside className="canvas-agent"><div className="canvas-agent-head"><div><strong>镜界 Agent</strong><span>{mode === "scene" ? "正在关注当前场景" : `正在关注镜头 ${targetShot.number}`}</span></div><span className="agent-online">在线</span></div><div className="canvas-agent-messages">{!messages.length && <div className="canvas-agent-empty">可以让我重写首尾帧提示词、补充动作连续性，或生成当前镜头的图片和视频。</div>}{messages.map((message) => <div key={message.id} className={`canvas-message ${message.role}`}><div>{message.content}</div></div>)}{busy && <div className="canvas-message assistant"><div className="agent-typing">正在分析当前画布...</div></div>}{pendingAction && <div className="canvas-confirm"><strong>需要确认生成操作</strong><p>{pendingAction.summary || "执行当前镜头生成操作"}</p><div><button type="button" onClick={() => setPendingAction(null)}>取消</button><button type="button" className="agent-confirm" onClick={async () => { const action = pendingAction; setPendingAction(null); await executeAction(action); }}>确认执行</button></div></div>}</div><div className="canvas-agent-compose"><textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="描述你想修改的镜头内容..." rows={3} /><button type="button" onClick={() => void sendMessage()} disabled={busy || !input.trim()} aria-label="发送">↑</button></div></aside></main>
     </div>
   );
 }
 
-function AutoCanvasNodeView({ node, selected, onSelect, onPortClick, onDragStart, onChange, onGenerateFrame, onGenerateVideo, onRemove }: { node: CanvasNode; selected: boolean; onSelect: (id: string) => void; onPortClick: (id: string, port: "input" | "output") => void; onDragStart: (event: MouseEvent, node: CanvasNode) => void; onChange: (id: string, patch: Partial<CanvasNode>) => void; onGenerateFrame: (frameType: "startFrame" | "endFrame") => void; onGenerateVideo: () => void; onRemove: (id: string) => void }) {
-  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} style={{ left: node.x, top: node.y }} onClick={() => onSelect(node.id)}><button type="button" className="canvas-port canvas-port-input" onClick={(event) => { event.stopPropagation(); onPortClick(node.id, "input"); }} aria-label="输入连接点" title="输入连接点" /><button type="button" className="canvas-port canvas-port-output" onClick={(event) => { event.stopPropagation(); onPortClick(node.id, "output"); }} aria-label="输出连接点" title="输出连接点" /><div className="canvas-node-head" onMouseDown={(event) => onDragStart(event, node)}><span>{node.title}</span><button type="button" onClick={() => onRemove(node.id)} aria-label="删除节点">×</button></div>{node.kind === "text" && <textarea value={node.text || ""} onChange={(event) => onChange(node.id, { text: event.target.value })} placeholder="输入镜头内容或提示词" />}{node.kind === "image" && (node.url ? <img src={node.url} alt={node.title} /> : <div className="canvas-empty-output">暂无参考图</div>)}{node.kind === "image-generate" && <><div className="canvas-node-copy">{node.url ? <img src={node.url} alt={node.title} /> : node.toolMode || "使用提示词生成当前帧"}</div><button type="button" className="canvas-node-action" onClick={() => onGenerateFrame(node.frameType === "endFrame" ? "endFrame" : "startFrame")}>生成图片</button></>}{node.kind === "video-generate" && <><div className="canvas-node-copy">{node.toolMode || "首尾帧连续运动"}</div><button type="button" className="canvas-node-action" onClick={onGenerateVideo}>生成视频</button></>}{node.kind === "audio-generate" && <><div className="canvas-node-copy">{node.toolMode || "根据当前镜头生成音效"}</div><button type="button" className="canvas-node-action" onClick={() => onSelect(node.id)}>配置音频</button></>}{node.kind === "output" && (node.url ? <video src={node.url} controls /> : <div className="canvas-empty-output">等待生成结果</div>)}</article>;
+function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick, onDragStart, onChange, onGenerateFrame, onGenerateVideo, onRemove }: { node: CanvasNode; selected: boolean; historyUrls: string[]; onSelect: (id: string) => void; onPortClick: (id: string, port: "input" | "output") => void; onDragStart: (event: MouseEvent, node: CanvasNode) => void; onChange: (id: string, patch: Partial<CanvasNode>) => void; onGenerateFrame: (frameType: "startFrame" | "endFrame") => void; onGenerateVideo: () => void; onRemove: (id: string) => void }) {
+  const upload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    onChange(node.id, { url: await readFileAsCloudUrl(file, `canvas_${node.id}`) });
+    event.currentTarget.value = "";
+  };
+  const [historyOpen, setHistoryOpen] = useState(false);
+  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} style={{ left: node.x, top: node.y }} onClick={() => onSelect(node.id)}><button type="button" className="canvas-port canvas-port-input" onClick={(event) => { event.stopPropagation(); onPortClick(node.id, "input"); }} aria-label="输入连接点" title="输入连接点" /><button type="button" className="canvas-port canvas-port-output" onClick={(event) => { event.stopPropagation(); onPortClick(node.id, "output"); }} aria-label="输出连接点" title="输出连接点" /><div className="canvas-node-head" onMouseDown={(event) => onDragStart(event, node)}><span>{node.title}</span><button type="button" onClick={() => onRemove(node.id)} aria-label="删除节点">×</button></div>{node.kind === "text" && <textarea value={node.text || ""} onChange={(event) => onChange(node.id, { text: event.target.value })} placeholder="输入镜头内容或提示词" />}{node.kind === "image" && (node.url ? <img src={node.url} alt={node.title} /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="image/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}{node.kind === "video" && (node.url ? <video src={node.url} controls /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="video/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}{historyOpen && <div className="canvas-history-list">{historyUrls.length ? historyUrls.map((url) => <button type="button" key={url} onClick={() => { onChange(node.id, { url }); setHistoryOpen(false); }}>{node.kind === "video" ? <video src={url} /> : <img src={url} alt="历史素材" />}</button>) : <span>暂无历史作品</span>}</div>}{node.kind === "image-generate" && <><div className="canvas-node-copy">{node.url ? <img src={node.url} alt={node.title} /> : node.toolMode || "使用提示词生成当前帧"}</div><button type="button" className="canvas-node-action" onClick={() => onGenerateFrame(node.frameType === "endFrame" ? "endFrame" : "startFrame")}>生成图片</button></>}{node.kind === "video-generate" && <><div className="canvas-node-copy">{node.toolMode || "首尾帧连续运动"}</div><button type="button" className="canvas-node-action" onClick={onGenerateVideo}>生成视频</button></>}{node.kind === "audio-generate" && <><div className="canvas-node-copy">{node.toolMode || "根据当前镜头生成音效"}</div><button type="button" className="canvas-node-action" onClick={() => onSelect(node.id)}>配置音频</button></>}{node.kind === "output" && (node.url ? <video src={node.url} controls /> : <div className="canvas-empty-output">等待生成结果</div>)}</article>;
 }
