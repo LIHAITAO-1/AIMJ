@@ -60,8 +60,8 @@
 /* 画布交互：右键平移、左键框选，节点插入菜单固定在指针旁。 */
 .canvas-layout { height: calc(100vh - 70px); min-height: 0; }
 .canvas-stage-shell { display: flex; min-height: 0; flex-direction: column; }
-.canvas-stage { flex: 1; min-height: 0; cursor: crosshair; overscroll-behavior: contain; }
-.canvas-grid { width: 2400px; height: 1600px; }
+.canvas-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: crosshair; overscroll-behavior: contain; background-image: none; touch-action: none; }
+.canvas-grid { position: absolute; width: 3200px; height: 2200px; background-color: #f2f6f5; background-image: linear-gradient(#dbe7e4 1px, transparent 1px), linear-gradient(90deg, #dbe7e4 1px, transparent 1px); background-size: 28px 28px; }
 .canvas-node { user-select: none; }
 .canvas-node textarea { user-select: text; }
 .canvas-marquee { position: absolute; z-index: 2; border: 1px solid #1987f4; background: rgba(25,135,244,.14); pointer-events: none; }
