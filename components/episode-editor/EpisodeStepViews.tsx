@@ -1,8 +1,9 @@
 "use client";
 
-import type { ChangeEvent } from "react";
+import { useState, type ChangeEvent } from "react";
 import type { Character, Scene, Shot, Work } from "@/lib/types";
 import { svgPlaceholderDataUrl } from "@/lib/episode-editor/helpers";
+import type { VideoFrameMode } from "@/lib/episode-editor/media-plan";
 
 type ScriptStepViewProps = {
   scriptText: string;
@@ -222,9 +223,46 @@ type StoryboardStepViewProps = {
   onGenerate: () => void;
   onNext: () => void;
   getCharacterIds: (shot: Shot) => string[];
+  onOpenCanvas: (shot: Shot) => void;
+  onFrameModeChange: (shot: Shot, mode: VideoFrameMode) => void;
+  getFrameMode: (shot: Shot) => VideoFrameMode;
+  onBatchGenerateFrames: () => void;
+  onCancelBatchGenerate: () => void;
+  batchGenerating: boolean;
+  batchProgress: { total: number; completed: number; failed: number; skipped: number };
+  onDeleteShot: (shot: Shot) => void;
+  onMergeShot: (shot: Shot, direction: "previous" | "next") => void;
+  onUndoShotOperation: () => void;
+  shotUndoAvailable: boolean;
 };
 
-export function StoryboardStepView({ shots, scenes, characters, generating, onGenerate, onNext, getCharacterIds }: StoryboardStepViewProps) {
+export function StoryboardStepView({
+  shots,
+  scenes,
+  characters,
+  generating,
+  onGenerate,
+  onNext,
+  getCharacterIds,
+  onOpenCanvas,
+  onFrameModeChange,
+  getFrameMode,
+  onBatchGenerateFrames,
+  onCancelBatchGenerate,
+  batchGenerating,
+  batchProgress,
+  onDeleteShot,
+  onMergeShot,
+  onUndoShotOperation,
+  shotUndoAvailable,
+}: StoryboardStepViewProps) {
+  const [menu, setMenu] = useState<{ shot: Shot; x: number; y: number } | null>(null);
+  const closeMenu = () => setMenu(null);
+  const menuShotIndex = menu ? shots.findIndex((item) => item.id === menu.shot.id) : -1;
+  const previous = menuShotIndex > 0 ? shots[menuShotIndex - 1] : undefined;
+  const next = menuShotIndex >= 0 && menuShotIndex < shots.length - 1 ? shots[menuShotIndex + 1] : undefined;
+  const canMergePrevious = Boolean(previous && previous.sceneId === menu?.shot.sceneId);
+  const canMergeNext = Boolean(next && next.sceneId === menu?.shot.sceneId);
   return (
     <div className="glass-card storyboard-panel">
       <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -235,23 +273,52 @@ export function StoryboardStepView({ shots, scenes, characters, generating, onGe
         </div>
         <div className="flex flex-wrap gap-3">
           <button type="button" className="btn-secondary" onClick={onGenerate} disabled={generating}>{generating ? "正在生成分镜..." : "根据剧本自动生成"}</button>
+          <button type="button" className="btn-secondary" onClick={onBatchGenerateFrames} disabled={batchGenerating || !shots.length}>
+            {batchGenerating ? `首尾帧生成中 ${batchProgress.completed}/${batchProgress.total}` : "统一生成首尾帧"}
+          </button>
+          {shotUndoAvailable && <button type="button" className="btn-secondary" onClick={onUndoShotOperation}>撤销最近操作</button>}
           <button type="button" className="btn-primary" onClick={onNext}>下一步：镜头制作</button>
         </div>
       </div>
       <div className="space-y-3">
         {shots.map((shot, index) => (
-          <div key={shot.id} className="glass-panel">
-            <div className="mb-2 flex items-start gap-3"><div className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-xs">{index + 1}</div><div className="flex-1 text-sm leading-7">{shot.scriptLine}</div><div className="glass-pill text-[11px]">{Math.round(shot.durationMs / 1000)}s</div></div>
+          <div
+            key={shot.id}
+            className="glass-panel cursor-pointer transition hover:border-sky-400/35"
+            role="button"
+            tabIndex={0}
+            onClick={() => onOpenCanvas(shot)}
+            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpenCanvas(shot); } }}
+            onContextMenu={(event) => { event.preventDefault(); setMenu({ shot, x: event.clientX, y: event.clientY }); }}
+          >
+            <div className="mb-2 flex flex-wrap items-start gap-3"><div className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-xs">{index + 1}</div><div className="min-w-[180px] flex-1 text-sm leading-7">{shot.scriptLine}</div><div className="glass-pill text-[11px]">{Math.round(shot.durationMs / 1000)}s</div></div>
             <div className="mb-2 text-xs text-[#9fb4df]">镜头说明：{shot.cameraNote || "中景固定镜头"}</div>
             {!!shot.narration && <div className="mb-2 whitespace-pre-wrap rounded-2xl border border-white/8 bg-black/20 p-3 text-xs leading-6 text-[#b9c9eb]">{shot.narration.split("\n").filter((line) => !line.startsWith("图片提示词：") && !line.startsWith("视频提示词：")).join("\n")}</div>}
-            <div className="flex flex-wrap gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="glass-pill">关联场景：{scenes.find((scene) => scene.id === shot.sceneId)?.name || "未绑定"}</span>
               {getCharacterIds(shot).map((id) => <span key={id} className="glass-pill">关联角色：{characters.find((character) => character.id === id)?.name || "未知"}</span>)}
+              <span className="ml-auto inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/20 p-1" onClick={(event) => event.stopPropagation()}>
+                <button type="button" data-selected={getFrameMode(shot) === "first-last"} className="rounded-full px-2 py-1 text-[11px] text-stage-soft data-[selected=true]:bg-sky-500/20 data-[selected=true]:text-white" onClick={() => onFrameModeChange(shot, "first-last")}>首尾帧</button>
+                <button type="button" data-selected={getFrameMode(shot) === "single"} className="rounded-full px-2 py-1 text-[11px] text-stage-soft data-[selected=true]:bg-sky-500/20 data-[selected=true]:text-white" onClick={() => onFrameModeChange(shot, "single")}>单图</button>
+              </span>
             </div>
           </div>
         ))}
         {!shots.length && <div className="rounded-2xl border border-dashed border-white/12 p-6 text-sm text-stage-soft">当前还没有分镜，点击“根据剧本自动生成”开始拆解。</div>}
       </div>
+      {batchGenerating && <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-sky-400/20 bg-sky-500/10 px-4 py-3 text-xs text-[#c7d8fb]"><span>已完成 {batchProgress.completed}/{batchProgress.total}，失败 {batchProgress.failed}，跳过 {batchProgress.skipped}。进度已保存，可稍后继续处理未完成镜头。</span><button type="button" className="shrink-0 rounded border border-sky-300/30 px-2 py-1 text-[11px] hover:bg-white/10" onClick={onCancelBatchGenerate}>取消任务</button></div>}
+      {menu && (
+        <>
+          <button type="button" aria-label="关闭镜头菜单" className="fixed inset-0 z-40 cursor-default" onClick={closeMenu} />
+          <div className="fixed z-50 min-w-44 rounded-xl border border-white/12 bg-[#0b1429] p-1.5 text-xs text-white shadow-2xl" style={{ left: Math.min(menu.x, window.innerWidth - 190), top: Math.min(menu.y, window.innerHeight - 180) }}>
+            <button type="button" className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10" onClick={() => { closeMenu(); onOpenCanvas(menu.shot); }}>打开镜界工作台</button>
+            <button type="button" disabled={!canMergePrevious} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35" onClick={() => { closeMenu(); onMergeShot(menu.shot, "previous"); }}>合并到上一镜</button>
+            <button type="button" disabled={!canMergeNext} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35" onClick={() => { closeMenu(); onMergeShot(menu.shot, "next"); }}>合并到下一镜</button>
+            <div className="my-1 border-t border-white/10" />
+            <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-rose-300 hover:bg-rose-500/10" onClick={() => { closeMenu(); onDeleteShot(menu.shot); }}>删除当前镜头</button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

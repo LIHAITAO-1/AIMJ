@@ -27,6 +27,13 @@ export type ShotAssetState = {
   angle: string;
   selectedCharacterIds?: string[];
   backgroundOverrideUrl?: string;
+  /** Canonical video frame selection. Legacy refMode is retained for migration. */
+  frameMode?: "first-last" | "single";
+  textToVideoEnabled?: boolean;
+  promptVersion?: string;
+  promptGeneratedAt?: string;
+  frameGenerationStatus?: "idle" | "prompting" | "generating" | "done" | "partial" | "failed" | "cancelled";
+  frameGenerationError?: string;
   refMode: RefMode;
   singleImageVideoMode: SingleImageVideoMode;
   resolution: Resolution;
@@ -132,6 +139,7 @@ export function migrateShotAssetsFromStorage(parsed: Record<string, ShotAssetSta
           : isSeedanceVideoModel(videoModel) ? 5 : 5;
     out[id] = {
       ...asset,
+      frameMode: asset.frameMode || (asset.refMode === "single" ? "single" : "first-last"),
       singleImageVideoMode: asset.singleImageVideoMode || "image2video-camera",
       resolution: coerceResolutionForVideoModel(videoModel, asset.resolution as string),
       durationSec,

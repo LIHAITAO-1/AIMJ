@@ -43,6 +43,8 @@ import type {
   VideoGenProvider,
 } from "@/lib/episode-editor/helpers";
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/episode-editor/tasks/video";
+import { buildVideoInputPlan, framePromptPayload, normalizePromptText, type VideoFrameMode } from "@/lib/episode-editor/media-plan";
+import { canMergeShots, mergeDurationMs, mergeShotAssets, mergeShotContent, normalizeShotOrder } from "@/lib/episode-editor/shot-operations";
 import { EpisodeHeader } from "@/components/episode-editor/EpisodeHeader";
 import {
   AGE_OPTIONS,
@@ -104,6 +106,11 @@ export default function EpisodePage() {
   const [savingScript, setSavingScript] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [generatingShots, setGeneratingShots] = useState(false);
+  const [batchGeneratingFrames, setBatchGeneratingFrames] = useState(false);
+  const [batchProgress, setBatchProgress] = useState({ total: 0, completed: 0, failed: 0, skipped: 0 });
+  const batchCancelRef = useRef(false);
+  const shotUndoRef = useRef<{ shots: Shot[]; assets: Record<string, ShotAssetState> } | null>(null);
+  const [shotUndoAvailable, setShotUndoAvailable] = useState(false);
   const [composing, setComposing] = useState(false);
 
   const [characterDraft, setCharacterDraft] = useState<CharacterDraft | null>(null);
@@ -438,6 +445,7 @@ export default function EpisodePage() {
     const asset = shotAssets[selectedShot.id];
     if (!asset) return;
     const patch: Partial<ShotAssetState> = {};
+    if (!asset.frameMode) patch.frameMode = asset.refMode === "single" ? "single" : "first-last";
     if (!asset.singleImageVideoMode) patch.singleImageVideoMode = "image2video-camera";
     if (asset.keyframeUrl && asset.singleRefUrl !== asset.keyframeUrl) patch.singleRefUrl = asset.keyframeUrl;
     if (asset.startFrameUrl && asset.startRefUrl !== asset.startFrameUrl) patch.startRefUrl = asset.startFrameUrl;
@@ -463,7 +471,7 @@ export default function EpisodePage() {
   }
 
   function getReferencePreviewFrame(asset: ShotAssetState) {
-    if (asset.refMode !== "first-last") {
+    if ((asset.frameMode || (asset.refMode === "single" ? "single" : "first-last")) !== "first-last") {
       return {
         url: asset.singleRefUrl || "",
         label: "单图参考",
@@ -697,7 +705,8 @@ export default function EpisodePage() {
       lens: mainMeta.lens || "中景",
       movement: mainMeta.movement || "静止",
       angle: mainMeta.angle || "平视",
-      refMode: "single",
+      frameMode: "first-last",
+      refMode: "first-last",
       singleImageVideoMode: "image2video-camera",
       resolution: "720p",
       videoAspectRatio: projectRatio,
@@ -981,6 +990,221 @@ export default function EpisodePage() {
       alert("提取成功");
     } finally {
       setExtracting(false);
+    }
+  }
+
+  function openCanvas(shot: Shot) {
+    router.push(`/project/${projectId}/episode/${episodeId}/canvas?shotId=${encodeURIComponent(shot.id)}&mode=shot`);
+  }
+
+  function changeFrameMode(shot: Shot, mode: VideoFrameMode) {
+    updateShotAsset(shot.id, { frameMode: mode, refMode: mode === "single" ? "single" : "first-last" });
+  }
+
+  function getShotFrameMode(shot: Shot): VideoFrameMode {
+    const asset = getShotAsset(shot);
+    return asset?.frameMode || (asset?.refMode === "single" ? "single" : "first-last");
+  }
+
+  async function generateBatchFirstLastFrames() {
+    if (!shots.length || batchGeneratingFrames) return;
+    const targets = shots.filter((shot) => {
+      const asset = getShotAsset(shot);
+      return (asset?.frameMode || (asset?.refMode === "single" ? "single" : "first-last")) === "first-last";
+    });
+    if (!targets.length) {
+      alert("当前没有处于首尾帧模式的镜头。");
+      return;
+    }
+    if (!confirm(`将先为 ${targets.length} 个镜头生成提示词，再生成 ${targets.length * 2} 张首尾帧图片。生成图片会消耗积分，是否继续？`)) return;
+    batchCancelRef.current = false;
+    setBatchGeneratingFrames(true);
+    setBatchProgress({ total: targets.length, completed: 0, failed: 0, skipped: 0 });
+    try {
+      const promptResponse = await fetch("/api/ai/canvas-prompts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          stylePrompt: projectStylePrompt,
+          shots: targets.map((shot) => {
+            const scene = scenes.find((item) => item.id === shot.sceneId);
+            const asset = getShotAsset(shot)!;
+            const ids = getEffectiveShotCharacterIds(shot);
+            return framePromptPayload(shot, scene, ids.map((id) => characters.find((item) => item.id === id)).filter(Boolean) as Character[], asset);
+          }),
+        }),
+      });
+      const promptData = await promptResponse.json();
+      if (!promptResponse.ok) throw new Error(promptData.error || "镜界提示词生成失败");
+      const prompts = new Map<string, { startFramePrompt?: string; endFramePrompt?: string; videoPrompt?: string; actionPrompt?: string }>(
+        (Array.isArray(promptData.prompts) ? promptData.prompts : []).map((item: { shotId?: string }) => [String(item.shotId || ""), item])
+      );
+      for (const shot of targets) {
+        const prompt = prompts.get(shot.id);
+        if (!prompt) {
+          updateShotAsset(shot.id, { frameGenerationStatus: "failed", frameGenerationError: "未返回该镜头的提示词。" });
+          setBatchProgress((current) => ({ ...current, completed: current.completed + 1, failed: current.failed + 1 }));
+          continue;
+        }
+        updateShotAsset(shot.id, {
+          startFramePrompt: normalizePromptText(prompt.startFramePrompt || getShotAsset(shot)!.startFramePrompt),
+          endFramePrompt: normalizePromptText(prompt.endFramePrompt || getShotAsset(shot)!.endFramePrompt),
+          videoPrompt: normalizePromptText(prompt.videoPrompt || getShotAsset(shot)!.videoPrompt),
+          actionPrompt: normalizePromptText(prompt.actionPrompt || getShotAsset(shot)!.actionPrompt),
+          promptVersion: String(promptData.version || "canvas-v1"),
+          promptGeneratedAt: new Date().toISOString(),
+          frameGenerationStatus: "prompting",
+          frameGenerationError: "",
+        });
+      }
+
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const shot = targets[cursor++];
+          if (batchCancelRef.current) return;
+          const baseAsset = getShotAsset(shot);
+          const prompt = prompts.get(shot.id);
+          const asset = baseAsset && prompt ? {
+            ...baseAsset,
+            startFramePrompt: normalizePromptText(prompt.startFramePrompt || baseAsset.startFramePrompt),
+            endFramePrompt: normalizePromptText(prompt.endFramePrompt || baseAsset.endFramePrompt),
+            videoPrompt: normalizePromptText(prompt.videoPrompt || baseAsset.videoPrompt),
+            actionPrompt: normalizePromptText(prompt.actionPrompt || baseAsset.actionPrompt),
+          } : baseAsset;
+          if (!asset) continue;
+          const missing = getMissingFrameReferenceNames(shot, asset);
+          if (missing.length) {
+            updateShotAsset(shot.id, { frameGenerationStatus: "partial", frameGenerationError: `缺少参考图：${missing.join("、")}` });
+            setBatchProgress((current) => ({ ...current, completed: current.completed + 1, skipped: current.skipped + 1 }));
+            continue;
+          }
+          try {
+            updateShotAsset(shot.id, { frameGenerationStatus: "generating", frameGenerationError: "" });
+            const refs = getUsableFrameReferenceItems(shot, asset);
+            const uploaded = await Promise.all(refs.map(async (item, index) => ({
+              ...item,
+              url: item.url.startsWith("data:image/") ? (await uploadDataUrlToCloud(item.url, `batch_${shot.id}_${index + 1}.png`)) || item.url : item.url,
+            })));
+            const makeFrame = async (frame: "startFrame" | "endFrame") => {
+              const result = await fetchGeneratedImageWithJimengPoll({
+                kind: "shot",
+                name: `镜头${shot.order + 1}-${frame === "startFrame" ? "首帧" : "尾帧"}`,
+                description: frame === "startFrame" ? asset.startFramePrompt : asset.endFramePrompt,
+                cameraNote: shot.cameraNote || "",
+                shotType: frame === "startFrame" ? "首帧" : "尾帧",
+                sceneName: scenes.find((item) => item.id === shot.sceneId)?.name || "",
+                characterNames: getEffectiveShotCharacterIds(shot).map((id) => characters.find((item) => item.id === id)?.name).filter(Boolean),
+                useImageToImage: true,
+                referenceImageUrls: uploaded.map((item) => item.url),
+                referenceImageItems: uploaded.map((item) => ({ url: item.url, label: item.label })),
+              });
+              if (result.error || !result.imageUrl) throw new Error(result.error || "未返回图片地址");
+              return result.imageUrl;
+            };
+            const start = await makeFrame("startFrame");
+            if (batchCancelRef.current) return;
+            updateShotAsset(shot.id, { startFrameUrl: start, startRefUrl: start });
+            const end = await makeFrame("endFrame");
+            updateShotAsset(shot.id, { endFrameUrl: end, endRefUrl: end, frameGenerationStatus: "done", frameGenerationError: "" });
+            setBatchProgress((current) => ({ ...current, completed: current.completed + 1 }));
+          } catch (error) {
+            updateShotAsset(shot.id, { frameGenerationStatus: "failed", frameGenerationError: error instanceof Error ? error.message : "首尾帧生成失败" });
+            setBatchProgress((current) => ({ ...current, completed: current.completed + 1, failed: current.failed + 1 }));
+          }
+        }
+      };
+      await Promise.all([worker(), worker()]);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "统一生成首尾帧失败");
+    } finally {
+      setBatchGeneratingFrames(false);
+      if (batchCancelRef.current) setBatchProgress((current) => ({ ...current, skipped: current.total - current.completed }));
+    }
+  }
+
+  function cancelBatchFirstLastFrames() {
+    batchCancelRef.current = true;
+  }
+
+  async function deleteShotFromStoryboard(shot: Shot) {
+    if (!confirm(`确认删除镜头 ${shot.order + 1} 吗？该镜头的画布和已生成视频也会被清理。`)) return;
+    try {
+      shotUndoRef.current = { shots: shots.map((item) => ({ ...item })), assets: JSON.parse(JSON.stringify(shotAssets)) as Record<string, ShotAssetState> };
+      setShotUndoAvailable(true);
+      await db.transaction("rw", db.shots, db.shotVideoCaches, async () => {
+        await db.shots.delete(shot.id);
+        await db.shotVideoCaches.delete(shot.id);
+        const remaining = await db.shots.where("chapterId").equals(episodeId).sortBy("order");
+        await Promise.all(remaining.map((item, index) => db.shots.update(item.id, { order: index, updatedAt: new Date().toISOString() })));
+      });
+      setShotAssets((current) => { const next = { ...current }; delete next[shot.id]; return next; });
+      window.localStorage.removeItem(`aimj_canvas:${projectId}:${episodeId}:shot:${shot.id}`);
+      window.localStorage.removeItem(`aimj_canvas:${projectId}:${episodeId}:scene:${shot.sceneId}`);
+      await refreshAll();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "删除镜头失败");
+    }
+  }
+
+  async function mergeShotFromStoryboard(shot: Shot, direction: "previous" | "next") {
+    const currentIndex = shots.findIndex((item) => item.id === shot.id);
+    const neighbor = direction === "previous" ? shots[currentIndex - 1] : shots[currentIndex + 1];
+    if (!canMergeShots(shot, neighbor, direction)) {
+      alert("只能合并同一场景中的相邻镜头。");
+      return;
+    }
+    const { exceedsLimit } = mergeDurationMs(shot, neighbor);
+    const capAt15Seconds = exceedsLimit && confirm("合并后的镜头超过 15 秒，是否继续合并并将时长设置为 15 秒？")
+      ? true
+      : !exceedsLimit;
+    if (exceedsLimit && !capAt15Seconds) return;
+    const target = direction === "previous" ? neighbor : shot;
+    const source = direction === "previous" ? shot : neighbor;
+    const targetAsset = getShotAsset(target);
+    const sourceAsset = getShotAsset(source);
+    if (!targetAsset || !sourceAsset) return;
+    const mergedShot = mergeShotContent(target, source, capAt15Seconds);
+    const mergedAsset = mergeShotAssets(targetAsset, sourceAsset, Math.round(mergedShot.durationMs / 1000));
+    try {
+      shotUndoRef.current = { shots: shots.map((item) => ({ ...item })), assets: JSON.parse(JSON.stringify(shotAssets)) as Record<string, ShotAssetState> };
+      setShotUndoAvailable(true);
+      await db.transaction("rw", db.shots, db.shotVideoCaches, async () => {
+        await db.shots.put(mergedShot);
+        await db.shots.delete(source.id);
+        await db.shotVideoCaches.delete(target.id);
+        await db.shotVideoCaches.delete(source.id);
+        const remaining = await db.shots.where("chapterId").equals(episodeId).sortBy("order");
+        const normalized = normalizeShotOrder(remaining);
+        await Promise.all(normalized.map((item) => db.shots.put(item)));
+      });
+      setShotAssets((current) => { const next = { ...current, [target.id]: mergedAsset }; delete next[source.id]; return next; });
+      window.localStorage.removeItem(`aimj_canvas:${projectId}:${episodeId}:shot:${target.id}`);
+      window.localStorage.removeItem(`aimj_canvas:${projectId}:${episodeId}:shot:${source.id}`);
+      window.localStorage.removeItem(`aimj_canvas:${projectId}:${episodeId}:scene:${target.sceneId}`);
+      await refreshAll();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "合并镜头失败");
+    }
+  }
+
+  async function undoShotOperation() {
+    const snapshot = shotUndoRef.current;
+    if (!snapshot) return;
+    try {
+      await db.transaction("rw", db.shots, db.shotVideoCaches, async () => {
+        const current = await db.shots.where("chapterId").equals(episodeId).toArray();
+        await db.shots.where("chapterId").equals(episodeId).delete();
+        await db.shotVideoCaches.bulkDelete(Array.from(new Set([...current.map((item) => item.id), ...snapshot.shots.map((item) => item.id)])));
+        await db.shots.bulkPut(snapshot.shots);
+      });
+      setShotAssets(snapshot.assets);
+      window.localStorage.setItem(shotAssetsStorageKey, JSON.stringify(snapshot.assets));
+      shotUndoRef.current = null;
+      setShotUndoAvailable(false);
+      await refreshAll();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "撤销镜头操作失败");
     }
   }
 
@@ -1463,19 +1687,19 @@ export default function EpisodePage() {
     const seedanceStartUrl = isSeedance && adjacent.usePrevEndAsStart ? adjacent.prevEndUrl : "";
     const seedanceEndUrl = isSeedance && adjacent.useNextStartAsEnd ? adjacent.nextStartUrl : "";
 
-    const hasFirstLastRefs =
-      (asset.refMode === "first-last" && asset.startRefUrl && asset.endRefUrl) ||
-      (!!seedanceStartUrl && !!seedanceEndUrl);
-    const hasSingleRef =
-      (asset.refMode === "single" && asset.singleRefUrl) ||
-      (!!seedanceStartUrl && !seedanceEndUrl);
-    const mode: JimengMode = hasFirstLastRefs
-      ? "image2video-first-last"
-      : hasSingleRef
-        ? seedanceStartUrl
-          ? "image2video-first"
-          : asset.singleImageVideoMode || "image2video-camera"
-        : "text2video";
+    const inputPlan = buildVideoInputPlan({
+      shot,
+      asset,
+      prompt: "",
+      startImageUrl: seedanceStartUrl || asset.startRefUrl,
+      endImageUrl: seedanceEndUrl || asset.endRefUrl,
+      singleImageUrl: asset.singleRefUrl || seedanceStartUrl,
+    });
+    if (!inputPlan.ok || !inputPlan.mode) {
+      alert(inputPlan.error || "当前镜头缺少视频生成所需的参考图");
+      return;
+    }
+    const mode: JimengMode = inputPlan.mode;
     const compact = asset.compactVideoRiskPrompt === true;
     const useCompactPrompt = compact || mode !== "text2video";
     const prompt = useCompactPrompt
@@ -1784,6 +2008,17 @@ export default function EpisodePage() {
             onGenerate={generateShots}
             onNext={() => setStep("production")}
             getCharacterIds={getEffectiveShotCharacterIds}
+            onOpenCanvas={openCanvas}
+            onFrameModeChange={changeFrameMode}
+            getFrameMode={getShotFrameMode}
+            onBatchGenerateFrames={generateBatchFirstLastFrames}
+            onCancelBatchGenerate={cancelBatchFirstLastFrames}
+            batchGenerating={batchGeneratingFrames}
+            batchProgress={batchProgress}
+            onDeleteShot={deleteShotFromStoryboard}
+            onMergeShot={mergeShotFromStoryboard}
+            onUndoShotOperation={undoShotOperation}
+            shotUndoAvailable={shotUndoAvailable}
           />
         )}
 
@@ -2148,8 +2383,8 @@ export default function EpisodePage() {
                         </div>
                       </div>
                       <div className="flex gap-1">
-                        <button type="button" data-selected={currentAsset.refMode === "single"} className={`rounded px-2 py-1 ${currentAsset.refMode === "single" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { refMode: "single" })}>单图</button>
-                        <button type="button" data-selected={currentAsset.refMode === "first-last"} className={`rounded px-2 py-1 ${currentAsset.refMode === "first-last" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { refMode: "first-last" })}>首尾帧</button>
+                        <button type="button" data-selected={currentAsset.frameMode === "single" || currentAsset.refMode === "single"} className={`rounded px-2 py-1 ${currentAsset.frameMode === "single" || currentAsset.refMode === "single" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { frameMode: "single", refMode: "single" })}>单图</button>
+                        <button type="button" data-selected={currentAsset.frameMode === "first-last" || currentAsset.refMode === "first-last"} className={`rounded px-2 py-1 ${currentAsset.frameMode === "first-last" || currentAsset.refMode === "first-last" ? "bg-[#1b4ea4]" : "bg-[#12264f]"}`} onClick={() => updateShotAsset(selectedShot.id, { frameMode: "first-last", refMode: "first-last" })}>首尾帧</button>
                       </div>
                       {currentAsset.refMode === "single" && (
                         <div className="flex gap-1">
