@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useRouter } from "next/navigation";
 import {
   AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
@@ -626,6 +627,7 @@ function makeSampleProject(): StudioProject {
 }
 
 export default function AutoStudio() {
+  const router = useRouter();
   const [tab, setTab] = useState<Tab>("script");
   const [projects, setProjects] = useState<StudioProject[]>(() => [
     makeSampleProject(),
@@ -2212,6 +2214,17 @@ export default function AutoStudio() {
 
   function updateShot(id: string, patch: Partial<Shot>) {
     updateProjectShot(activeProjectIdRef.current, id, patch);
+  }
+
+  function openShotCanvas(shot: Shot) {
+    const key = workspaceKey || AUTO_PUBLIC_WORKSPACE_KEY;
+    const params = new URLSearchParams({
+      projectId: activeProjectId,
+      shotId: shot.id,
+      workspace: key,
+      mode: "shot",
+    });
+    router.push(`/auto/canvas?${params.toString()}`);
   }
 
   function hasPreviousShot(shot: Shot, shotList = shots) {
@@ -5177,7 +5190,23 @@ export default function AutoStudio() {
                     const lipSyncStatus = audioVariant?.lipSyncStatus || (audioLanguage === "zh-CN" ? shot.lipSyncStatus : undefined);
                     const audioError = audioVariant?.audioError || (audioLanguage === "zh-CN" ? shot.audioError : undefined);
                     return (
-                      <tr key={shot.id}>
+                      <tr
+                        key={shot.id}
+                        className="auto-storyboard-row"
+                        role="link"
+                        tabIndex={0}
+                        aria-label={`打开镜头${shot.number}的镜界工作台`}
+                        onClick={(event) => {
+                          // 表格内部的编辑控件保留原有操作，不因冒泡跳转画布。
+                          if ((event.target as HTMLElement).closest("button,select,textarea,input,a")) return;
+                          openShotCanvas(shot);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Enter" && event.key !== " ") return;
+                          event.preventDefault();
+                          openShotCanvas(shot);
+                        }}
+                      >
                         <td className="col-number">
                           <span className="shot-number">
                             {String(shot.number).padStart(2, "0")}
