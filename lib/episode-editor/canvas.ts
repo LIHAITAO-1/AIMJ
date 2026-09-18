@@ -2,7 +2,7 @@ import type { Character, Scene, Shot } from "@/lib/types";
 import type { ShotAssetState } from "@/lib/episode-editor/helpers";
 
 export type CanvasMode = "shot" | "scene";
-export type CanvasNodeKind = "text" | "image" | "image-generate" | "video-generate" | "output";
+export type CanvasNodeKind = "text" | "image" | "image-generate" | "video-generate" | "audio-generate" | "output";
 
 export type CanvasNode = {
   id: string;
@@ -14,6 +14,7 @@ export type CanvasNode = {
   url?: string;
   shotId?: string;
   frameType?: "keyframe" | "startFrame" | "endFrame";
+  toolMode?: string;
 };
 
 export type CanvasEdge = { id: string; source: string; target: string };

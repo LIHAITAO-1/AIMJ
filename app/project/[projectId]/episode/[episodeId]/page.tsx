@@ -1,6 +1,6 @@
 "use client";
 
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
 import { db } from "@/lib/db";
@@ -90,6 +90,7 @@ function isUsableReferenceImageUrl(url: string | undefined | null): boolean {
 export default function EpisodePage() {
   const params = useParams();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const projectId = params.projectId as string;
   const episodeId = params.episodeId as string;
 
@@ -100,7 +101,8 @@ export default function EpisodePage() {
   const [shots, setShots] = useState<Shot[]>([]);
   const [works, setWorks] = useState<Work[]>([]);
 
-  const [step, setStep] = useState<StepKey>("script");
+  const initialStep = searchParams.get("step");
+  const [step, setStepState] = useState<StepKey>(STEP_KEYS.includes(initialStep as StepKey) ? initialStep as StepKey : "script");
   const [editingScript, setEditingScript] = useState(false);
   const [scriptText, setScriptText] = useState("");
   const [savingScript, setSavingScript] = useState(false);
@@ -160,6 +162,13 @@ export default function EpisodePage() {
   /** 主预览实际播放地址：本地缓存 blob: 或远程 / m3u8 */
   const [videoPlaybackUrl, setVideoPlaybackUrl] = useState("");
   const [videoCacheRev, setVideoCacheRev] = useState(0);
+
+  function setStep(nextStep: StepKey) {
+    setStepState(nextStep);
+    const query = new URLSearchParams(window.location.search);
+    query.set("step", nextStep);
+    router.replace(`${window.location.pathname}?${query.toString()}`, { scroll: false });
+  }
 
   async function refreshAll() {
     const [p, ep, chars, scs, sts, wks, allChars, allScenes] = await Promise.all([

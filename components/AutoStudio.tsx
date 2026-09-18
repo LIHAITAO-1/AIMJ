@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
@@ -628,7 +628,11 @@ function makeSampleProject(): StudioProject {
 
 export default function AutoStudio() {
   const router = useRouter();
-  const [tab, setTab] = useState<Tab>("script");
+  const searchParams = useSearchParams();
+  const [tab, setTabState] = useState<Tab>(() => {
+    const value = searchParams.get("tab");
+    return value === "characters" || value === "scenes" || value === "props" || value === "storyboard" || value === "settings" ? value : "script";
+  });
   const [projects, setProjects] = useState<StudioProject[]>(() => [
     makeSampleProject(),
   ]);
@@ -650,6 +654,8 @@ export default function AutoStudio() {
   );
   const [props, setProps] = useState<Prop[]>([]);
   const [shots, setShots] = useState(makeSeedShots);
+  const [selectedShotId, setSelectedShotId] = useState("");
+  const [shotContextMenu, setShotContextMenu] = useState<{ shotId: string; x: number; y: number } | null>(null);
   const [videoQueues, setVideoQueues] = useState<Record<string, VideoQueueInfo>>(
     {},
   );
@@ -761,6 +767,14 @@ export default function AutoStudio() {
   const assistantFileRef = useRef<HTMLInputElement>(null);
   const remoteSaveWarning = useRef(false);
   const storageError = useRef(false);
+
+  function setTab(nextTab: Tab) {
+    setTabState(nextTab);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", nextTab);
+    params.set("projectId", activeProjectIdRef.current);
+    router.replace(`/auto?${params.toString()}`, { scroll: false });
+  }
 
   const assistantProjectSnapshot = useMemo(() => ({
     id: activeProjectId, title, script, characters, scenes, props, shots, model,
@@ -1029,6 +1043,11 @@ export default function AutoStudio() {
   function activateProject(projectId: string) {
     activeProjectIdRef.current = projectId;
     setActiveProjectId(projectId);
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      params.set("projectId", projectId);
+      window.history.replaceState(null, "", `/auto?${params.toString()}`);
+    }
   }
 
   function isCurrentProject(projectId: string): boolean {
@@ -1165,7 +1184,7 @@ export default function AutoStudio() {
           });
         if (!cancelled && remoteProjects.length) {
           const savedActiveId =
-            window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) || "";
+            searchParams.get("projectId") || window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) || "";
           const activeProject =
             remoteProjects.find((project) => project.id === savedActiveId) ||
             remoteProjects[0];
@@ -2225,6 +2244,86 @@ export default function AutoStudio() {
       mode: "shot",
     });
     router.push(`/auto/canvas?${params.toString()}`);
+  }
+
+  function normalizedShotParts(value: string): string[] {
+    return value.replace(/\r/g, "").split(/[\n。！？!?；;]+/).map((item) => item.trim()).filter(Boolean);
+  }
+
+  function mergeAutoShots(target: Shot, source: Shot, capAt15Seconds: boolean): Shot {
+    const uniqueParts = (values: string[]) => Array.from(new Set(values.flatMap(normalizedShotParts))).join("\n");
+    const dialogue = Array.from(new Map([...target.dialogueSegments || [], ...source.dialogueSegments || []].map((item) => [`${item.characterName}:${item.text}`, item])).values());
+    const duration = Math.min(15, target.duration + source.duration);
+    return {
+      ...target,
+      characterIds: Array.from(new Set([...target.characterIds, ...source.characterIds])),
+      propIds: Array.from(new Set([...target.propIds, ...source.propIds])),
+      sceneIds: Array.from(new Set([...target.sceneIds, ...source.sceneIds])),
+      sceneId: target.sceneId || source.sceneId,
+      story: uniqueParts([target.story, source.story]),
+      prompt: uniqueParts([target.prompt || "", source.prompt || ""]),
+      camera: uniqueParts([target.camera, source.camera]),
+      beatIds: Array.from(new Set([...(target.beatIds || []), ...(source.beatIds || [])])),
+      dialogueSegments: dialogue,
+      subshots: [],
+      duration: capAt15Seconds ? duration : target.duration + source.duration,
+      status: "idle",
+      videoUrl: "",
+      finalVideoUrl: undefined,
+      audioUrl: undefined,
+      audioTaskId: undefined,
+      audioStatus: undefined,
+      lipSyncStatus: undefined,
+      audioError: undefined,
+      audioVariants: undefined,
+      lastFrameUrl: undefined,
+      taskId: undefined,
+      provider: undefined,
+      taskStartedAt: undefined,
+      error: "",
+    };
+  }
+
+  function reorderAutoShots(items: Shot[]): Shot[] {
+    return items.map((shot, index) => ({ ...shot, number: index + 1 }));
+  }
+
+  function closeShotContextMenu() {
+    setShotContextMenu(null);
+  }
+
+  function removeAutoShot(shot: Shot) {
+    if (!window.confirm(`确定删除镜头 ${shot.number} 吗？删除后可通过撤销助手恢复，当前页面操作不会自动恢复。`)) return;
+    const next = reorderAutoShots(shots.filter((item) => item.id !== shot.id));
+    setShots(next);
+    setProjects((current) => current.map((project) => project.id === activeProjectIdRef.current ? { ...project, shots: next, updatedAt: new Date().toISOString() } : project));
+    setSelectedShotId("");
+    closeShotContextMenu();
+    setNotice(`已删除镜头 ${shot.number}`);
+  }
+
+  function mergeAutoShotFromMenu(shot: Shot, direction: "previous" | "next") {
+    const index = shots.findIndex((item) => item.id === shot.id);
+    const neighbor = direction === "previous" ? shots[index - 1] : shots[index + 1];
+    if (!neighbor || neighbor.sceneNo !== shot.sceneNo || neighbor.sceneId !== shot.sceneId) {
+      closeShotContextMenu();
+      return;
+    }
+    const target = direction === "previous" ? neighbor : neighbor;
+    const source = direction === "previous" ? shot : shot;
+    const total = target.duration + source.duration;
+    const capAt15Seconds = total > 15 ? window.confirm(`合并后时长为 ${total} 秒，超过 15 秒。是否继续合并并将时长设置为 15 秒？`) : false;
+    if (total > 15 && !capAt15Seconds) {
+      closeShotContextMenu();
+      return;
+    }
+    const merged = mergeAutoShots(target, source, capAt15Seconds);
+    const next = reorderAutoShots(shots.filter((item) => item.id !== source.id).map((item) => item.id === target.id ? merged : item));
+    setShots(next);
+    setProjects((current) => current.map((project) => project.id === activeProjectIdRef.current ? { ...project, shots: next, updatedAt: new Date().toISOString() } : project));
+    setSelectedShotId(target.id);
+    closeShotContextMenu();
+    setNotice(`已将镜头 ${shot.number} 合并到${direction === "previous" ? "上一镜" : "下一镜"}`);
   }
 
   function hasPreviousShot(shot: Shot, shotList = shots) {
@@ -5192,14 +5291,26 @@ export default function AutoStudio() {
                     return (
                       <tr
                         key={shot.id}
-                        className="auto-storyboard-row"
-                        role="link"
+                        className={`auto-storyboard-row ${selectedShotId === shot.id ? "is-selected" : ""}`}
+                        role="button"
                         tabIndex={0}
-                        aria-label={`打开镜头${shot.number}的镜界工作台`}
+                        aria-label={`选择镜头${shot.number}，双击打开镜界工作台`}
                         onClick={(event) => {
-                          // 表格内部的编辑控件保留原有操作，不因冒泡跳转画布。
+                          // 单击只负责选中，避免编辑表格内容时误跳转工作台。
+                          setSelectedShotId(shot.id);
                           if ((event.target as HTMLElement).closest("button,select,textarea,input,a")) return;
+                          closeShotContextMenu();
+                        }}
+                        onDoubleClick={(event) => {
+                          // 双击才进入工作台，表格内的编辑控件仍保持原有行为。
+                          if ((event.target as HTMLElement).closest("button,select,textarea,input,a")) return;
+                          setSelectedShotId(shot.id);
                           openShotCanvas(shot);
+                        }}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          setSelectedShotId(shot.id);
+                          setShotContextMenu({ shotId: shot.id, x: event.clientX, y: event.clientY });
                         }}
                         onKeyDown={(event) => {
                           if (event.key !== "Enter" && event.key !== " ") return;
@@ -5505,6 +5616,26 @@ export default function AutoStudio() {
                 </tbody>
               </table>
             </div>
+            {shotContextMenu && (() => {
+              const menuShot = shots.find((item) => item.id === shotContextMenu.shotId);
+              if (!menuShot) return null;
+              const index = shots.findIndex((item) => item.id === menuShot.id);
+              const previous = shots[index - 1];
+              const next = shots[index + 1];
+              const canMergePrevious = Boolean(previous && previous.sceneNo === menuShot.sceneNo && previous.sceneId === menuShot.sceneId);
+              const canMergeNext = Boolean(next && next.sceneNo === menuShot.sceneNo && next.sceneId === menuShot.sceneId);
+              return <>
+                <button type="button" className="auto-shot-menu-backdrop" aria-label="关闭镜头菜单" onClick={closeShotContextMenu} />
+                <div className="auto-shot-context-menu" style={{ left: Math.min(shotContextMenu.x, window.innerWidth - 210), top: Math.min(shotContextMenu.y, window.innerHeight - 190) }}>
+                  <div className="auto-shot-context-title">镜头 {menuShot.number} 操作</div>
+                  <button type="button" onClick={() => openShotCanvas(menuShot)}>打开镜界工作台</button>
+                  <button type="button" disabled={!canMergePrevious} onClick={() => mergeAutoShotFromMenu(menuShot, "previous")}>合并到前一镜头</button>
+                  <button type="button" disabled={!canMergeNext} onClick={() => mergeAutoShotFromMenu(menuShot, "next")}>合并到后一镜头</button>
+                  <div className="auto-shot-context-divider" />
+                  <button type="button" className="is-danger" onClick={() => removeAutoShot(menuShot)}>删除当前镜头</button>
+                </div>
+              </>;
+            })()}
           </section>
         )}
 
