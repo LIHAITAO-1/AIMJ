@@ -257,6 +257,7 @@ export function StoryboardStepView({
   shotUndoAvailable,
 }: StoryboardStepViewProps) {
   const [menu, setMenu] = useState<{ shot: Shot; x: number; y: number } | null>(null);
+  const [selectedShotId, setSelectedShotId] = useState("");
   const closeMenu = () => setMenu(null);
   const menuShotIndex = menu ? shots.findIndex((item) => item.id === menu.shot.id) : -1;
   const previous = menuShotIndex > 0 ? shots[menuShotIndex - 1] : undefined;
@@ -284,12 +285,14 @@ export function StoryboardStepView({
         {shots.map((shot, index) => (
           <div
             key={shot.id}
-            className="glass-panel cursor-pointer transition hover:border-sky-400/35"
+            className={`glass-panel cursor-pointer transition hover:border-sky-400/35 ${selectedShotId === shot.id ? "border-sky-400/70 bg-sky-500/10" : ""}`}
             role="button"
             tabIndex={0}
-            onClick={() => onOpenCanvas(shot)}
+            aria-label={`选择镜头${index + 1}，双击打开镜界工作台`}
+            onClick={() => { setSelectedShotId(shot.id); closeMenu(); }}
+            onDoubleClick={() => { setSelectedShotId(shot.id); onOpenCanvas(shot); }}
             onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpenCanvas(shot); } }}
-            onContextMenu={(event) => { event.preventDefault(); setMenu({ shot, x: event.clientX, y: event.clientY }); }}
+            onContextMenu={(event) => { event.preventDefault(); setSelectedShotId(shot.id); setMenu({ shot, x: event.clientX, y: event.clientY }); }}
           >
             <div className="mb-2 flex flex-wrap items-start gap-3"><div className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-xs">{index + 1}</div><div className="min-w-[180px] flex-1 text-sm leading-7">{shot.scriptLine}</div><div className="glass-pill text-[11px]">{Math.round(shot.durationMs / 1000)}s</div></div>
             <div className="mb-2 text-xs text-[#9fb4df]">镜头说明：{shot.cameraNote || "中景固定镜头"}</div>
