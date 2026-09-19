@@ -1002,10 +1002,6 @@ export default function EpisodePage() {
     }
   }
 
-  function openCanvas(shot: Shot) {
-    router.push(`/project/${projectId}/episode/${episodeId}/canvas?shotId=${encodeURIComponent(shot.id)}&mode=shot`);
-  }
-
   function changeFrameMode(shot: Shot, mode: VideoFrameMode) {
     updateShotAsset(shot.id, { frameMode: mode, refMode: mode === "single" ? "single" : "first-last" });
   }
@@ -2017,7 +2013,6 @@ export default function EpisodePage() {
             onGenerate={generateShots}
             onNext={() => setStep("production")}
             getCharacterIds={getEffectiveShotCharacterIds}
-            onOpenCanvas={openCanvas}
             onFrameModeChange={changeFrameMode}
             getFrameMode={getShotFrameMode}
             onBatchGenerateFrames={generateBatchFirstLastFrames}

@@ -223,7 +223,6 @@ type StoryboardStepViewProps = {
   onGenerate: () => void;
   onNext: () => void;
   getCharacterIds: (shot: Shot) => string[];
-  onOpenCanvas: (shot: Shot) => void;
   onFrameModeChange: (shot: Shot, mode: VideoFrameMode) => void;
   getFrameMode: (shot: Shot) => VideoFrameMode;
   onBatchGenerateFrames: () => void;
@@ -244,7 +243,6 @@ export function StoryboardStepView({
   onGenerate,
   onNext,
   getCharacterIds,
-  onOpenCanvas,
   onFrameModeChange,
   getFrameMode,
   onBatchGenerateFrames,
@@ -288,10 +286,9 @@ export function StoryboardStepView({
             className={`glass-panel cursor-pointer transition hover:border-sky-400/35 ${selectedShotId === shot.id ? "border-sky-400/70 bg-sky-500/10" : ""}`}
             role="button"
             tabIndex={0}
-            aria-label={`选择镜头${index + 1}，双击打开镜界工作台`}
+            aria-label={`选择镜头${index + 1}`}
             onClick={() => { setSelectedShotId(shot.id); closeMenu(); }}
-            onDoubleClick={() => { setSelectedShotId(shot.id); onOpenCanvas(shot); }}
-            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpenCanvas(shot); } }}
+            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedShotId(shot.id); } }}
             onContextMenu={(event) => { event.preventDefault(); setSelectedShotId(shot.id); setMenu({ shot, x: event.clientX, y: event.clientY }); }}
           >
             <div className="mb-2 flex flex-wrap items-start gap-3"><div className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-xs">{index + 1}</div><div className="min-w-[180px] flex-1 text-sm leading-7">{shot.scriptLine}</div><div className="glass-pill text-[11px]">{Math.round(shot.durationMs / 1000)}s</div></div>
@@ -314,7 +311,6 @@ export function StoryboardStepView({
         <>
           <button type="button" aria-label="关闭镜头菜单" className="fixed inset-0 z-40 cursor-default" onClick={closeMenu} />
           <div className="fixed z-50 min-w-44 rounded-xl border border-white/12 bg-[#0b1429] p-1.5 text-xs text-white shadow-2xl" style={{ left: Math.min(menu.x, window.innerWidth - 190), top: Math.min(menu.y, window.innerHeight - 180) }}>
-            <button type="button" className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10" onClick={() => { closeMenu(); onOpenCanvas(menu.shot); }}>打开镜界工作台</button>
             <button type="button" disabled={!canMergePrevious} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35" onClick={() => { closeMenu(); onMergeShot(menu.shot, "previous"); }}>合并到上一镜</button>
             <button type="button" disabled={!canMergeNext} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35" onClick={() => { closeMenu(); onMergeShot(menu.shot, "next"); }}>合并到下一镜</button>
             <div className="my-1 border-t border-white/10" />
