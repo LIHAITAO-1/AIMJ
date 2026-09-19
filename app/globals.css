@@ -60,12 +60,14 @@
 /* 画布交互：右键平移、左键框选，节点插入菜单固定在指针旁。 */
 .canvas-layout { height: calc(100vh - 70px); min-height: 0; }
 .canvas-stage-shell { display: flex; min-height: 0; flex-direction: column; }
-.canvas-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: crosshair; overscroll-behavior: contain; background-color: #f2f6f5; background-image: linear-gradient(#dbe7e4 1px, transparent 1px), linear-gradient(90deg, #dbe7e4 1px, transparent 1px); background-size: 28px 28px; touch-action: none; }
+.canvas-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: default; overscroll-behavior: contain; background-color: #f2f6f5; background-image: linear-gradient(#dbe7e4 1px, transparent 1px), linear-gradient(90deg, #dbe7e4 1px, transparent 1px); background-size: 28px 28px; touch-action: none; }
 .canvas-grid { position: absolute; width: 3200px; height: 2200px; }
 .auto-canvas-page .canvas-stage-head { display: none; }
 .canvas-node { user-select: none; }
 .canvas-node textarea { user-select: text; }
 .canvas-marquee { position: absolute; z-index: 2; border: 1px solid #1987f4; background: rgba(25,135,244,.14); pointer-events: none; }
+.canvas-selection-bounds { position: absolute; z-index: 2; border: 1px dashed #1387f4; border-radius: 5px; background: rgba(25,135,244,.04); pointer-events: none; }
+.canvas-connection-preview { fill: none; stroke: #1387f4; stroke-width: 3; stroke-dasharray: 7 5; pointer-events: none; }
 .canvas-context-menu { position: fixed; z-index: 80; display: grid; width: 178px; gap: 3px; padding: 10px 8px; border: 1px solid #354047; border-radius: 8px; background: #303a3f; box-shadow: 0 14px 30px rgba(22,39,44,.26); transform: translate(6px, 6px); }
 .canvas-context-menu strong { padding: 2px 9px 6px; color: #b9c4c8; font-size: 10px; font-weight: 500; }
 .canvas-context-menu button { min-height: 30px; padding: 0 9px; border: 0; border-radius: 5px; color: #f3f7f7; background: transparent; cursor: pointer; font-size: 12px; text-align: left; }
