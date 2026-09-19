@@ -62,6 +62,7 @@
 .canvas-stage-shell { display: flex; min-height: 0; flex-direction: column; }
 .canvas-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: crosshair; overscroll-behavior: contain; background-color: #f2f6f5; background-image: linear-gradient(#dbe7e4 1px, transparent 1px), linear-gradient(90deg, #dbe7e4 1px, transparent 1px); background-size: 28px 28px; touch-action: none; }
 .canvas-grid { position: absolute; width: 3200px; height: 2200px; }
+.auto-canvas-page .canvas-stage-head { display: none; }
 .canvas-node { user-select: none; }
 .canvas-node textarea { user-select: text; }
 .canvas-marquee { position: absolute; z-index: 2; border: 1px solid #1987f4; background: rgba(25,135,244,.14); pointer-events: none; }
