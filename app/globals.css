@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-.canvas-page { min-height: 100vh; color: #25353b; background: #edf2f1; font-family: Inter, "Microsoft YaHei", sans-serif; }
+.canvas-page { position: relative; min-height: 100vh; color: #25353b; background: #edf2f1; font-family: Inter, "Microsoft YaHei", sans-serif; }
 .canvas-page-loading { display: grid; min-height: 100vh; place-items: center; color: #55706f; background: #edf2f1; }
 .canvas-topbar { display: flex; min-height: 70px; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 22px; border-bottom: 1px solid #d6e1df; background: #f8fbfa; }
 .canvas-title, .canvas-toolbar, .canvas-segment, .canvas-title > div { display: flex; align-items: center; }
@@ -89,6 +89,10 @@
 .canvas-zoom-control button { width: 28px; min-height: 30px; padding: 0; border: 0; color: #52706d; background: transparent; font-size: 17px; }
 .canvas-zoom-control button:hover { background: #eef8f5; }
 .canvas-zoom-control span { min-width: 40px; color: #6d8582; font-size: 11px; text-align: center; }
+.director-desk-overlay { position: absolute; z-index: 100; inset: 0; min-height: 100vh; overflow: hidden; background: #040816; }
+.director-desk-overlay > div { width: 100%; height: 100%; }
+.canvas-toolbar > button.is-active { color: #fff; border-color: #126f69; background: #126f69; }
+.canvas-toolbar > button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
 @media (max-width: 900px) { .canvas-layout { height: auto; min-height: calc(100vh - 70px); }.canvas-stage-shell { min-height: 620px; }.canvas-stage { min-height: 620px; }.canvas-agent { min-height: 420px; height: 520px; } }
 
 /* 分镜生成结果使用独立的横向操作区，并按视频自身比例展示预览。 */

@@ -13,6 +13,7 @@ import {
 } from "@/lib/auto-studio/normalization";
 import type { Shot } from "@/lib/auto-studio/types";
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
+import { collectCanvasReferenceMedia, isReferenceVideoNode } from "@/lib/auto-studio/canvas-media";
 import { pollUntil } from "@/lib/auto-studio/tasks/polling";
 import { vi } from "vitest";
 import legacyProject from "./fixtures/legacy-project.json";
@@ -82,6 +83,31 @@ describe("Auto Studio normalization", () => {
     expect(videoSubmitEndpoint("autodl-h3")).toBe("/api/public/autodl/video");
     expect(videoSubmitEndpoint("seedance-pro")).toBe("/api/public/seedance/video");
     expect(videoResultEndpoint("seedance-mini")).toBe("/api/public/seedance/video/result");
+  });
+
+  it("collects connected image and video outputs for a reference video node", () => {
+    const document = {
+      version: 1 as const,
+      mode: "shot" as const,
+      scopeId: "shot-1",
+      updatedAt: "",
+      nodes: [
+        { id: "image-output", kind: "image-generate" as const, title: "图片", x: 0, y: 0, url: "https://cdn.test/image.png" },
+        { id: "video-output", kind: "output" as const, title: "视频", x: 0, y: 0, url: "https://cdn.test/video.mp4" },
+        { id: "reference-video", kind: "video-generate" as const, title: "参考生视频", x: 0, y: 0, toolMode: "reference-to-video" },
+      ],
+      edges: [
+        { id: "image-edge", source: "image-output", target: "reference-video" },
+        { id: "video-edge", source: "video-output", target: "reference-video" },
+        { id: "duplicate-image-edge", source: "image-output", target: "reference-video" },
+      ],
+    };
+
+    expect(isReferenceVideoNode(document.nodes[2])).toBe(true);
+    expect(collectCanvasReferenceMedia(document, "reference-video")).toEqual({
+      images: ["https://cdn.test/image.png"],
+      videos: ["https://cdn.test/video.mp4"],
+    });
   });
 
   it("polls until ready and clears its timer after completion", async () => {

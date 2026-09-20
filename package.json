@@ -14,7 +14,10 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@react-three/drei": "^9.122.0",
+    "@react-three/fiber": "^8.18.0",
     "@vercel/blob": "^2.3.1",
+    "camera-controls": "^2.10.1",
     "dexie": "^4.0.1",
     "hls.js": "^1.5.7",
     "lucide-react": "^1.47.0",
@@ -25,7 +28,9 @@
     "pg": "^8.20.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "uuid": "^9.0.1"
+    "three": "^0.184.0",
+    "uuid": "^9.0.1",
+    "zustand": "^5.0.15"
   },
   "devDependencies": {
     "@types/node": "^20",
