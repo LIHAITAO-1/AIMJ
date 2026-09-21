@@ -10,7 +10,7 @@ import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/task
 import { collectCanvasReferenceMedia, isReferenceVideoNode } from "@/lib/auto-studio/canvas-media";
 import { createId } from "@/lib/id";
 import { CANVAS_GENERATION_MODE_LABELS, canvasNodePort, canvasNodePorts, defaultCanvasGenerationParameters, generationCategoryForNode, generationModesForCategory, type CanvasDocument, type CanvasGenerationMode, type CanvasNode, type CanvasNodeKind, type CanvasMode, type CanvasPortDirection, validateCanvasConnection } from "@/lib/episode-editor/canvas";
-import { canvasNodeBounds, selectCanvasNodes, viewportToWorld, worldToViewport, zoomPanAtViewportPoint } from "@/lib/episode-editor/canvas-viewport";
+import { canvasNodeBounds, normalizeViewportRect, selectCanvasNodes, viewportToWorld, worldToViewport, zoomPanAtViewportPoint } from "@/lib/episode-editor/canvas-viewport";
 import { readFileAsCloudUrl, uploadDataUrlToCloud } from "@/lib/episode-editor/helpers";
 import { CanvasToolRail, type CanvasNodePosition, type CanvasToolMenu, type CanvasToolSpec } from "@/components/episode-editor/CanvasToolRail";
 
@@ -28,6 +28,7 @@ type Message = { id: string; role: "user" | "assistant"; content: string; create
 type Action = { type: "add_text" | "update_node" | "generate_frame" | "generate_video" | "generate_audio"; nodeId?: string; frameType?: "startFrame" | "endFrame"; text?: string; summary?: string };
 type NodeDragState = { startX: number; startY: number; nodes: Record<string, { x: number; y: number }> };
 type ConnectionDragState = { sourceId: string; sourcePortId: string; currentX: number; currentY: number; moved: boolean };
+type MarqueeState = { startX: number; startY: number; currentX: number; currentY: number; baseIds: string[]; mode: "replace" | "add" | "toggle" };
 const DEFAULT_WORKSPACE_KEY = "ws-40c6094c-18a3-4d67-b66e-22380723efbe";
 const DirectorDeskEmbed = dynamic(() => import("@/components/director-desk/DirectorDeskEmbed"), { ssr: false });
 
@@ -122,12 +123,20 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const [connectingFrom, setConnectingFrom] = useState<{ nodeId: string; portId: string } | null>(null);
   const [connectionDrag, setConnectionDrag] = useState<ConnectionDragState | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; canvasX: number; canvasY: number } | null>(null);
-  const [marquee, setMarquee] = useState<{ startX: number; startY: number; currentX: number; currentY: number } | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const [panning, setPanning] = useState<{ clientX: number; clientY: number; originX: number; originY: number } | null>(null);
+  const [pendingConnection, setPendingConnection] = useState<{ sourceId: string; sourcePortId: string } | null>(null);
   const [directorDeskOpen, setDirectorDeskOpen] = useState(false);
   const centeredCanvasKey = useRef("");
   const panMovedRef = useRef(false);
   const connectionPointerRef = useRef(false);
+  const nodeDragMovedRef = useRef(false);
+  const documentRef = useRef<CanvasDocument | null>(null);
+  const lastDocumentRef = useRef<CanvasDocument | null>(null);
+  const historyPastRef = useRef<CanvasDocument[]>([]);
+  const historyFutureRef = useRef<CanvasDocument[]>([]);
+  const applyingHistoryRef = useRef(false);
+  const clipboardRef = useRef<CanvasNode[]>([]);
   const [ready, setReady] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const shots = useMemo(() => (project?.shots || []) as AutoCanvasShot[], [project]);
@@ -154,6 +163,137 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const padding = 8;
     return { left: topLeft.x - padding, top: topLeft.y - padding, width: bottomRight.x - topLeft.x + padding * 2, height: bottomRight.y - topLeft.y + padding * 2 };
   }, [document, selectedNodeIds, pan, zoom]);
+
+  useEffect(() => {
+    documentRef.current = document;
+    if (!document) return;
+    const previous = lastDocumentRef.current;
+    if (previous && previous !== document && previous.scopeId === document.scopeId && previous.mode === document.mode && !applyingHistoryRef.current) {
+      historyPastRef.current = [...historyPastRef.current.slice(-39), previous];
+      historyFutureRef.current = [];
+    }
+    applyingHistoryRef.current = false;
+    lastDocumentRef.current = document;
+  }, [document]);
+
+  function selectedWorldBounds(ids: string[] = selectedNodeIds) {
+    const nodes = document?.nodes.filter((node) => ids.includes(node.id)) || [];
+    if (!nodes.length) return null;
+    return nodes.reduce((bounds, node) => {
+      const current = canvasNodeBounds(node);
+      return { left: Math.min(bounds.left, current.left), top: Math.min(bounds.top, current.top), right: Math.max(bounds.right, current.right), bottom: Math.max(bounds.bottom, current.bottom) };
+    }, { left: Number.POSITIVE_INFINITY, top: Number.POSITIVE_INFINITY, right: Number.NEGATIVE_INFINITY, bottom: Number.NEGATIVE_INFINITY });
+  }
+
+  function focusNodes(ids: string[]) {
+    const stage = canvasRef.current;
+    const bounds = selectedWorldBounds(ids);
+    if (!stage || !bounds) return;
+    setPan({ x: stage.clientWidth / 2 - ((bounds.left + bounds.right) / 2) * zoom, y: stage.clientHeight / 2 - ((bounds.top + bounds.bottom) / 2) * zoom });
+  }
+
+  function showAllNodes() {
+    const ids = document?.nodes.map((node) => node.id) || [];
+    if (!ids.length) return;
+    const stage = canvasRef.current;
+    const bounds = selectedWorldBounds(ids);
+    if (!stage || !bounds) return;
+    const width = Math.max(1, bounds.right - bounds.left + 160);
+    const height = Math.max(1, bounds.bottom - bounds.top + 160);
+    const nextZoom = Math.max(0.35, Math.min(1.8, Math.min(stage.clientWidth / width, stage.clientHeight / height)));
+    setZoom(nextZoom);
+    setPan({ x: stage.clientWidth / 2 - ((bounds.left + bounds.right) / 2) * nextZoom, y: stage.clientHeight / 2 - ((bounds.top + bounds.bottom) / 2) * nextZoom });
+  }
+
+  function deleteSelectedNodes() {
+    if (!selectedNodeIds.length) return;
+    const ids = new Set(selectedNodeIds);
+    setDocument((current) => current ? { ...current, nodes: current.nodes.filter((node) => !ids.has(node.id)), edges: current.edges.filter((edge) => !ids.has(edge.source) && !ids.has(edge.target)) } : current);
+    setSelectedNodeIds([]);
+    setSelectedNodeId("");
+    setNotice(`已删除 ${ids.size} 个节点。`);
+  }
+
+  useEffect(() => {
+    function handleCanvasKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement;
+      if (target.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (event.key === "Escape") {
+        setMarquee(null);
+        setDragging(null);
+        setPanning(null);
+        setConnectionDrag(null);
+        setConnectingFrom(null);
+        setContextMenu(null);
+        return;
+      }
+      if ((event.key === "a" || event.key === "A") && event.ctrlKey) {
+        event.preventDefault();
+        const ids = document?.nodes.map((node) => node.id) || [];
+        setSelectedNodeIds(ids);
+        setSelectedNodeId(ids[0] || "");
+        return;
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        deleteSelectedNodes();
+        return;
+      }
+      if (event.key === "f" || event.key === "F") {
+        event.preventDefault();
+        focusNodes(selectedNodeIds);
+        return;
+      }
+      if (event.key === "a" || event.key === "A") {
+        event.preventDefault();
+        showAllNodes();
+        return;
+      }
+      if (event.key === " " && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        setContextMenu(null);
+        setNotice("请使用左侧工具栏或右键菜单搜索并插入节点。");
+        return;
+      }
+      if ((event.key === "c" || event.key === "C") && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        clipboardRef.current = document?.nodes.filter((node) => selectedNodeIds.includes(node.id)).map((node) => ({ ...node })) || [];
+        setNotice(clipboardRef.current.length ? `已复制 ${clipboardRef.current.length} 个节点。` : "请先选择节点。");
+        return;
+      }
+      if ((event.key === "v" || event.key === "V") && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        if (!clipboardRef.current.length) return;
+        const copies = clipboardRef.current.map((node) => ({ ...node, id: createId(), x: node.x + 32, y: node.y + 32 }));
+        const idSet = new Set(clipboardRef.current.map((node) => node.id));
+        const idMap = new Map(clipboardRef.current.map((node, index) => [node.id, copies[index].id]));
+        const copiedEdges = document?.edges.filter((edge) => idSet.has(edge.source) && idSet.has(edge.target)).map((edge) => ({ ...edge, id: createId(), source: idMap.get(edge.source) || edge.source, target: idMap.get(edge.target) || edge.target })) || [];
+        setDocument((current) => current ? { ...current, nodes: [...current.nodes, ...copies], edges: [...current.edges, ...copiedEdges] } : current);
+        setSelectedNodeIds(copies.map((node) => node.id));
+        setSelectedNodeId(copies[0].id);
+        return;
+      }
+      if ((event.key === "z" || event.key === "Z") && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        const previous = historyPastRef.current.pop();
+        if (!previous || !document) return;
+        historyFutureRef.current.push(document);
+        applyingHistoryRef.current = true;
+        setDocument(previous);
+        return;
+      }
+      if ((event.key === "y" || event.key === "Y") && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        const next = historyFutureRef.current.pop();
+        if (!next || !document) return;
+        historyPastRef.current.push(document);
+        applyingHistoryRef.current = true;
+        setDocument(next);
+      }
+    }
+    window.addEventListener("keydown", handleCanvasKeyDown);
+    return () => window.removeEventListener("keydown", handleCanvasKeyDown);
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -212,12 +352,11 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const stage = canvasRef.current;
     if (!stage) return;
     const handleNativeWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) return;
       event.preventDefault();
       event.stopPropagation();
       const rect = stage.getBoundingClientRect();
       const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-      const nextZoom = Math.max(0.35, Math.min(1.8, zoom + (event.deltaY < 0 ? 0.08 : -0.08)));
+      const nextZoom = Math.max(0.35, Math.min(1.8, zoom * Math.pow(1.0015, -event.deltaY)));
       if (nextZoom === zoom) return;
       setPan((current) => zoomPanAtViewportPoint(point, current, zoom, nextZoom));
       setZoom(nextZoom);
@@ -344,10 +483,49 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     if (!document || !targetShot) return;
     const generationMode = spec.generationMode || (spec.kind === "image-generate" || spec.kind === "video-generate" || spec.kind === "audio-generate" ? spec.toolMode as CanvasGenerationMode : undefined);
     const node: CanvasNode = { id: createId(), kind: spec.kind, title: spec.label, toolMode: spec.toolMode, generationMode, generationParameters: generationMode ? defaultCanvasGenerationParameters(generationMode) : undefined, x: position?.x ?? 320 + document.nodes.length * 18, y: position?.y ?? 100 + (document.nodes.length % 5) * 90, text: spec.kind === "text" ? "" : undefined, shotId: targetShot.id };
-    setDocument({ ...document, nodes: [...document.nodes, node] });
+    const pending = pendingConnection;
+    setDocument((current) => {
+      if (!current) return current;
+      let edges = current.edges;
+      if (pending) {
+        const source = current.nodes.find((item) => item.id === pending.sourceId);
+        const sourcePort = source && canvasNodePort(source, pending.sourcePortId, "output");
+        const targetPort = sourcePort && canvasNodePorts(node).find((item) => item.direction === "input" && item.channel === sourcePort.channel && (item.type === sourcePort.type || item.type === "any" || sourcePort.type === "any"));
+        if (source && sourcePort && targetPort) edges = [...edges, { id: createId(), source: source.id, target: node.id, sourcePort: sourcePort.id, targetPort: targetPort.id, channel: sourcePort.channel }];
+      }
+      return { ...current, nodes: [...current.nodes, node], edges };
+    });
+    setPendingConnection(null);
     setSelectedNodeId(node.id);
     setSelectedNodeIds([node.id]);
     setContextMenu(null);
+  }
+
+  function selectNode(nodeId: string, event?: React.MouseEvent) {
+    if (nodeDragMovedRef.current) {
+      nodeDragMovedRef.current = false;
+      return;
+    }
+    const modifier = Boolean(event?.ctrlKey || event?.metaKey);
+    if (modifier) {
+      const nextIds = selectedNodeIds.includes(nodeId) ? selectedNodeIds.filter((id) => id !== nodeId) : [...selectedNodeIds, nodeId];
+      setSelectedNodeIds(nextIds);
+      setSelectedNodeId(nextIds[0] || "");
+      return;
+    }
+    if (event?.shiftKey) {
+      const nextIds = selectedNodeIds.includes(nodeId) ? selectedNodeIds : [...selectedNodeIds, nodeId];
+      setSelectedNodeIds(nextIds);
+      setSelectedNodeId(nodeId);
+      return;
+    }
+    setSelectedNodeId(nodeId);
+    setSelectedNodeIds([nodeId]);
+  }
+
+  function removeEdge(edgeId: string) {
+    setDocument((current) => current ? { ...current, edges: current.edges.filter((edge) => edge.id !== edgeId) } : current);
+    setNotice("连线已删除。");
   }
 
   function connectNodes(sourceId: string, sourcePortId: string, targetId: string, targetPortId: string) {
@@ -364,7 +542,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
         return current;
       }
       if (current.edges.some((edge) => edge.source === sourceId && edge.sourcePort === sourcePortId && edge.target === targetId && edge.targetPort === targetPortId)) return current;
-      return { ...current, edges: [...current.edges, { id: createId(), source: sourceId, target: targetId, sourcePort: sourcePortId, targetPort: targetPortId }] };
+      return { ...current, edges: [...current.edges, { id: createId(), source: sourceId, target: targetId, sourcePort: sourcePortId, targetPort: targetPortId, channel: canvasNodePort(source, sourcePortId, "output")?.channel }] };
     });
     setConnectingFrom(null);
   }
@@ -385,14 +563,24 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   // 端口事件由画布统一处理，节点保留此回调以兼容已有节点渲染参数。
   function startPortConnection() {}
 
-  function startDrag(event: PointerEvent<HTMLDivElement>, node: CanvasNode) {
+  function startDrag(event: PointerEvent<HTMLElement>, node: CanvasNode) {
     event.stopPropagation();
-    if ((event.target as HTMLElement).closest("button")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, textarea, select, label, .canvas-port")) return;
     const point = canvasPoint(event);
-    const selectedIds = selectedNodeIds.includes(node.id) ? selectedNodeIds : [node.id];
+    const modifier = event.ctrlKey || event.metaKey;
+    if (modifier && selectedNodeIds.includes(node.id)) {
+      const nextIds = selectedNodeIds.filter((id) => id !== node.id);
+      setSelectedNodeIds(nextIds);
+      setSelectedNodeId(nextIds[0] || "");
+      return;
+    }
+    const selectedIds = event.shiftKey
+      ? Array.from(new Set([...selectedNodeIds, node.id]))
+      : selectedNodeIds.includes(node.id) ? selectedNodeIds : [node.id];
     const selectedNodes = document?.nodes.filter((item) => selectedIds.includes(item.id)) || [node];
     setSelectedNodeId(node.id);
     setSelectedNodeIds(selectedIds);
+    nodeDragMovedRef.current = false;
     setDragging({ startX: point.x, startY: point.y, nodes: Object.fromEntries(selectedNodes.map((item) => [item.id, { x: item.x, y: item.y }])) });
     canvasRef.current?.setPointerCapture(event.pointerId);
   }
@@ -404,10 +592,15 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     return viewportToWorld({ x: event.clientX - rect.left, y: event.clientY - rect.top }, pan, zoom);
   }
 
-  function updateMarqueeSelection(selection: { startX: number; startY: number; currentX: number; currentY: number }) {
+  function updateMarqueeSelection(selection: MarqueeState) {
     if (!document) return;
-    const box = { left: Math.min(selection.startX, selection.currentX), top: Math.min(selection.startY, selection.currentY), right: Math.max(selection.startX, selection.currentX), bottom: Math.max(selection.startY, selection.currentY) };
-    const ids = selectCanvasNodes(document.nodes, box, pan, zoom);
+    const box = normalizeViewportRect({ left: selection.startX, top: selection.startY, right: selection.currentX, bottom: selection.currentY });
+    const hitIds = selectCanvasNodes(document.nodes, box, pan, zoom);
+    const ids = selection.mode === "replace"
+      ? hitIds
+      : selection.mode === "add"
+        ? Array.from(new Set([...selection.baseIds, ...hitIds]))
+        : Array.from(new Set([...selection.baseIds.filter((id) => !hitIds.includes(id)), ...hitIds.filter((id) => !selection.baseIds.includes(id))]));
     setSelectedNodeIds(ids);
     setSelectedNodeId(ids[0] || "");
   }
@@ -417,6 +610,18 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const target = event.target as HTMLElement;
     const port = target.closest<HTMLButtonElement>(".canvas-port");
     if (!stage) return;
+    if (event.button === 0 && target.closest(".canvas-selection-bounds")) {
+      const firstSelected = document?.nodes.find((node) => selectedNodeIds.includes(node.id));
+      if (firstSelected) startDrag(event as unknown as PointerEvent<HTMLElement>, firstSelected);
+      return;
+    }
+    if (event.button === 0 && target instanceof SVGPathElement && !target.classList.contains("canvas-connection-preview")) {
+      const paths = Array.from(target.parentElement?.querySelectorAll("path") || []).filter((item) => !item.classList.contains("canvas-connection-preview"));
+      const edge = document?.edges[paths.indexOf(target)];
+      if (edge) removeEdge(edge.id);
+      event.stopPropagation();
+      return;
+    }
     if (port && event.button === 0) {
       const nodeId = port.dataset.nodeId;
       const portType = port.dataset.direction;
@@ -438,7 +643,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       stage.setPointerCapture(event.pointerId);
       return;
     }
-    if (target.closest(".canvas-node, .canvas-tool-rail, .canvas-context-menu")) return;
+    if (target.closest(".canvas-node, .canvas-tool-rail, .canvas-context-menu, .canvas-edge")) return;
     if (event.button === 2) {
       event.preventDefault();
       stage.setPointerCapture(event.pointerId);
@@ -452,9 +657,13 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const rect = stage.getBoundingClientRect();
     const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     setContextMenu(null);
-    setSelectedNodeIds([]);
-    setSelectedNodeId("");
-    setMarquee({ startX: point.x, startY: point.y, currentX: point.x, currentY: point.y });
+    const mode = event.ctrlKey || event.metaKey ? "toggle" : event.shiftKey ? "add" : "replace";
+    const baseIds = [...selectedNodeIds];
+    if (mode === "replace") {
+      setSelectedNodeIds([]);
+      setSelectedNodeId("");
+    }
+    setMarquee({ startX: point.x, startY: point.y, currentX: point.x, currentY: point.y, baseIds, mode });
   }
 
   function moveCanvas(event: React.PointerEvent<HTMLDivElement>) {
@@ -482,6 +691,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   }
 
   function finishCanvasPointer(event?: React.PointerEvent<HTMLDivElement>) {
+    // 画布使用 Pointer Capture，离开视口不能中断 UE 式拖拽。
+    if (event?.type === "pointerleave") return;
     if (connectionDrag && event) {
       const target = window.document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".canvas-port-input");
       const targetId = target?.dataset.nodeId;
@@ -492,12 +703,25 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       } else if (connectionDrag.moved) {
         connectionPointerRef.current = true;
         setConnectingFrom(null);
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (rect) {
+          const point = canvasPoint(event);
+          setPendingConnection({ sourceId: connectionDrag.sourceId, sourcePortId: connectionDrag.sourcePortId });
+          setContextMenu({ x: event.clientX, y: event.clientY, canvasX: Math.max(20, point.x), canvasY: Math.max(20, point.y) });
+        }
       }
       setConnectionDrag(null);
     }
     if (event && canvasRef.current?.hasPointerCapture(event.pointerId)) canvasRef.current.releasePointerCapture(event.pointerId);
     setDragging(null);
     setPanning(null);
+    if (marquee) {
+      const moved = Math.hypot(marquee.currentX - marquee.startX, marquee.currentY - marquee.startY) > 3;
+      if (!moved && marquee.mode === "replace") {
+        setSelectedNodeIds([]);
+        setSelectedNodeId("");
+      }
+    }
     setMarquee(null);
   }
 
@@ -508,6 +732,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       return;
     }
     const point = canvasPoint(event);
+    setPendingConnection(null);
     setContextMenu({ x: event.clientX, y: event.clientY, canvasX: Math.max(20, point.x), canvasY: Math.max(20, point.y) });
     setPanning(null);
   }
@@ -517,6 +742,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const point = canvasPoint(event);
     const dx = point.x - dragging.startX;
     const dy = point.y - dragging.startY;
+    if (Math.hypot(dx, dy) > 3) nodeDragMovedRef.current = true;
     setDocument((current) => current ? {
       ...current,
       nodes: current.nodes.map((node) => {
@@ -686,7 +912,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   );
 }
 
-function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick, onDragStart, onChange, onGenerateFrame, onGenerateVideo, onRemove }: { node: CanvasNode; selected: boolean; historyUrls: string[]; onSelect: (id: string) => void; onPortClick: (id: string, portId: string, direction: CanvasPortDirection) => void; onPortPointerDown?: () => void; onDragStart: (event: PointerEvent<HTMLDivElement>, node: CanvasNode) => void; onChange: (id: string, patch: Partial<CanvasNode>) => void; onGenerateFrame: (frameType: "startFrame" | "endFrame", nodeId?: string) => void; onGenerateVideo: (nodeId?: string) => void; onRemove: (id: string) => void }) {
+function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick, onDragStart, onChange, onGenerateFrame, onGenerateVideo, onRemove }: { node: CanvasNode; selected: boolean; historyUrls: string[]; onSelect: (id: string, event?: React.MouseEvent) => void; onPortClick: (id: string, portId: string, direction: CanvasPortDirection) => void; onPortPointerDown?: () => void; onDragStart: (event: PointerEvent<HTMLElement>, node: CanvasNode) => void; onChange: (id: string, patch: Partial<CanvasNode>) => void; onGenerateFrame: (frameType: "startFrame" | "endFrame", nodeId?: string) => void; onGenerateVideo: (nodeId?: string) => void; onRemove: (id: string) => void }) {
   const upload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -698,9 +924,9 @@ function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick
   const mode = node.generationMode || (node.toolMode as CanvasGenerationMode | undefined);
   const parameters = node.generationParameters || (mode ? defaultCanvasGenerationParameters(mode) : undefined);
   const updateParameters = (patch: Partial<NonNullable<CanvasNode["generationParameters"]>>) => onChange(node.id, { generationParameters: { ...(parameters || defaultCanvasGenerationParameters(mode || "text-to-image")), ...patch } });
-  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} style={{ left: node.x, top: node.y }} onClick={() => onSelect(node.id)}>
+  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} style={{ left: node.x, top: node.y }} onPointerDown={(event) => { if (event.button === 0 && !(event.target as HTMLElement).closest("button, input, textarea, select, label, .canvas-port")) onDragStart(event, node); }}>
     {canvasNodePorts(node).map((port) => <button key={port.id} type="button" className={`canvas-port canvas-port-${port.direction} canvas-port-${port.id}`} style={{ top: `${port.top}%` }} data-node-id={node.id} data-port-id={port.id} data-direction={port.direction} onClick={(event) => { event.stopPropagation(); onPortClick(node.id, port.id, port.direction); }} aria-label={`${port.direction === "input" ? "输入" : "输出"}${port.label}`} title={`${port.direction === "input" ? "输入" : "输出"}${port.label}`} />)}
-    <div className="canvas-node-head" onPointerDown={(event) => onDragStart(event, node)}><span>{node.title}</span><button type="button" onClick={() => onRemove(node.id)} aria-label="删除节点">×</button></div>
+     <div className="canvas-node-head"><span>{node.title}</span><button type="button" onClick={() => onRemove(node.id)} aria-label="删除节点">×</button></div>
     {node.kind === "text" && <textarea value={node.text || ""} onChange={(event) => onChange(node.id, { text: event.target.value })} placeholder="输入文本，可连接到任意文本输入点" />}
     {node.kind === "image" && (node.url ? <img src={node.url} alt={node.title} /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="image/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}
     {node.kind === "video" && (node.url ? <video src={node.url} controls /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="video/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}

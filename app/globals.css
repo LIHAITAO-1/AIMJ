@@ -99,6 +99,22 @@
 .canvas-toolbar > button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
 @media (max-width: 900px) { .canvas-layout { height: auto; min-height: calc(100vh - 70px); }.canvas-stage-shell { min-height: 620px; }.canvas-stage { min-height: 620px; }.canvas-agent { min-height: 420px; height: 520px; } }
 
+/* Auto 画布采用固定视口加独立世界层，节点坐标不再受页面布局影响。 */
+.auto-canvas-page .canvas-stage { overflow: hidden; cursor: default; user-select: none; }
+.auto-canvas-page .canvas-grid { width: 100000px; height: 100000px; pointer-events: none; }
+.auto-canvas-page .canvas-node { pointer-events: auto; cursor: grab; }
+.auto-canvas-page .canvas-node:active { cursor: grabbing; }
+.auto-canvas-page .canvas-edges { pointer-events: none; overflow: visible; }
+.auto-canvas-page .canvas-edges path:not(.canvas-connection-preview) { pointer-events: stroke; cursor: pointer; }
+.auto-canvas-page .canvas-edges path:not(.canvas-connection-preview):hover { stroke: #168af4; stroke-width: 4; }
+.auto-canvas-page .canvas-edge-execution { stroke: #e49a38; stroke-width: 3; stroke-dasharray: none; }
+.auto-canvas-page .canvas-edge-data { stroke: #78a8a1; }
+.auto-canvas-page .canvas-port { cursor: pointer; }
+.auto-canvas-page .canvas-stage.is-connecting, .auto-canvas-page .canvas-stage.is-connecting .canvas-node { cursor: crosshair; }
+.auto-canvas-page .canvas-stage.is-connecting .canvas-port { cursor: crosshair; opacity: 1; }
+.auto-canvas-page .canvas-marquee { z-index: 20; }
+.auto-canvas-page .canvas-selection-bounds { z-index: 19; pointer-events: none; }
+
 /* 分镜生成结果使用独立的横向操作区，并按视频自身比例展示预览。 */
 .auto-storyboard-table .result-box { display: flex; min-height: 130px; height: 130px; flex-direction: column; align-items: stretch; gap: 5px; padding: 6px; box-sizing: border-box; }
 .auto-storyboard-table .result-status { display: flex; align-items: center; min-width: 0; gap: 7px; }

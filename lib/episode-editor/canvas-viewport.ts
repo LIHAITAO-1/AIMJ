@@ -4,6 +4,9 @@ export type CanvasViewportPoint = { x: number; y: number };
 export type CanvasViewportRect = { left: number; top: number; right: number; bottom: number };
 export type CanvasPan = { x: number; y: number };
 
+export const CANVAS_NODE_WIDTH = 220;
+export const CANVAS_NODE_HEIGHT = 150;
+
 /** 将视口中的鼠标坐标转换为画布世界坐标。 */
 export function viewportToWorld(point: CanvasViewportPoint, pan: CanvasPan, zoom: number): CanvasViewportPoint {
   return { x: (point.x - pan.x) / zoom, y: (point.y - pan.y) / zoom };
@@ -28,6 +31,16 @@ export function viewportRectToWorld(rect: CanvasViewportRect, pan: CanvasPan, zo
   return { left: topLeft.x, top: topLeft.y, right: bottomRight.x, bottom: bottomRight.y };
 }
 
+/** 统一处理反向拖拽，避免框选从右下向左上时出现负尺寸。 */
+export function normalizeViewportRect(rect: CanvasViewportRect): CanvasViewportRect {
+  return {
+    left: Math.min(rect.left, rect.right),
+    top: Math.min(rect.top, rect.bottom),
+    right: Math.max(rect.left, rect.right),
+    bottom: Math.max(rect.top, rect.bottom),
+  };
+}
+
 export function canvasNodeIntersectsSelection(node: CanvasNode, selection: CanvasViewportRect, pan: CanvasPan, zoom: number): boolean {
   const worldSelection = viewportRectToWorld(selection, pan, zoom);
   return canvasBoundsOverlap(canvasNodeBounds(node), worldSelection);
@@ -38,7 +51,7 @@ export function selectCanvasNodes(nodes: CanvasNode[], selection: CanvasViewport
 }
 
 export function canvasNodeBounds(node: CanvasNode): CanvasViewportRect {
-  return { left: node.x, top: node.y, right: node.x + 220, bottom: node.y + 150 };
+  return { left: node.x, top: node.y, right: node.x + (node.width || CANVAS_NODE_WIDTH), bottom: node.y + (node.height || CANVAS_NODE_HEIGHT) };
 }
 
 export function canvasBoundsOverlap(a: CanvasViewportRect, b: CanvasViewportRect): boolean {
