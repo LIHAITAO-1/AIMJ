@@ -20,7 +20,6 @@ describe("镜界生成函数端口", () => {
     const ports = canvasNodePorts(node({ kind: "video-generate", generationMode: "first-last" }));
 
     expect(ports.filter((port) => port.direction === "input").map((port) => port.id)).toEqual([
-      "exec-in",
       "start-frame",
       "end-frame",
       "prompt",

@@ -16,8 +16,8 @@ export type CanvasGenerationMode =
   | "text-to-audio"
   | "video-to-audio";
 export type CanvasPortDirection = "input" | "output";
-export type CanvasPortType = "text" | "image" | "video" | "audio" | "execution" | "any";
-export type CanvasPortChannel = "data" | "execution";
+export type CanvasPortType = "text" | "image" | "video" | "audio" | "any";
+export type CanvasPortChannel = "data";
 export type CanvasPort = {
   id: string;
   label: string;
@@ -100,12 +100,12 @@ export function defaultCanvasGenerationParameters(mode: CanvasGenerationMode): C
   };
 }
 
-function inputPort(id: string, label: string, type: CanvasPortType, top: number, multiple = false, channel: CanvasPortChannel = "data"): CanvasPort {
-  return { id, label, type, top, direction: "input", multiple, channel };
+function inputPort(id: string, label: string, type: CanvasPortType, top: number, multiple = false): CanvasPort {
+  return { id, label, type, top, direction: "input", multiple, channel: "data" };
 }
 
-function outputPort(id: string, label: string, type: CanvasPortType = "any", top = 50, channel: CanvasPortChannel = "data"): CanvasPort {
-  return { id, label, type, top, direction: "output", channel };
+function outputPort(id: string, label: string, type: CanvasPortType = "any", top = 50): CanvasPort {
+  return { id, label, type, top, direction: "output", channel: "data" };
 }
 
 export function canvasNodePorts(node: CanvasNode): CanvasPort[] {
@@ -119,24 +119,24 @@ export function canvasNodePorts(node: CanvasNode): CanvasPort[] {
   const mode = node.generationMode || (node.toolMode as CanvasGenerationMode | undefined) || (node.frameType ? "text-to-image" : undefined);
   if (node.kind === "image-generate") {
     if (mode === "image-to-image" || mode === "multi-image" || mode === "style-transfer") {
-      return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("prompt", "文本", "text", 28), inputPort("reference-image", "参考图片", "image", 58, true), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "图片", "image", 50)];
+      return [inputPort("prompt", "文本", "text", 32), inputPort("reference-image", "参考图片", "image", 68, true), outputPort("output", "图片", "image", 50)];
     }
-    return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("prompt", "文本", "text", 50), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "图片", "image")];
+    return [inputPort("prompt", "文本", "text", 50), outputPort("output", "图片", "image")];
   }
   if (node.kind === "video-generate") {
     if (mode === "first-last") {
-      return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("start-frame", "首帧", "image", 24), inputPort("end-frame", "尾帧", "image", 48), inputPort("prompt", "文本", "text", 72), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "视频", "video")];
+      return [inputPort("start-frame", "首帧", "image", 25), inputPort("end-frame", "尾帧", "image", 50), inputPort("prompt", "文本", "text", 75), outputPort("output", "视频", "video")];
     }
     if (mode === "reference-to-video") {
-      return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("reference-image", "参考图片", "image", 24, true), inputPort("reference-video", "参考视频", "video", 48, true), inputPort("prompt", "文本", "text", 72), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "视频", "video")];
+      return [inputPort("reference-image", "参考图片", "image", 25, true), inputPort("reference-video", "参考视频", "video", 50, true), inputPort("prompt", "文本", "text", 75), outputPort("output", "视频", "video")];
     }
     if (mode === "video-to-video") {
-      return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("source-video", "输入视频", "video", 30), inputPort("prompt", "文本", "text", 72), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "视频", "video")];
+      return [inputPort("source-video", "输入视频", "video", 35), inputPort("prompt", "文本", "text", 75), outputPort("output", "视频", "video")];
     }
-    return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("prompt", "文本", "text", 50), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "视频", "video")];
+    return [inputPort("prompt", "文本", "text", 50), outputPort("output", "视频", "video")];
   }
-  if (mode === "video-to-audio") return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("source-video", "输入视频", "video", 30), inputPort("prompt", "文本", "text", 72), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "音频", "audio")];
-  return [inputPort("exec-in", "执行", "execution", 8, false, "execution"), inputPort("prompt", "文本", "text", 50), outputPort("exec-out", "完成", "execution", 8, "execution"), outputPort("output", "音频", "audio")];
+  if (mode === "video-to-audio") return [inputPort("source-video", "输入视频", "video", 35), inputPort("prompt", "文本", "text", 75), outputPort("output", "音频", "audio")];
+  return [inputPort("prompt", "文本", "text", 50), outputPort("output", "音频", "audio")];
 }
 
 export function canvasNodePort(node: CanvasNode, id: string, direction?: CanvasPortDirection): CanvasPort | undefined {
@@ -154,7 +154,6 @@ export function validateCanvasConnection(source: CanvasNode, sourcePortId: strin
   const sourcePort = canvasNodePort(source, sourcePortId, "output");
   const targetPort = canvasNodePort(target, targetPortId, "input");
   if (!sourcePort || !targetPort) return "连接点方向不正确";
-  if (sourcePort.channel !== targetPort.channel) return "执行线只能连接执行点，数据线只能连接数据点";
   if (!canvasPortTypesCanConnect(sourcePort.type, targetPort.type)) return `${sourcePort.label}不能连接到${targetPort.label}`;
   return null;
 }
