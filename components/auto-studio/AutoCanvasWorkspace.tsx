@@ -747,7 +747,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       ...current,
       nodes: current.nodes.map((node) => {
         const origin = dragging.nodes[node.id];
-        return origin ? { ...node, x: Math.max(12, origin.x + dx), y: Math.max(12, origin.y + dy) } : node;
+        // 世界坐标不设置边界，节点可以自由移动到画布任意方向。
+        return origin ? { ...node, x: origin.x + dx, y: origin.y + dy } : node;
       }),
     } : current);
   }

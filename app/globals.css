@@ -102,6 +102,8 @@
 /* Auto 画布采用固定视口加独立世界层，节点坐标不再受页面布局影响。 */
 .auto-canvas-page .canvas-stage { overflow: hidden; cursor: default; user-select: none; }
 .auto-canvas-page .canvas-grid { width: 100000px; height: 100000px; pointer-events: none; }
+.auto-canvas-page .canvas-edges { width: 100000px; height: 100000px; }
+.auto-canvas-page .canvas-tool-rail { display: none; }
 .auto-canvas-page .canvas-node { pointer-events: auto; cursor: grab; }
 .auto-canvas-page .canvas-node:active { cursor: grabbing; }
 .auto-canvas-page .canvas-edges { pointer-events: none; overflow: visible; }
