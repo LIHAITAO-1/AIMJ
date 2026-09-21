@@ -10,7 +10,7 @@ import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/task
 import { collectCanvasReferenceMedia, isReferenceVideoNode } from "@/lib/auto-studio/canvas-media";
 import { createId } from "@/lib/id";
 import { CANVAS_GENERATION_MODE_LABELS, canvasNodePort, canvasNodePorts, canvasPortTypesCanConnect, defaultCanvasGenerationParameters, generationCategoryForNode, generationModesForCategory, type CanvasDocument, type CanvasGenerationMode, type CanvasNode, type CanvasNodeKind, type CanvasMode, type CanvasPortDirection, validateCanvasConnection } from "@/lib/episode-editor/canvas";
-import { canvasNodeBounds, normalizeViewportRect, selectCanvasNodes, viewportToWorld, worldToViewport, zoomPanAtViewportPoint } from "@/lib/episode-editor/canvas-viewport";
+import { canvasBoundsOverlap, canvasNodeBounds, normalizeViewportRect, viewportRectToWorld, viewportToWorld, worldToViewport, zoomPanAtViewportPoint } from "@/lib/episode-editor/canvas-viewport";
 import { readFileAsCloudUrl, uploadDataUrlToCloud } from "@/lib/episode-editor/helpers";
 import { CanvasToolRail, type CanvasNodePosition, type CanvasToolMenu, type CanvasToolSpec } from "@/components/episode-editor/CanvasToolRail";
 
@@ -29,6 +29,7 @@ type Action = { type: "add_text" | "update_node" | "generate_frame" | "generate_
 type NodeDragState = { startX: number; startY: number; nodes: Record<string, { x: number; y: number }> };
 type ConnectionDragState = { nodeId: string; portId: string; direction: CanvasPortDirection; sourceId: string; sourcePortId: string; currentX: number; currentY: number; moved: boolean };
 type MarqueeState = { startX: number; startY: number; currentX: number; currentY: number; baseIds: string[]; mode: "replace" | "add" | "toggle" };
+type NodeMetric = { width: number; height: number; bounds: { left: number; top: number; right: number; bottom: number } };
 const DEFAULT_WORKSPACE_KEY = "ws-40c6094c-18a3-4d67-b66e-22380723efbe";
 const DirectorDeskEmbed = dynamic(() => import("@/components/director-desk/DirectorDeskEmbed"), { ssr: false });
 
@@ -126,6 +127,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const [connectingFrom, setConnectingFrom] = useState<{ nodeId: string; portId: string; direction: CanvasPortDirection } | null>(null);
   const [connectionDrag, setConnectionDrag] = useState<ConnectionDragState | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; canvasX: number; canvasY: number } | null>(null);
+  const [nodeMetrics, setNodeMetrics] = useState<Record<string, NodeMetric>>({});
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const [panning, setPanning] = useState<{ clientX: number; clientY: number; originX: number; originY: number } | null>(null);
   const [pendingConnection, setPendingConnection] = useState<{ nodeId: string; portId: string; direction: CanvasPortDirection } | null>(null);
@@ -153,7 +155,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const selectedNodes = document.nodes.filter((node) => selectedNodeIds.includes(node.id));
     if (!selectedNodes.length) return null;
     const worldBounds = selectedNodes.reduce((bounds, node) => {
-      const nodeBounds = canvasNodeBounds(node);
+      const nodeBounds = measuredNodeBounds(node);
       return {
         left: Math.min(bounds.left, nodeBounds.left),
         top: Math.min(bounds.top, nodeBounds.top),
@@ -165,7 +167,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const bottomRight = worldToViewport({ x: worldBounds.right, y: worldBounds.bottom }, pan, zoom);
     const padding = 8;
     return { left: topLeft.x - padding, top: topLeft.y - padding, width: bottomRight.x - topLeft.x + padding * 2, height: bottomRight.y - topLeft.y + padding * 2 };
-  }, [document, selectedNodeIds, pan, zoom]);
+  }, [document, nodeMetrics, selectedNodeIds, pan, zoom]);
 
   useEffect(() => {
     documentRef.current = document;
@@ -197,11 +199,85 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     });
   }, [document, connectionDrag]);
 
+  useEffect(() => {
+    const stage = canvasRef.current;
+    if (!stage || !document) return;
+    const measureNodes = () => {
+      const stageRect = stage.getBoundingClientRect();
+      const next: Record<string, NodeMetric> = {};
+      stage.querySelectorAll<HTMLElement>(".canvas-node").forEach((element) => {
+        const nodeId = element.dataset.nodeId;
+        if (!nodeId) return;
+        const node = document.nodes.find((item) => item.id === nodeId);
+        if (!node) return;
+        const nodeRect = element.getBoundingClientRect();
+        const contentRects = [nodeRect, ...Array.from(element.querySelectorAll<HTMLElement>(".canvas-port-label")).map((label) => label.getBoundingClientRect())];
+        const left = Math.min(...contentRects.map((rect) => rect.left));
+        const top = Math.min(...contentRects.map((rect) => rect.top));
+        const right = Math.max(...contentRects.map((rect) => rect.right));
+        const bottom = Math.max(...contentRects.map((rect) => rect.bottom));
+        next[nodeId] = {
+          width: nodeRect.width / zoom,
+          height: nodeRect.height / zoom,
+          bounds: {
+            left: (left - stageRect.left - pan.x) / zoom,
+            top: (top - stageRect.top - pan.y) / zoom,
+            right: (right - stageRect.left - pan.x) / zoom,
+            bottom: (bottom - stageRect.top - pan.y) / zoom,
+          },
+        };
+      });
+      setNodeMetrics((current) => {
+        const currentText = JSON.stringify(current);
+        const nextText = JSON.stringify(next);
+        return currentText === nextText ? current : next;
+      });
+    };
+    const frame = window.requestAnimationFrame(measureNodes);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measureNodes) : null;
+    stage.querySelectorAll<HTMLElement>(".canvas-node").forEach((element) => observer?.observe(element));
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [document, pan, zoom]);
+
+  function measuredNodeBounds(node: CanvasNode) {
+    return nodeMetrics[node.id]?.bounds || canvasNodeBounds(node);
+  }
+
+  function measuredNodeSize(node: CanvasNode) {
+    const metric = nodeMetrics[node.id];
+    return { width: metric?.width || node.width || 220, height: metric?.height || node.height || 150 };
+  }
+
+  useEffect(() => {
+    const stage = canvasRef.current;
+    if (!stage || !document) return;
+    stage.querySelectorAll<SVGPathElement>(".canvas-edges > path:not(.canvas-connection-preview)").forEach((path, index) => {
+      const edge = document.edges[index];
+      if (!edge) return;
+      const source = document.nodes.find((node) => node.id === edge.source);
+      const target = document.nodes.find((node) => node.id === edge.target);
+      if (!source || !target) return;
+      const sourcePort = canvasNodePort(source, edge.sourcePort || "output", "output");
+      const targetPort = canvasNodePort(target, edge.targetPort || "input", "input");
+      if (!sourcePort || !targetPort) return;
+      const sourceSize = measuredNodeSize(source);
+      const targetSize = measuredNodeSize(target);
+      const sourceY = source.y + (sourcePort.top / 100) * sourceSize.height;
+      const targetY = target.y + (targetPort.top / 100) * targetSize.height;
+      const sourceX = source.x + sourceSize.width;
+      const targetX = target.x;
+      path.setAttribute("d", `M ${sourceX} ${sourceY} C ${sourceX + 80} ${sourceY}, ${targetX - 80} ${targetY}, ${targetX} ${targetY}`);
+    });
+  }, [document, nodeMetrics, pan, zoom]);
+
   function selectedWorldBounds(ids: string[] = selectedNodeIds) {
     const nodes = document?.nodes.filter((node) => ids.includes(node.id)) || [];
     if (!nodes.length) return null;
     return nodes.reduce((bounds, node) => {
-      const current = canvasNodeBounds(node);
+      const current = measuredNodeBounds(node);
       return { left: Math.min(bounds.left, current.left), top: Math.min(bounds.top, current.top), right: Math.max(bounds.right, current.right), bottom: Math.max(bounds.bottom, current.bottom) };
     }, { left: Number.POSITIVE_INFINITY, top: Number.POSITIVE_INFINITY, right: Number.NEGATIVE_INFINITY, bottom: Number.NEGATIVE_INFINITY });
   }
@@ -630,7 +706,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   function updateMarqueeSelection(selection: MarqueeState) {
     if (!document) return;
     const box = normalizeViewportRect({ left: selection.startX, top: selection.startY, right: selection.currentX, bottom: selection.currentY });
-    const hitIds = selectCanvasNodes(document.nodes, box, pan, zoom);
+    const worldBox = viewportRectToWorld(box, pan, zoom);
+    const hitIds = document.nodes.filter((node) => canvasBoundsOverlap(measuredNodeBounds(node), worldBox)).map((node) => node.id);
     const ids = selection.mode === "replace"
       ? hitIds
       : selection.mode === "add"
@@ -794,8 +871,9 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     if (!node) return "";
     const direction = connectionDrag?.direction || "output";
     const port = canvasNodePort(node, portId, direction);
-    const y = node.y + ((port?.top || 50) / 100) * 150;
-    const x = direction === "output" ? node.x + 220 : node.x;
+    const size = measuredNodeSize(node);
+    const y = node.y + ((port?.top || 50) / 100) * size.height;
+    const x = direction === "output" ? node.x + size.width : node.x;
     if (direction === "output") return `M ${x} ${y} C ${x + 80} ${y}, ${targetX - 80} ${targetY}, ${targetX} ${targetY}`;
     return `M ${targetX} ${targetY} C ${targetX + 80} ${targetY}, ${x - 80} ${y}, ${x} ${y}`;
   }
@@ -964,7 +1042,7 @@ function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick
   const mode = node.generationMode || (node.toolMode as CanvasGenerationMode | undefined);
   const parameters = node.generationParameters || (mode ? defaultCanvasGenerationParameters(mode) : undefined);
   const updateParameters = (patch: Partial<NonNullable<CanvasNode["generationParameters"]>>) => onChange(node.id, { generationParameters: { ...(parameters || defaultCanvasGenerationParameters(mode || "text-to-image")), ...patch } });
-  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} style={{ left: node.x, top: node.y }} onPointerDown={(event) => { if (event.button === 0 && !(event.target as HTMLElement).closest("button, input, textarea, select, label, .canvas-port")) onDragStart(event, node); }}>
+  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} data-node-id={node.id} style={{ left: node.x, top: node.y }} onPointerDown={(event) => { if (event.button === 0 && !(event.target as HTMLElement).closest("button, input, textarea, select, label, .canvas-port")) onDragStart(event, node); }}>
     {canvasNodePorts(node).map((port) => <button key={port.id} type="button" className={`canvas-port canvas-port-${port.direction} canvas-port-${port.id} canvas-port-type-${port.type}`} style={{ top: `${port.top}%` }} data-node-id={node.id} data-port-id={port.id} data-direction={port.direction} onClick={(event) => { event.stopPropagation(); onPortClick(node.id, port.id, port.direction); }} aria-label={`${port.direction === "input" ? "输入" : "输出"}${port.label}`} title={`${port.direction === "input" ? "输入" : "输出"}${port.label}`}><span className="canvas-port-label">{port.label}</span></button>)}
      <div className="canvas-node-head"><span>{node.title}</span><button type="button" onClick={() => onRemove(node.id)} aria-label="删除节点">×</button></div>
     {node.kind === "text" && <textarea value={node.text || ""} onChange={(event) => onChange(node.id, { text: event.target.value })} placeholder="输入文本，可连接到任意文本输入点" />}
