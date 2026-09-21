@@ -3,6 +3,34 @@ import type { ShotAssetState } from "@/lib/episode-editor/helpers";
 
 export type CanvasMode = "shot" | "scene";
 export type CanvasNodeKind = "text" | "image" | "video" | "image-generate" | "video-generate" | "audio-generate" | "output";
+export type CanvasGenerationCategory = "image" | "video" | "audio";
+export type CanvasGenerationMode =
+  | "text-to-image"
+  | "image-to-image"
+  | "multi-image"
+  | "style-transfer"
+  | "text-to-video"
+  | "first-last"
+  | "reference-to-video"
+  | "video-to-video"
+  | "text-to-audio"
+  | "video-to-audio";
+export type CanvasPortDirection = "input" | "output";
+export type CanvasPortType = "text" | "image" | "video" | "audio" | "any";
+export type CanvasPort = {
+  id: string;
+  label: string;
+  direction: CanvasPortDirection;
+  type: CanvasPortType;
+  top: number;
+  multiple?: boolean;
+};
+export type CanvasGenerationParameters = {
+  aspectRatio: string;
+  resolution: string;
+  model: string;
+  duration: number;
+};
 
 export type CanvasNode = {
   id: string;
@@ -15,10 +43,108 @@ export type CanvasNode = {
   shotId?: string;
   frameType?: "keyframe" | "startFrame" | "endFrame";
   toolMode?: string;
+  generationMode?: CanvasGenerationMode;
+  generationParameters?: CanvasGenerationParameters;
 };
 
-export type CanvasEdge = { id: string; source: string; target: string };
+export type CanvasEdge = { id: string; source: string; target: string; sourcePort?: string; targetPort?: string };
 export type CanvasDocument = { version: 1; mode: CanvasMode; scopeId: string; nodes: CanvasNode[]; edges: CanvasEdge[]; updatedAt: string };
+
+const GENERATION_MODES: Record<CanvasGenerationCategory, CanvasGenerationMode[]> = {
+  image: ["text-to-image", "image-to-image", "multi-image", "style-transfer"],
+  video: ["text-to-video", "first-last", "reference-to-video", "video-to-video"],
+  audio: ["text-to-audio", "video-to-audio"],
+};
+
+export const CANVAS_GENERATION_MODE_LABELS: Record<CanvasGenerationMode, string> = {
+  "text-to-image": "文生图",
+  "image-to-image": "单图生图",
+  "multi-image": "多图生图",
+  "style-transfer": "风格转绘",
+  "text-to-video": "文生视频",
+  "first-last": "首尾帧生视频",
+  "reference-to-video": "多参考生视频",
+  "video-to-video": "视频生视频",
+  "text-to-audio": "文生音频",
+  "video-to-audio": "视频生音频",
+};
+
+export function generationModesForCategory(category: CanvasGenerationCategory): CanvasGenerationMode[] {
+  return GENERATION_MODES[category];
+}
+
+export function generationCategoryForNode(node: CanvasNode): CanvasGenerationCategory | null {
+  if (node.kind === "image-generate") return "image";
+  if (node.kind === "video-generate") return "video";
+  if (node.kind === "audio-generate") return "audio";
+  return null;
+}
+
+export function defaultCanvasGenerationParameters(mode: CanvasGenerationMode): CanvasGenerationParameters {
+  const isVideo = ["text-to-video", "first-last", "reference-to-video", "video-to-video"].includes(mode);
+  return {
+    aspectRatio: "16:9",
+    resolution: "768p",
+    model: isVideo ? "h3" : mode === "text-to-audio" || mode === "video-to-audio" ? "tts" : "jimeng",
+    duration: 5,
+  };
+}
+
+function inputPort(id: string, label: string, type: CanvasPortType, top: number, multiple = false): CanvasPort {
+  return { id, label, type, top, direction: "input", multiple };
+}
+
+function outputPort(id: string, label: string, type: CanvasPortType = "any", top = 50): CanvasPort {
+  return { id, label, type, top, direction: "output" };
+}
+
+export function canvasNodePorts(node: CanvasNode): CanvasPort[] {
+  if (node.kind === "text") return [inputPort("input", "文本输入", "text", 50), outputPort("output", "文本输出", "text")];
+  if (node.kind === "image") return [inputPort("input", "图片输入", "image", 50), outputPort("output", "图片输出", "image")];
+  if (node.kind === "video") return [inputPort("input", "视频输入", "video", 50), outputPort("output", "视频输出", "video")];
+  if (node.kind === "output") return [inputPort("input", "结果输入", "any", 50)];
+
+  const mode = node.generationMode || (node.toolMode as CanvasGenerationMode | undefined) || (node.frameType ? "text-to-image" : undefined);
+  if (node.kind === "image-generate") {
+    if (mode === "image-to-image" || mode === "multi-image" || mode === "style-transfer") {
+      return [inputPort("prompt", "文本", "text", 25), inputPort("reference-image", "参考图片", "image", 55, true), outputPort("output", "图片", "image")];
+    }
+    return [inputPort("prompt", "文本", "text", 38), outputPort("output", "图片", "image")];
+  }
+  if (node.kind === "video-generate") {
+    if (mode === "first-last") {
+      return [inputPort("start-frame", "首帧", "image", 18), inputPort("end-frame", "尾帧", "image", 42), inputPort("prompt", "文本", "text", 66), outputPort("output", "视频", "video")];
+    }
+    if (mode === "reference-to-video") {
+      return [inputPort("reference-image", "参考图片", "image", 20, true), inputPort("reference-video", "参考视频", "video", 44, true), inputPort("prompt", "文本", "text", 68), outputPort("output", "视频", "video")];
+    }
+    if (mode === "video-to-video") {
+      return [inputPort("source-video", "输入视频", "video", 28), inputPort("prompt", "文本", "text", 68), outputPort("output", "视频", "video")];
+    }
+    return [inputPort("prompt", "文本", "text", 50), outputPort("output", "视频", "video")];
+  }
+  if (mode === "video-to-audio") return [inputPort("source-video", "输入视频", "video", 30), inputPort("prompt", "文本", "text", 68), outputPort("output", "音频", "audio")];
+  return [inputPort("prompt", "文本", "text", 50), outputPort("output", "音频", "audio")];
+}
+
+export function canvasNodePort(node: CanvasNode, id: string, direction?: CanvasPortDirection): CanvasPort | undefined {
+  const ports = canvasNodePorts(node).filter((port) => !direction || port.direction === direction);
+  if (id === "input" || id === "output") return ports[0];
+  return ports.find((port) => port.id === id);
+}
+
+export function canvasPortTypesCanConnect(source: CanvasPortType, target: CanvasPortType): boolean {
+  return source === "any" || target === "any" || source === target;
+}
+
+export function validateCanvasConnection(source: CanvasNode, sourcePortId: string, target: CanvasNode, targetPortId: string): string | null {
+  if (source.id === target.id) return "不能把节点连接到自身";
+  const sourcePort = canvasNodePort(source, sourcePortId, "output");
+  const targetPort = canvasNodePort(target, targetPortId, "input");
+  if (!sourcePort || !targetPort) return "连接点方向不正确";
+  if (!canvasPortTypesCanConnect(sourcePort.type, targetPort.type)) return `${sourcePort.label}不能连接到${targetPort.label}`;
+  return null;
+}
 
 export function canvasStorageKey(projectId: string, episodeId: string, mode: CanvasMode, scopeId: string) {
   return `aimj_canvas:${projectId}:${episodeId}:${mode}:${scopeId}`;

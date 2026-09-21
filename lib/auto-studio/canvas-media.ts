@@ -12,7 +12,7 @@ function mediaKind(node: CanvasNode): "image" | "video" | undefined {
 }
 
 export function isReferenceVideoNode(node: CanvasNode | undefined): boolean {
-  return node?.kind === "video-generate" && node.toolMode === "reference-to-video";
+  return node?.kind === "video-generate" && (node.generationMode === "reference-to-video" || node.toolMode === "reference-to-video");
 }
 
 export function collectCanvasReferenceMedia(document: CanvasDocument, targetNodeId: string): CanvasReferenceMedia {
@@ -28,11 +28,11 @@ export function collectCanvasReferenceMedia(document: CanvasDocument, targetNode
     const url = source?.url?.trim();
     const kind = source ? mediaKind(source) : undefined;
     if (!url || !kind) continue;
-    if (kind === "image" && !seenImages.has(url)) {
+    if (kind === "image" && (!edge.targetPort || edge.targetPort === "reference-image" || edge.targetPort === "start-frame" || edge.targetPort === "end-frame") && !seenImages.has(url)) {
       seenImages.add(url);
       images.push(url);
     }
-    if (kind === "video" && !seenVideos.has(url)) {
+    if (kind === "video" && (!edge.targetPort || edge.targetPort === "reference-video" || edge.targetPort === "source-video") && !seenVideos.has(url)) {
       seenVideos.add(url);
       videos.push(url);
     }

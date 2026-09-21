@@ -9,7 +9,7 @@ import { normalizeProject, type Character, type Scene, type Shot, type StudioPro
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
 import { collectCanvasReferenceMedia, isReferenceVideoNode } from "@/lib/auto-studio/canvas-media";
 import { createId } from "@/lib/id";
-import { type CanvasDocument, type CanvasNode, type CanvasNodeKind, type CanvasMode } from "@/lib/episode-editor/canvas";
+import { CANVAS_GENERATION_MODE_LABELS, canvasNodePort, canvasNodePorts, defaultCanvasGenerationParameters, generationCategoryForNode, generationModesForCategory, type CanvasDocument, type CanvasGenerationMode, type CanvasNode, type CanvasNodeKind, type CanvasMode, type CanvasPortDirection, validateCanvasConnection } from "@/lib/episode-editor/canvas";
 import { canvasNodeBounds, selectCanvasNodes, viewportToWorld, worldToViewport, zoomPanAtViewportPoint } from "@/lib/episode-editor/canvas-viewport";
 import { readFileAsCloudUrl, uploadDataUrlToCloud } from "@/lib/episode-editor/helpers";
 import { CanvasToolRail, type CanvasNodePosition, type CanvasToolMenu, type CanvasToolSpec } from "@/components/episode-editor/CanvasToolRail";
@@ -25,9 +25,9 @@ type AutoCanvasShot = Shot & {
 };
 
 type Message = { id: string; role: "user" | "assistant"; content: string; createdAt: string };
-type Action = { type: "add_text" | "update_node" | "generate_frame" | "generate_video"; nodeId?: string; frameType?: "startFrame" | "endFrame"; text?: string; summary?: string };
+type Action = { type: "add_text" | "update_node" | "generate_frame" | "generate_video" | "generate_audio"; nodeId?: string; frameType?: "startFrame" | "endFrame"; text?: string; summary?: string };
 type NodeDragState = { startX: number; startY: number; nodes: Record<string, { x: number; y: number }> };
-type ConnectionDragState = { sourceId: string; currentX: number; currentY: number; moved: boolean };
+type ConnectionDragState = { sourceId: string; sourcePortId: string; currentX: number; currentY: number; moved: boolean };
 const DEFAULT_WORKSPACE_KEY = "ws-40c6094c-18a3-4d67-b66e-22380723efbe";
 const DirectorDeskEmbed = dynamic(() => import("@/components/director-desk/DirectorDeskEmbed"), { ssr: false });
 
@@ -35,18 +35,24 @@ function shotPrompt(shot: AutoCanvasShot): string {
   return shot.videoPrompt || shot.prompt || shot.story || "请根据当前镜头补充画面内容";
 }
 
+function generationToolSpec(category: "image" | "video" | "audio", mode: CanvasGenerationMode): CanvasToolSpec {
+  return {
+    label: CANVAS_GENERATION_MODE_LABELS[mode],
+    kind: `${category}-generate` as CanvasNodeKind,
+    toolMode: mode,
+    generationMode: mode,
+  };
+}
+
 function makeDocument(mode: CanvasMode, shot: AutoCanvasShot, scene: Scene | undefined, characters: Character[], relatedShots: AutoCanvasShot[]): CanvasDocument {
   const base = shotPrompt(shot);
   const nodes: CanvasNode[] = [
-    { id: "source-shot", kind: "text", title: "镜头剧情", x: 40, y: 80, text: shot.story || shot.prompt, shotId: shot.id },
+    { id: "source-shot", kind: "text", title: "文本提示词", x: 40, y: 80, text: base, shotId: shot.id },
     { id: "source-scene", kind: "image", title: scene?.name || "场景参考", x: 40, y: 330, url: scene?.image, shotId: shot.id },
     { id: "source-characters", kind: "text", title: "出场角色", x: 40, y: 560, text: characters.map((item) => item.name).join("、") || "空镜头", shotId: shot.id },
-    { id: "prompt-start", kind: "text", title: "首帧提示词", x: 430, y: 80, text: shot.startFramePrompt || `首帧：${base}`, shotId: shot.id, frameType: "startFrame" },
-    { id: "prompt-end", kind: "text", title: "尾帧提示词", x: 430, y: 330, text: shot.endFramePrompt || `尾帧：${base}`, shotId: shot.id, frameType: "endFrame" },
-    { id: "video-prompt", kind: "text", title: "视频提示词", x: 430, y: 580, text: base, shotId: shot.id },
-    { id: "generate-start", kind: "image-generate", title: "生成首帧", x: 800, y: 80, url: shot.startFrameUrl, shotId: shot.id, frameType: "startFrame" },
-    { id: "generate-end", kind: "image-generate", title: "生成尾帧", x: 800, y: 330, url: shot.endFrameUrl, shotId: shot.id, frameType: "endFrame" },
-    { id: "generate-video", kind: "video-generate", title: "首尾帧生成视频", x: 1160, y: 205, text: base, shotId: shot.id },
+    { id: "generate-start", kind: "image-generate", title: "生成首帧图片", x: 430, y: 80, url: shot.startFrameUrl, shotId: shot.id, frameType: "startFrame", toolMode: "text-to-image", generationMode: "text-to-image", generationParameters: defaultCanvasGenerationParameters("text-to-image") },
+    { id: "generate-end", kind: "image-generate", title: "生成尾帧图片", x: 430, y: 330, url: shot.endFrameUrl, shotId: shot.id, frameType: "endFrame", toolMode: "text-to-image", generationMode: "text-to-image", generationParameters: defaultCanvasGenerationParameters("text-to-image") },
+    { id: "generate-video", kind: "video-generate", title: "首尾帧生成视频", x: 800, y: 205, text: base, shotId: shot.id, toolMode: "first-last", generationMode: "first-last", generationParameters: { ...defaultCanvasGenerationParameters("first-last"), duration: Math.min(15, Math.max(4, shot.duration || 5)) } },
     { id: "output", kind: "output", title: "镜头结果", x: 1500, y: 205, url: shot.videoUrl, shotId: shot.id },
   ];
   if (mode === "scene") relatedShots.filter((item) => item.id !== shot.id).forEach((item, index) => nodes.push({ id: `scene-shot-${item.id}`, kind: "text", title: `场景镜头 ${item.number}`, x: 40, y: 760 + (index % 4) * 150, text: item.story || item.prompt, shotId: item.id }));
@@ -56,13 +62,12 @@ function makeDocument(mode: CanvasMode, shot: AutoCanvasShot, scene: Scene | und
     scopeId: mode === "scene" ? shot.sceneId : shot.id,
     nodes,
     edges: [
-      { id: "edge-start", source: "source-shot", target: "prompt-start" },
-      { id: "edge-end", source: "source-shot", target: "prompt-end" },
-      { id: "edge-video-prompt", source: "source-shot", target: "video-prompt" },
-      { id: "edge-start-generate", source: "prompt-start", target: "generate-start" },
-      { id: "edge-end-generate", source: "prompt-end", target: "generate-end" },
-      { id: "edge-video", source: "video-prompt", target: "generate-video" },
-      { id: "edge-output", source: "generate-video", target: "output" },
+      { id: "edge-start-prompt", source: "source-shot", target: "generate-start", sourcePort: "output", targetPort: "prompt" },
+      { id: "edge-end-prompt", source: "source-shot", target: "generate-end", sourcePort: "output", targetPort: "prompt" },
+      { id: "edge-start-video", source: "generate-start", target: "generate-video", sourcePort: "output", targetPort: "start-frame" },
+      { id: "edge-end-video", source: "generate-end", target: "generate-video", sourcePort: "output", targetPort: "end-frame" },
+      { id: "edge-video-prompt", source: "source-shot", target: "generate-video", sourcePort: "output", targetPort: "prompt" },
+      { id: "edge-output", source: "generate-video", target: "output", sourcePort: "output", targetPort: "input" },
     ],
     updatedAt: new Date().toISOString(),
   };
@@ -70,6 +75,30 @@ function makeDocument(mode: CanvasMode, shot: AutoCanvasShot, scene: Scene | und
 
 function storageKey(projectId: string, mode: CanvasMode, scopeId: string) {
   return `aimj_auto_canvas:${projectId}:${mode}:${scopeId}`;
+}
+
+function normalizeStoredCanvasDocument(stored: CanvasDocument): CanvasDocument {
+  const nodes = stored.nodes.map((node) => {
+    if (node.kind === "image-generate" && !node.generationMode) return { ...node, generationMode: "text-to-image" as const, generationParameters: defaultCanvasGenerationParameters("text-to-image") };
+    if (node.kind === "video-generate" && !node.generationMode) {
+      const mode: CanvasGenerationMode = node.toolMode === "reference-to-video" ? "reference-to-video" : node.title.includes("文生") ? "text-to-video" : "first-last";
+      return { ...node, generationMode: mode, generationParameters: defaultCanvasGenerationParameters(mode) };
+    }
+    if (node.kind === "audio-generate" && !node.generationMode) return { ...node, generationMode: (node.toolMode as CanvasGenerationMode) || "text-to-audio", generationParameters: defaultCanvasGenerationParameters((node.toolMode as CanvasGenerationMode) || "text-to-audio") };
+    return node;
+  });
+  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const edges = stored.edges.map((edge) => {
+    const source = nodesById.get(edge.source);
+    const target = nodesById.get(edge.target);
+    let targetPort = edge.targetPort;
+    if (!targetPort && target?.id === "generate-video") {
+      targetPort = source?.id === "generate-start" ? "start-frame" : source?.id === "generate-end" ? "end-frame" : "prompt";
+    }
+    if (!targetPort && target) targetPort = canvasNodePorts(target).find((port) => port.direction === "input")?.id || "input";
+    return { ...edge, sourcePort: edge.sourcePort || "output", targetPort: targetPort || "input" };
+  });
+  return { ...stored, nodes, edges };
 }
 
 export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWorkspaceKey, initialShotId, initialMode }: { projectId: string; workspaceKey: string; initialShotId: string; initialMode: CanvasMode }) {
@@ -90,7 +119,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const [activeToolMenu, setActiveToolMenu] = useState<CanvasToolMenu>(null);
   const [selectedNodeId, setSelectedNodeId] = useState("");
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
-  const [connectingFrom, setConnectingFrom] = useState<string | null>(null);
+  const [connectingFrom, setConnectingFrom] = useState<{ nodeId: string; portId: string } | null>(null);
   const [connectionDrag, setConnectionDrag] = useState<ConnectionDragState | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; canvasX: number; canvasY: number } | null>(null);
   const [marquee, setMarquee] = useState<{ startX: number; startY: number; currentX: number; currentY: number } | null>(null);
@@ -152,7 +181,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     if (stored) {
       try {
         const parsed = JSON.parse(stored) as CanvasDocument;
-        if (parsed.scopeId === scopeId && parsed.mode === mode) { setDocument(parsed); return; }
+        if (parsed.scopeId === scopeId && parsed.mode === mode) { setDocument(normalizeStoredCanvasDocument(parsed)); return; }
       } catch { /* 本地画布损坏时重新建立 */ }
     }
     setDocument(makeDocument(mode, targetShot, targetScene, characters.filter((item) => targetShot.characterIds.includes(item.id)), mode === "scene" ? scopedShots : []));
@@ -248,6 +277,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
               y: 620,
               text: shotPrompt(targetShot),
               toolMode: "reference-to-video",
+              generationMode: "reference-to-video",
+              generationParameters: defaultCanvasGenerationParameters("reference-to-video"),
               shotId: targetShot.id,
             };
             const imageNode: CanvasNode = {
@@ -264,7 +295,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
             return {
               ...current,
               nodes: [...current.nodes, ...(referenceNode ? [] : [nextReferenceNode]), imageNode],
-              edges: edgeExists ? current.edges : [...current.edges, { id: createId(), source: imageNodeId, target: referenceNodeId }],
+              edges: edgeExists ? current.edges : [...current.edges, { id: createId(), source: imageNodeId, target: referenceNodeId, sourcePort: "output", targetPort: "reference-image" }],
             };
           });
           setSelectedNodeId(imageNodeId);
@@ -288,11 +319,20 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
 
   function updateNode(nodeId: string, patch: Partial<CanvasNode>) {
     const node = document?.nodes.find((item) => item.id === nodeId);
-    setDocument((current) => current ? { ...current, nodes: current.nodes.map((item) => item.id === nodeId ? { ...item, ...patch } : item) } : current);
+    setDocument((current) => {
+      if (!current) return current;
+      const nodes = current.nodes.map((item) => item.id === nodeId ? { ...item, ...patch } : item);
+      const edges = current.edges.filter((edge) => {
+        const source = nodes.find((item) => item.id === edge.source);
+        const target = nodes.find((item) => item.id === edge.target);
+        return Boolean(source && target && canvasNodePort(source, edge.sourcePort || "output", "output") && canvasNodePort(target, edge.targetPort || "input", "input"));
+      });
+      return { ...current, nodes, edges };
+    });
     if (!node?.shotId || typeof patch.text !== "string") return;
     if (nodeId === "prompt-start") updateShot(node.shotId, { startFramePrompt: patch.text });
     if (nodeId === "prompt-end") updateShot(node.shotId, { endFramePrompt: patch.text });
-    if (nodeId === "video-prompt") updateShot(node.shotId, { videoPrompt: patch.text, prompt: patch.text, story: patch.text });
+    if (nodeId === "video-prompt" || nodeId === "source-shot") updateShot(node.shotId, { videoPrompt: patch.text, prompt: patch.text, story: patch.text });
   }
 
   function addNode(kind: CanvasNodeKind) {
@@ -302,33 +342,44 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
 
   function addToolNode(spec: CanvasToolSpec, position?: CanvasNodePosition) {
     if (!document || !targetShot) return;
-    const node: CanvasNode = { id: createId(), kind: spec.kind, title: spec.label, toolMode: spec.toolMode, x: position?.x ?? 320 + document.nodes.length * 18, y: position?.y ?? 100 + (document.nodes.length % 5) * 90, text: spec.kind === "text" ? "" : undefined, shotId: targetShot.id };
+    const generationMode = spec.generationMode || (spec.kind === "image-generate" || spec.kind === "video-generate" || spec.kind === "audio-generate" ? spec.toolMode as CanvasGenerationMode : undefined);
+    const node: CanvasNode = { id: createId(), kind: spec.kind, title: spec.label, toolMode: spec.toolMode, generationMode, generationParameters: generationMode ? defaultCanvasGenerationParameters(generationMode) : undefined, x: position?.x ?? 320 + document.nodes.length * 18, y: position?.y ?? 100 + (document.nodes.length % 5) * 90, text: spec.kind === "text" ? "" : undefined, shotId: targetShot.id };
     setDocument({ ...document, nodes: [...document.nodes, node] });
     setSelectedNodeId(node.id);
     setSelectedNodeIds([node.id]);
     setContextMenu(null);
   }
 
-  function connectNodes(sourceId: string, targetId: string) {
-    if (sourceId === targetId) return;
+  function connectNodes(sourceId: string, sourcePortId: string, targetId: string, targetPortId: string) {
     setDocument((current) => {
-      if (!current || current.edges.some((edge) => edge.source === sourceId && edge.target === targetId)) return current;
-      return { ...current, edges: [...current.edges, { id: createId(), source: sourceId, target: targetId }] };
+      if (!current) return current;
+      const source = current.nodes.find((node) => node.id === sourceId);
+      const target = current.nodes.find((node) => node.id === targetId);
+      if (!source || !target) return current;
+      const error = validateCanvasConnection(source, sourcePortId, target, targetPortId);
+      if (error) { setNotice(error); return current; }
+      const targetPort = canvasNodePort(target, targetPortId, "input");
+      if (!targetPort?.multiple && current.edges.some((edge) => edge.target === targetId && (edge.targetPort || "input") === targetPortId)) {
+        setNotice(`${targetPort?.label || "该输入点"}已经连接内容，请先删除原连线`);
+        return current;
+      }
+      if (current.edges.some((edge) => edge.source === sourceId && edge.sourcePort === sourcePortId && edge.target === targetId && edge.targetPort === targetPortId)) return current;
+      return { ...current, edges: [...current.edges, { id: createId(), source: sourceId, target: targetId, sourcePort: sourcePortId, targetPort: targetPortId }] };
     });
     setConnectingFrom(null);
   }
 
-  function handlePortClick(nodeId: string, port: "input" | "output") {
+  function handlePortClick(nodeId: string, portId: string, direction: CanvasPortDirection) {
     if (connectionPointerRef.current) {
       connectionPointerRef.current = false;
       return;
     }
     setSelectedNodeId(nodeId);
-    if (port === "output") {
-      setConnectingFrom(nodeId);
+    if (direction === "output") {
+      setConnectingFrom({ nodeId, portId });
       return;
     }
-    if (connectingFrom) connectNodes(connectingFrom, nodeId);
+    if (connectingFrom) connectNodes(connectingFrom.nodeId, connectingFrom.portId, nodeId, portId);
   }
 
   // 端口事件由画布统一处理，节点保留此回调以兼容已有节点渲染参数。
@@ -368,21 +419,22 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     if (!stage) return;
     if (port && event.button === 0) {
       const nodeId = port.dataset.nodeId;
-      const portType = port.dataset.port;
+      const portType = port.dataset.direction;
+      const portId = port.dataset.portId || "output";
       if (!nodeId) return;
       event.preventDefault();
       if (portType === "input") {
         if (connectingFrom) {
           connectionPointerRef.current = true;
-          connectNodes(connectingFrom, nodeId);
+          connectNodes(connectingFrom.nodeId, connectingFrom.portId, nodeId, portId);
         }
         return;
       }
       const point = canvasPoint(event);
       setSelectedNodeId(nodeId);
       setSelectedNodeIds((current) => current.includes(nodeId) ? current : [nodeId]);
-      setConnectingFrom(nodeId);
-      setConnectionDrag({ sourceId: nodeId, currentX: point.x, currentY: point.y, moved: false });
+      setConnectingFrom({ nodeId, portId });
+      setConnectionDrag({ sourceId: nodeId, sourcePortId: portId, currentX: point.x, currentY: point.y, moved: false });
       stage.setPointerCapture(event.pointerId);
       return;
     }
@@ -433,9 +485,10 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     if (connectionDrag && event) {
       const target = window.document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".canvas-port-input");
       const targetId = target?.dataset.nodeId;
+      const targetPortId = target?.dataset.portId || "input";
       if (targetId) {
         connectionPointerRef.current = true;
-        connectNodes(connectionDrag.sourceId, targetId);
+        connectNodes(connectionDrag.sourceId, connectionDrag.sourcePortId, targetId, targetPortId);
       } else if (connectionDrag.moved) {
         connectionPointerRef.current = true;
         setConnectingFrom(null);
@@ -473,10 +526,12 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     } : current);
   }
 
-  function connectionPath(sourceId: string, targetX: number, targetY: number) {
+  function connectionPath(sourceId: string, sourcePortId: string, targetX: number, targetY: number) {
     const source = document?.nodes.find((node) => node.id === sourceId);
     if (!source) return "";
-    return `M ${source.x + 220} ${source.y + 70} C ${source.x + 300} ${source.y + 70}, ${targetX - 80} ${targetY}, ${targetX} ${targetY}`;
+    const port = canvasNodePort(source, sourcePortId, "output");
+    const sourceY = source.y + ((port?.top || 50) / 100) * 150;
+    return `M ${source.x + 220} ${sourceY} C ${source.x + 300} ${sourceY}, ${targetX - 80} ${targetY}, ${targetX} ${targetY}`;
   }
 
   async function generatePrompts() {
@@ -487,41 +542,68 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     if (!response.ok || !Array.isArray(data.prompts)) { setNotice(data.error || "提示词生成失败"); return; }
     for (const item of data.prompts) updateShot(item.shotId, { startFramePrompt: item.startFramePrompt, endFramePrompt: item.endFramePrompt, videoPrompt: item.videoPrompt, actionPrompt: item.actionPrompt, promptGeneratedAt: new Date().toISOString() });
     const targetPrompt = data.prompts.find((item: { shotId?: string }) => item.shotId === targetShot.id);
-    if (targetPrompt) setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === "prompt-start" ? { ...node, text: targetPrompt.startFramePrompt } : node.id === "prompt-end" ? { ...node, text: targetPrompt.endFramePrompt } : node.id === "video-prompt" ? { ...node, text: targetPrompt.videoPrompt } : node) } : current);
+    if (targetPrompt) setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === "prompt-start" ? { ...node, text: targetPrompt.startFramePrompt } : node.id === "prompt-end" ? { ...node, text: targetPrompt.endFramePrompt } : node.id === "video-prompt" || node.id === "source-shot" ? { ...node, text: targetPrompt.videoPrompt } : node) } : current);
     setNotice(`已生成 ${data.prompts.length} 个镜头的首尾帧与视频提示词。`);
   }
 
-  async function generateFrame(frameType: "startFrame" | "endFrame") {
+  async function generateFrame(frameType: "startFrame" | "endFrame", nodeId?: string) {
     if (!project || !targetShot) return;
+    const imageNode = document?.nodes.find((node) => node.id === nodeId);
+    const mode = imageNode?.generationMode || (imageNode?.toolMode as CanvasGenerationMode | undefined) || "text-to-image";
+    const connectedEdges = document?.edges.filter((edge) => edge.target === nodeId) || [];
+    const connectedNodes = connectedEdges.map((edge) => document?.nodes.find((node) => node.id === edge.source)).filter((node): node is CanvasNode => Boolean(node));
     const scene = scenes.find((item) => item.id === targetShot.sceneId);
-    const refs = [scene?.image, ...targetShot.characterIds.map((id) => characters.find((item) => item.id === id)?.image)].filter((url): url is string => Boolean(url && !url.startsWith("/styles/")));
-    setNotice(`正在生成${frameType === "startFrame" ? "首帧" : "尾帧"}...`);
-    const result = await fetchGeneratedImageWithJimengPoll({ kind: "shot", name: `镜头${targetShot.number}`, description: frameType === "startFrame" ? targetShot.startFramePrompt || shotPrompt(targetShot) : targetShot.endFramePrompt || shotPrompt(targetShot), sceneName: scene?.name, characterNames: targetShot.characterIds.map((id) => characters.find((item) => item.id === id)?.name || "").filter(Boolean), shotType: frameType === "startFrame" ? "首帧" : "尾帧", useImageToImage: refs.length > 0, referenceImageUrls: refs });
+    const connectedText = connectedNodes.find((node) => node.kind === "text")?.text?.trim();
+    const connectedRefs = connectedNodes.filter((node) => (node.kind === "image" || node.kind === "image-generate") && node.url).map((node) => node.url as string);
+    const fallbackRefs = [scene?.image, ...targetShot.characterIds.map((id) => characters.find((item) => item.id === id)?.image)].filter((url): url is string => Boolean(url && !url.startsWith("/styles/")));
+    const refs = connectedRefs.length ? connectedRefs : (imageNode?.frameType ? fallbackRefs : []);
+    if ((mode === "image-to-image" || mode === "multi-image" || mode === "style-transfer") && !refs.length) { setNotice("当前图片函数需要至少一个图片输入，请先连接图片节点。"); return; }
+    const prompt = connectedText || (frameType === "startFrame" ? targetShot.startFramePrompt : targetShot.endFramePrompt) || shotPrompt(targetShot);
+    setNotice(`正在生成${imageNode?.title || (frameType === "startFrame" ? "首帧图片" : "尾帧图片")}...`);
+    const result = await fetchGeneratedImageWithJimengPoll({ kind: "shot", name: `镜头${targetShot.number}`, description: prompt, sceneName: scene?.name, characterNames: targetShot.characterIds.map((id) => characters.find((item) => item.id === id)?.name || "").filter(Boolean), shotType: frameType === "startFrame" ? "首帧" : "尾帧", useImageToImage: mode !== "text-to-image" || refs.length > 0, referenceImageUrls: refs, aspectRatio: imageNode?.generationParameters?.aspectRatio, resolution: imageNode?.generationParameters?.resolution });
     if (!result.imageUrl) { setNotice(result.error || "图片生成失败"); return; }
     const imageUrl = result.imageUrl;
-    updateShot(targetShot.id, frameType === "startFrame" ? { startFrameUrl: imageUrl } : { endFrameUrl: imageUrl });
-    setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === (frameType === "startFrame" ? "generate-start" : "generate-end") ? { ...node, url: imageUrl } : node) } : current);
-    setNotice("图片已生成并回写当前镜头。");
+    if (imageNode?.frameType || nodeId === "generate-start" || nodeId === "generate-end") updateShot(targetShot.id, frameType === "startFrame" ? { startFrameUrl: imageUrl } : { endFrameUrl: imageUrl });
+    setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === (nodeId || (frameType === "startFrame" ? "generate-start" : "generate-end")) ? { ...node, url: imageUrl } : node) } : current);
+    setNotice("图片已生成，并回写到当前图片节点。");
   }
 
   async function generateVideo(nodeId = "generate-video") {
+    if (document?.nodes.some((node) => node.id === nodeId && node.kind === "audio-generate")) {
+      await generateAudio(nodeId);
+      return;
+    }
     if (!project || !targetShot) return;
     const videoNode = document?.nodes.find((node) => node.id === nodeId);
-    const referenceMode = isReferenceVideoNode(videoNode);
-    const model = project.model === "autodl-h3" || project.model === "seedance-mini" || project.model === "seedance-pro" ? project.model : "h3";
+    const mode = videoNode?.generationMode || (videoNode?.toolMode as CanvasGenerationMode | undefined) || "first-last";
+    const parameters = videoNode?.generationParameters || defaultCanvasGenerationParameters(mode);
+    const model = ["autodl-h3", "seedance-mini", "seedance-pro"].includes(parameters.model) ? parameters.model as "autodl-h3" | "seedance-mini" | "seedance-pro" : project.model === "autodl-h3" || project.model === "seedance-mini" || project.model === "seedance-pro" ? project.model : "h3";
+    const inputEdges = document?.edges.filter((edge) => edge.target === nodeId) || [];
+    const inputNodes = inputEdges.map((edge) => ({ edge, node: document?.nodes.find((item) => item.id === edge.source) })).filter((item): item is { edge: typeof inputEdges[number]; node: CanvasNode } => Boolean(item.node));
+    const textInput = inputNodes.find((item) => item.edge.targetPort === "prompt" && item.node.kind === "text")?.node.text?.trim() || videoNode?.text?.trim() || (nodeId === "generate-video" ? shotPrompt(targetShot) : "");
+    const startImage = inputNodes.find((item) => item.edge.targetPort === "start-frame" && item.node.url)?.node.url || (nodeId === "generate-video" ? targetShot.startFrameUrl : "");
+    const endImage = inputNodes.find((item) => item.edge.targetPort === "end-frame" && item.node.url)?.node.url || (nodeId === "generate-video" ? targetShot.endFrameUrl : "");
+    const referenceMode = mode === "reference-to-video" || mode === "video-to-video" || isReferenceVideoNode(videoNode);
     const referenceMedia = referenceMode && document ? collectCanvasReferenceMedia(document, nodeId) : { images: [], videos: [] };
-    if (referenceMode) {
+    if (mode === "first-last") {
+      if (!startImage || !endImage) { setNotice("首尾帧生视频需要将图片节点分别连接到首帧和尾帧输入点。"); return; }
+    } else if (referenceMode) {
       if (model === "seedance-mini" || model === "seedance-pro") { setNotice("当前 Seedance 模型暂不支持多媒体参考生视频，请切换到 H3 或 AutoDL H3。"); return; }
       if (model === "autodl-h3" && referenceMedia.videos.length) { setNotice("AutoDL H3 当前接口只支持图片/音频参考；要使用参考视频，请切换到 H3。"); return; }
       if (!referenceMedia.images.length && !referenceMedia.videos.length) { setNotice("请先将有图片或视频地址的模型输出节点连接到参考生视频输入点。"); return; }
       if (referenceMedia.images.length > 9 || referenceMedia.videos.length > 3) { setNotice("多媒体参考最多支持 9 张图片和 3 段视频。"); return; }
-    } else if (!targetShot.startFrameUrl || !targetShot.endFrameUrl) {
-      setNotice("首尾帧模式需要先准备首帧和尾帧图片。");
+    } else if (mode === "text-to-video" && !textInput.trim()) {
+      setNotice("文生视频需要文本输入。");
       return;
     }
+    const requestMode = mode === "text-to-video" ? "text2video" : mode === "first-last" ? "image2video-first-last" : "reference2video";
+    const duration = Math.min(15, Math.max(1, parameters.duration || targetShot.duration));
+    const resolution = model === "h3" ? (parameters.resolution === "high" ? "high" : "standard") : parameters.resolution;
     const requestBody = referenceMode
-      ? { mode: "reference2video", prompt: shotPrompt(targetShot), duration: Math.min(15, Math.max(4, targetShot.duration)), resolution: model === "h3" ? project.h3Quality : "768p", videoAspectRatio: project.ratio, referenceImageUrls: referenceMedia.images, referenceVideoUrls: referenceMedia.videos }
-      : { mode: "image2video-first-last", prompt: shotPrompt(targetShot), duration: Math.min(15, Math.max(4, targetShot.duration)), resolution: model === "h3" ? project.h3Quality : "768p", videoAspectRatio: project.ratio, startImageUrl: targetShot.startFrameUrl, endImageUrl: targetShot.endFrameUrl, modelKey: model === "seedance-mini" || model === "seedance-pro" ? model : undefined };
+      ? { mode: requestMode, prompt: textInput, duration, resolution, videoAspectRatio: parameters.aspectRatio || project.ratio, referenceImageUrls: mode === "video-to-video" ? [] : referenceMedia.images, referenceVideoUrls: referenceMedia.videos, modelKey: model === "seedance-mini" || model === "seedance-pro" ? model : undefined }
+      : mode === "text-to-video"
+        ? { mode: requestMode, prompt: textInput, duration, resolution, videoAspectRatio: parameters.aspectRatio || project.ratio, modelKey: model === "seedance-mini" || model === "seedance-pro" ? model : undefined }
+        : { mode: requestMode, prompt: textInput, duration, resolution, videoAspectRatio: parameters.aspectRatio || project.ratio, startImageUrl: startImage, endImageUrl: endImage, modelKey: model === "seedance-mini" || model === "seedance-pro" ? model : undefined };
     const response = await fetch(videoSubmitEndpoint(model), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requestBody) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) { setNotice(data.error || "视频任务提交失败"); return; }
@@ -539,9 +621,35 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     setNotice("视频仍在云端排队，可稍后返回查看。");
   }
 
+  async function generateAudio(nodeId: string) {
+    if (!targetShot || !document) return;
+    const audioNode = document.nodes.find((node) => node.id === nodeId);
+    const inputText = document.edges.filter((edge) => edge.target === nodeId && edge.targetPort === "prompt").map((edge) => document.nodes.find((node) => node.id === edge.source)?.text?.trim()).find(Boolean) || audioNode?.text?.trim() || targetShot.story || targetShot.prompt || "";
+    if (!inputText) { setNotice("生成音频需要连接文本节点。"); return; }
+    setNotice("正在生成音频...");
+    const response = await fetch("/api/auto/audio/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: inputText, language: project?.audioLanguage || "zh-CN" }) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok === false) { setNotice(data.error || "音频生成失败"); return; }
+    let audioUrl = typeof data.audioUrl === "string" ? data.audioUrl : "";
+    if (!audioUrl && data.status === "queued" && typeof data.taskId === "string") {
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const resultResponse = await fetch("/api/auto/audio/tts/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: data.taskId }) });
+        const result = await resultResponse.json().catch(() => ({}));
+        if (result.status === "failed") { setNotice(result.error || "音频生成失败"); return; }
+        if (typeof result.audioUrl === "string" && result.audioUrl) { audioUrl = result.audioUrl; break; }
+      }
+    }
+    if (!audioUrl) { setNotice("音频仍在云端排队，可稍后返回画布查看。"); return; }
+    updateShot(targetShot.id, { audioUrl });
+    setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === nodeId ? { ...node, url: audioUrl } : node) } : current);
+    setNotice("音频已生成，并回写到当前音频节点。");
+  }
+
   async function executeAction(action: Action) {
     if (action.type === "generate_frame") return generateFrame(action.frameType || "startFrame");
     if (action.type === "generate_video") return generateVideo();
+    if (action.type === "generate_audio" && action.nodeId) return generateAudio(action.nodeId);
     if (action.type === "add_text") return addNode("text");
     if (action.type === "update_node" && action.nodeId) updateNode(action.nodeId, { text: action.text });
   }
@@ -573,12 +681,12 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     <div className="canvas-page auto-canvas-page">
       <header className="canvas-topbar"><div className="canvas-title"><button type="button" className="canvas-back" onClick={() => router.push(`/auto?workspace=${encodeURIComponent(workspaceKey)}&projectId=${encodeURIComponent(projectId)}&tab=storyboard`)} aria-label="返回 Auto 分镜">←</button><div><strong>镜界工作台</strong><span>{project.title} / Auto 分镜</span></div></div><div className="canvas-toolbar"><div className="canvas-segment"><button type="button" className={mode === "shot" ? "is-active" : ""} onClick={() => { setMode("shot"); setDocument(null); }}>单镜头</button><button type="button" className={mode === "scene" ? "is-active" : ""} onClick={() => { setMode("scene"); setDocument(null); }}>场景合并</button></div><select value={targetShot.id} onChange={(event) => { setTargetShotId(event.target.value); setDocument(null); }} aria-label="选择目标镜头">{shots.map((shot) => <option key={shot.id} value={shot.id}>镜头 {shot.number}</option>)}</select><button type="button" onClick={() => void generatePrompts()}>统一生成提示词</button><button type="button" className={directorDeskOpen ? "is-active" : ""} onClick={() => setDirectorDeskOpen((current) => !current)} title="打开 3D 导演台"><Box size={15} aria-hidden="true" />3D导演台</button><button type="button" onClick={() => addNode("text")}>＋文本</button><button type="button" onClick={() => addNode("image")}>＋图片</button><button type="button" onClick={() => addNode("video")}>＋视频</button><div className="canvas-zoom-control"><button type="button" onClick={() => setZoom((value) => Math.max(0.35, value - 0.1))} aria-label="缩小画布">−</button><span>{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => Math.min(1.8, value + 0.1))} aria-label="放大画布">＋</button></div></div></header>
       {directorDeskOpen && <div className="director-desk-overlay"><DirectorDeskEmbed /></div>}
-      <main className="canvas-layout"><section className="canvas-stage-shell"><div className="canvas-stage-head"><div><span className="canvas-eyebrow">AUTO / {mode === "scene" ? "SCENE" : "SHOT"}</span><h1>{mode === "scene" ? `${targetScene?.name || "当前场景"} · 合并编辑` : `镜头 ${targetShot.number} · 精细编辑`}</h1></div><div className="canvas-status">{notice || (connectingFrom ? "已选择输出点，请拖到另一个节点的输入点完成连线" : "右键拖动画布，左键框选对象，Ctrl + 滚轮缩放")}</div></div><div ref={canvasRef} className="canvas-stage" style={{ backgroundSize: `${28 * zoom}px ${28 * zoom}px`, backgroundPosition: `${pan.x}px ${pan.y}px` }} onPointerDown={startCanvasPointer} onPointerMove={moveCanvas} onPointerUp={finishCanvasPointer} onPointerCancel={finishCanvasPointer} onPointerLeave={finishCanvasPointer} onContextMenu={handleCanvasContextMenu}><CanvasToolRail activeMenu={activeToolMenu} onToggleMenu={setActiveToolMenu} onAddNode={addToolNode} /><div className="canvas-grid" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: "0 0" }}><svg className="canvas-edges" width="3200" height="2200">{document.edges.map((edge) => { const source = document.nodes.find((node) => node.id === edge.source); const target = document.nodes.find((node) => node.id === edge.target); if (!source || !target) return null; return <path key={edge.id} d={`M ${source.x + 220} ${source.y + 70} C ${source.x + 300} ${source.y + 70}, ${target.x - 80} ${target.y + 70}, ${target.x} ${target.y + 70}`} />; })}{connectionDrag && <path className="canvas-connection-preview" d={connectionPath(connectionDrag.sourceId, connectionDrag.currentX, connectionDrag.currentY)} />}</svg>{document.nodes.map((node) => <AutoCanvasNodeView key={node.id} node={node} selected={selectedNodeIds.includes(node.id)} historyUrls={document.nodes.filter((item) => item.url && ((node.kind === "image" && (item.kind === "image" || item.kind === "image-generate")) || (node.kind === "video" && (item.kind === "video" || item.kind === "video-generate" || item.kind === "output")))).map((item) => item.url as string)} onSelect={(id) => { setSelectedNodeId(id); setSelectedNodeIds([id]); }} onPortClick={handlePortClick} onPortPointerDown={startPortConnection} onDragStart={startDrag} onChange={updateNode} onGenerateFrame={generateFrame} onGenerateVideo={generateVideo} onRemove={(nodeId) => setDocument((current) => current ? { ...current, nodes: current.nodes.filter((item) => item.id !== nodeId), edges: current.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId) } : current)} />)}</div>{selectionBounds && <div className="canvas-selection-bounds" style={selectionBounds} />}{marquee && <div className="canvas-marquee" style={{ left: Math.min(marquee.startX, marquee.currentX), top: Math.min(marquee.startY, marquee.currentY), width: Math.abs(marquee.currentX - marquee.startX), height: Math.abs(marquee.currentY - marquee.startY) }} />}{contextMenu && <div className="canvas-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onPointerDown={(event) => event.stopPropagation()}><strong>插入节点</strong><button type="button" onClick={() => addToolNode({ label: "文本输入", kind: "text", toolMode: "text-input" }, contextMenu)}>插入文本节点</button><button type="button" onClick={() => addToolNode({ label: "图片参考", kind: "image", toolMode: "image-reference" }, contextMenu)}>插入图片节点</button><button type="button" onClick={() => addToolNode({ label: "视频参考", kind: "video", toolMode: "video-reference" }, contextMenu)}>插入视频节点</button></div>}</div></section><aside className="canvas-agent"><div className="canvas-agent-head"><div><strong>镜界 Agent</strong><span>{mode === "scene" ? "正在关注当前场景" : `正在关注镜头 ${targetShot.number}`}</span></div><span className="agent-online">在线</span></div><div className="canvas-agent-messages">{!messages.length && <div className="canvas-agent-empty">可以让我重写首尾帧提示词、补充动作连续性，或生成当前镜头的图片和视频。</div>}{messages.map((message) => <div key={message.id} className={`canvas-message ${message.role}`}><div>{message.content}</div></div>)}{busy && <div className="canvas-message assistant"><div className="agent-typing">正在分析当前画布...</div></div>}{pendingAction && <div className="canvas-confirm"><strong>需要确认生成操作</strong><p>{pendingAction.summary || "执行当前镜头生成操作"}</p><div><button type="button" onClick={() => setPendingAction(null)}>取消</button><button type="button" className="agent-confirm" onClick={async () => { const action = pendingAction; setPendingAction(null); await executeAction(action); }}>确认执行</button></div></div>}</div><div className="canvas-agent-compose"><textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="描述你想修改的镜头内容..." rows={3} /><button type="button" onClick={() => void sendMessage()} disabled={busy || !input.trim()} aria-label="发送">↑</button></div></aside></main>
+      <main className="canvas-layout"><section className="canvas-stage-shell"><div className="canvas-stage-head"><div><span className="canvas-eyebrow">AUTO / {mode === "scene" ? "SCENE" : "SHOT"}</span><h1>{mode === "scene" ? `${targetScene?.name || "当前场景"} · 合并编辑` : `镜头 ${targetShot.number} · 精细编辑`}</h1></div><div className="canvas-status">{notice || (connectingFrom ? "已选择输出点，请拖到另一个节点的输入点完成连线" : "右键拖动画布，左键框选对象，Ctrl + 滚轮缩放")}</div></div><div ref={canvasRef} className="canvas-stage" style={{ backgroundSize: `${28 * zoom}px ${28 * zoom}px`, backgroundPosition: `${pan.x}px ${pan.y}px` }} onPointerDown={startCanvasPointer} onPointerMove={moveCanvas} onPointerUp={finishCanvasPointer} onPointerCancel={finishCanvasPointer} onPointerLeave={finishCanvasPointer} onContextMenu={handleCanvasContextMenu}><CanvasToolRail activeMenu={activeToolMenu} onToggleMenu={setActiveToolMenu} onAddNode={addToolNode} /><div className="canvas-grid" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: "0 0" }}><svg className="canvas-edges" width="3200" height="2200">{document.edges.map((edge) => { const source = document.nodes.find((node) => node.id === edge.source); const target = document.nodes.find((node) => node.id === edge.target); if (!source || !target) return null; const sourcePort = canvasNodePort(source, edge.sourcePort || "output", "output"); const targetPort = canvasNodePort(target, edge.targetPort || "input", "input"); const sourceY = source.y + ((sourcePort?.top || 50) / 100) * 150; const targetY = target.y + ((targetPort?.top || 50) / 100) * 150; return <path key={edge.id} d={`M ${source.x + 220} ${sourceY} C ${source.x + 300} ${sourceY}, ${target.x - 80} ${targetY}, ${target.x} ${targetY}`} />; })}{connectionDrag && <path className="canvas-connection-preview" d={connectionPath(connectionDrag.sourceId, connectionDrag.sourcePortId, connectionDrag.currentX, connectionDrag.currentY)} />}</svg>{document.nodes.map((node) => <AutoCanvasNodeView key={node.id} node={node} selected={selectedNodeIds.includes(node.id)} historyUrls={document.nodes.filter((item) => item.url && ((node.kind === "image" && (item.kind === "image" || item.kind === "image-generate")) || (node.kind === "video" && (item.kind === "video" || item.kind === "video-generate" || item.kind === "output")))).map((item) => item.url as string)} onSelect={(id) => { setSelectedNodeId(id); setSelectedNodeIds([id]); }} onPortClick={handlePortClick} onPortPointerDown={startPortConnection} onDragStart={startDrag} onChange={updateNode} onGenerateFrame={generateFrame} onGenerateVideo={generateVideo} onRemove={(nodeId) => setDocument((current) => current ? { ...current, nodes: current.nodes.filter((item) => item.id !== nodeId), edges: current.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId) } : current)} />)}</div>{selectionBounds && <div className="canvas-selection-bounds" style={selectionBounds} />}{marquee && <div className="canvas-marquee" style={{ left: Math.min(marquee.startX, marquee.currentX), top: Math.min(marquee.startY, marquee.currentY), width: Math.abs(marquee.startX - marquee.currentX), height: Math.abs(marquee.currentY - marquee.startY) }} />}{contextMenu && <div className="canvas-context-menu canvas-context-menu-rich" style={{ left: contextMenu.x, top: contextMenu.y }} onPointerDown={(event) => event.stopPropagation()}><strong>添加节点</strong>{(["video", "image", "audio"] as const).map((category) => <div className="canvas-context-group" key={category}><span>{category === "video" ? "生成视频" : category === "image" ? "生成图片" : "生成音频"}</span>{generationModesForCategory(category).map((generationMode) => <button type="button" key={generationMode} onClick={() => addToolNode(generationToolSpec(category, generationMode), { x: contextMenu.canvasX, y: contextMenu.canvasY })}>{CANVAS_GENERATION_MODE_LABELS[generationMode]}</button>)}</div>)}<div className="canvas-context-group"><span>输入 / 输出</span><button type="button" onClick={() => addToolNode({ label: "文本节点", kind: "text", toolMode: "text-input" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>插入文本</button><button type="button" onClick={() => addToolNode({ label: "图片节点", kind: "image", toolMode: "image-reference" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>插入图片</button><button type="button" onClick={() => addToolNode({ label: "视频节点", kind: "video", toolMode: "video-reference" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>插入视频</button><button type="button" onClick={() => addToolNode({ label: "结果预览", kind: "output", toolMode: "output" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>结果预览</button></div></div>}</div></section><aside className="canvas-agent"><div className="canvas-agent-head"><div><strong>镜界 Agent</strong><span>{mode === "scene" ? "正在关注当前场景" : `正在关注镜头 ${targetShot.number}`}</span></div><span className="agent-online">在线</span></div><div className="canvas-agent-messages">{!messages.length && <div className="canvas-agent-empty">可以让我重写首尾帧提示词、补充动作连续性，或生成当前镜头的图片和视频。</div>}{messages.map((message) => <div key={message.id} className={`canvas-message ${message.role}`}><div>{message.content}</div></div>)}{busy && <div className="canvas-message assistant"><div className="agent-typing">正在分析当前画布...</div></div>}{pendingAction && <div className="canvas-confirm"><strong>需要确认生成操作</strong><p>{pendingAction.summary || "执行当前镜头生成操作"}</p><div><button type="button" onClick={() => setPendingAction(null)}>取消</button><button type="button" className="agent-confirm" onClick={async () => { const action = pendingAction; setPendingAction(null); await executeAction(action); }}>确认执行</button></div></div>}</div><div className="canvas-agent-compose"><textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="描述你想修改的镜头内容..." rows={3} /><button type="button" onClick={() => void sendMessage()} disabled={busy || !input.trim()} aria-label="发送">↑</button></div></aside></main>
     </div>
   );
 }
 
-function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick, onDragStart, onChange, onGenerateFrame, onGenerateVideo, onRemove }: { node: CanvasNode; selected: boolean; historyUrls: string[]; onSelect: (id: string) => void; onPortClick: (id: string, port: "input" | "output") => void; onPortPointerDown?: () => void; onDragStart: (event: PointerEvent<HTMLDivElement>, node: CanvasNode) => void; onChange: (id: string, patch: Partial<CanvasNode>) => void; onGenerateFrame: (frameType: "startFrame" | "endFrame") => void; onGenerateVideo: (nodeId?: string) => void; onRemove: (id: string) => void }) {
+function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick, onDragStart, onChange, onGenerateFrame, onGenerateVideo, onRemove }: { node: CanvasNode; selected: boolean; historyUrls: string[]; onSelect: (id: string) => void; onPortClick: (id: string, portId: string, direction: CanvasPortDirection) => void; onPortPointerDown?: () => void; onDragStart: (event: PointerEvent<HTMLDivElement>, node: CanvasNode) => void; onChange: (id: string, patch: Partial<CanvasNode>) => void; onGenerateFrame: (frameType: "startFrame" | "endFrame", nodeId?: string) => void; onGenerateVideo: (nodeId?: string) => void; onRemove: (id: string) => void }) {
   const upload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -586,5 +694,21 @@ function AutoCanvasNodeView({ node, selected, historyUrls, onSelect, onPortClick
     event.currentTarget.value = "";
   };
   const [historyOpen, setHistoryOpen] = useState(false);
-  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} style={{ left: node.x, top: node.y }} onClick={() => onSelect(node.id)}><button type="button" className="canvas-port canvas-port-input" data-node-id={node.id} data-port="input" onClick={(event) => { event.stopPropagation(); onPortClick(node.id, "input"); }} aria-label="输入连接点" title="输入连接点" /><button type="button" className="canvas-port canvas-port-output" data-node-id={node.id} data-port="output" onClick={(event) => { event.stopPropagation(); onPortClick(node.id, "output"); }} aria-label="输出连接点" title="输出连接点" /><div className="canvas-node-head" onPointerDown={(event) => onDragStart(event, node)}><span>{node.title}</span><button type="button" onClick={() => onRemove(node.id)} aria-label="删除节点">×</button></div>{node.kind === "text" && <textarea value={node.text || ""} onChange={(event) => onChange(node.id, { text: event.target.value })} placeholder="输入镜头内容或提示词" />}{node.kind === "image" && (node.url ? <img src={node.url} alt={node.title} /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="image/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}{node.kind === "video" && (node.url ? <video src={node.url} controls /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="video/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}{historyOpen && <div className="canvas-history-list">{historyUrls.length ? historyUrls.map((url) => <button type="button" key={url} onClick={() => { onChange(node.id, { url }); setHistoryOpen(false); }}>{node.kind === "video" ? <video src={url} /> : <img src={url} alt="历史素材" />}</button>) : <span>暂无历史作品</span>}</div>}{node.kind === "image-generate" && <><div className="canvas-node-copy">{node.url ? <img src={node.url} alt={node.title} /> : node.toolMode || "使用提示词生成当前帧"}</div><button type="button" className="canvas-node-action" onClick={() => onGenerateFrame(node.frameType === "endFrame" ? "endFrame" : "startFrame")}>生成图片</button></>}{node.kind === "video-generate" && <><div className="canvas-node-copy">{node.toolMode === "reference-to-video" ? "连接图片或视频输出作为参考" : node.toolMode || "首尾帧连续运动"}</div><button type="button" className="canvas-node-action" onClick={() => onGenerateVideo(node.id)}>生成视频</button></>}{node.kind === "audio-generate" && <><div className="canvas-node-copy">{node.toolMode || "根据当前镜头生成音效"}</div><button type="button" className="canvas-node-action" onClick={() => onSelect(node.id)}>配置音频</button></>}{node.kind === "output" && (node.url ? <video src={node.url} controls /> : <div className="canvas-empty-output">等待生成结果</div>)}</article>;
+  const category = generationCategoryForNode(node);
+  const mode = node.generationMode || (node.toolMode as CanvasGenerationMode | undefined);
+  const parameters = node.generationParameters || (mode ? defaultCanvasGenerationParameters(mode) : undefined);
+  const updateParameters = (patch: Partial<NonNullable<CanvasNode["generationParameters"]>>) => onChange(node.id, { generationParameters: { ...(parameters || defaultCanvasGenerationParameters(mode || "text-to-image")), ...patch } });
+  return <article className={`canvas-node node-${node.kind} ${selected ? "is-selected" : ""}`} style={{ left: node.x, top: node.y }} onClick={() => onSelect(node.id)}>
+    {canvasNodePorts(node).map((port) => <button key={port.id} type="button" className={`canvas-port canvas-port-${port.direction} canvas-port-${port.id}`} style={{ top: `${port.top}%` }} data-node-id={node.id} data-port-id={port.id} data-direction={port.direction} onClick={(event) => { event.stopPropagation(); onPortClick(node.id, port.id, port.direction); }} aria-label={`${port.direction === "input" ? "输入" : "输出"}${port.label}`} title={`${port.direction === "input" ? "输入" : "输出"}${port.label}`} />)}
+    <div className="canvas-node-head" onPointerDown={(event) => onDragStart(event, node)}><span>{node.title}</span><button type="button" onClick={() => onRemove(node.id)} aria-label="删除节点">×</button></div>
+    {node.kind === "text" && <textarea value={node.text || ""} onChange={(event) => onChange(node.id, { text: event.target.value })} placeholder="输入文本，可连接到任意文本输入点" />}
+    {node.kind === "image" && (node.url ? <img src={node.url} alt={node.title} /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="image/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}
+    {node.kind === "video" && (node.url ? <video src={node.url} controls /> : <div className="canvas-upload-actions"><label className="canvas-upload-button">⌃ 本地上传<input type="file" accept="video/*" hidden onChange={upload} /></label><button type="button" className="canvas-history-button" onClick={() => setHistoryOpen((current) => !current)}>▣ 历史作品</button></div>)}
+    {historyOpen && <div className="canvas-history-list">{historyUrls.length ? historyUrls.map((url) => <button type="button" key={url} onClick={() => { onChange(node.id, { url }); setHistoryOpen(false); }}>{node.kind === "video" ? <video src={url} /> : <img src={url} alt="历史素材" />}</button>) : <span>暂无历史作品</span>}</div>}
+    {category && mode && parameters && <div className="canvas-generator-settings"><label>生成函数<select value={mode} onChange={(event) => { const nextMode = event.target.value as CanvasGenerationMode; onChange(node.id, { generationMode: nextMode, toolMode: nextMode, title: CANVAS_GENERATION_MODE_LABELS[nextMode], generationParameters: defaultCanvasGenerationParameters(nextMode) }); }}><option value={mode}>{CANVAS_GENERATION_MODE_LABELS[mode]}</option>{generationModesForCategory(category).filter((item) => item !== mode).map((item) => <option key={item} value={item}>{CANVAS_GENERATION_MODE_LABELS[item]}</option>)}</select></label><label>宽高比<select value={parameters.aspectRatio} onChange={(event) => updateParameters({ aspectRatio: event.target.value })}><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option><option>3:4</option></select></label><label>分辨率<select value={parameters.resolution} onChange={(event) => updateParameters({ resolution: event.target.value })}><option>480p</option><option>768p</option><option>1080p</option><option>standard</option><option>high</option></select></label><label>模型<select value={parameters.model} onChange={(event) => updateParameters({ model: event.target.value })}><option value="h3">H3</option><option value="autodl-h3">AutoDL H3</option><option value="seedance-mini">Seedance Mini</option><option value="seedance-pro">Seedance Pro</option><option value="jimeng">即梦</option></select></label>{category === "video" && <label>时长<input type="number" min={1} max={15} value={parameters.duration} onChange={(event) => updateParameters({ duration: Math.max(1, Math.min(15, Number(event.target.value) || 1)) })} /></label>}</div>}
+    {node.kind === "image-generate" && <><div className="canvas-node-copy">{node.url ? <img src={node.url} alt={node.title} /> : "文本、参考图片通过端口输入"}</div><button type="button" className="canvas-node-action" onClick={() => onGenerateFrame(node.frameType === "endFrame" ? "endFrame" : "startFrame", node.id)}>生成图片</button></>}
+    {node.kind === "video-generate" && <><div className="canvas-node-copy">输入端口决定首帧、尾帧、参考图、视频和文本的作用。</div><button type="button" className="canvas-node-action" onClick={() => onGenerateVideo(node.id)}>生成视频</button></>}
+    {node.kind === "audio-generate" && <>{node.url ? <audio className="canvas-node-audio" src={node.url} controls /> : <div className="canvas-node-copy">输入文本或视频，输出音频。</div>}<button type="button" className="canvas-node-action" onClick={() => onGenerateVideo(node.id)}>生成音频</button></>}
+    {node.kind === "output" && (node.url ? <video src={node.url} controls /> : <div className="canvas-empty-output">等待生成结果</div>)}
+  </article>;
 }

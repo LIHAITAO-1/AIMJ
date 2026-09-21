@@ -1,36 +1,36 @@
 "use client";
 
-import type { CanvasNodeKind } from "@/lib/episode-editor/canvas";
+import type { CanvasGenerationMode, CanvasNodeKind } from "@/lib/episode-editor/canvas";
 import { AudioLines, Clapperboard, ImagePlus, LayoutGrid, Plus, Scissors } from "lucide-react";
 
 export type CanvasToolMenu = "image" | "video" | "audio" | "editor" | null;
-export type CanvasToolSpec = { label: string; kind: CanvasNodeKind; toolMode: string };
+export type CanvasToolSpec = { label: string; kind: CanvasNodeKind; toolMode: string; generationMode?: CanvasGenerationMode };
 export type CanvasNodePosition = { x: number; y: number };
 
 const TOOL_MENUS: Record<Exclude<CanvasToolMenu, null>, { label: string; items: CanvasToolSpec[] }> = {
   image: {
     label: "图片创作",
     items: [
-      { label: "文生图", kind: "image-generate", toolMode: "text-to-image" },
-      { label: "单图生图", kind: "image-generate", toolMode: "image-to-image" },
-      { label: "多图生图", kind: "image-generate", toolMode: "multi-image" },
-      { label: "风格转绘", kind: "image-generate", toolMode: "style-transfer" },
+      { label: "文生图", kind: "image-generate", toolMode: "text-to-image", generationMode: "text-to-image" },
+      { label: "单图生图", kind: "image-generate", toolMode: "image-to-image", generationMode: "image-to-image" },
+      { label: "多图生图", kind: "image-generate", toolMode: "multi-image", generationMode: "multi-image" },
+      { label: "风格转绘", kind: "image-generate", toolMode: "style-transfer", generationMode: "style-transfer" },
     ],
   },
   video: {
     label: "视频创作",
     items: [
-      { label: "文生视频", kind: "video-generate", toolMode: "text-to-video" },
-      { label: "首尾帧生视频", kind: "video-generate", toolMode: "first-last" },
-      { label: "参考生视频", kind: "video-generate", toolMode: "reference-to-video" },
-      { label: "视频生视频", kind: "video-generate", toolMode: "video-to-video" },
+      { label: "文生视频", kind: "video-generate", toolMode: "text-to-video", generationMode: "text-to-video" },
+      { label: "首尾帧生视频", kind: "video-generate", toolMode: "first-last", generationMode: "first-last" },
+      { label: "多参考生视频", kind: "video-generate", toolMode: "reference-to-video", generationMode: "reference-to-video" },
+      { label: "视频生视频", kind: "video-generate", toolMode: "video-to-video", generationMode: "video-to-video" },
     ],
   },
   audio: {
     label: "音频创作",
     items: [
-      { label: "文生音效", kind: "audio-generate", toolMode: "text-to-audio" },
-      { label: "视频生音效", kind: "audio-generate", toolMode: "video-to-audio" },
+      { label: "文生音频", kind: "audio-generate", toolMode: "text-to-audio", generationMode: "text-to-audio" },
+      { label: "视频生音频", kind: "audio-generate", toolMode: "video-to-audio", generationMode: "video-to-audio" },
     ],
   },
   editor: {
