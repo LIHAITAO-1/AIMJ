@@ -107,8 +107,8 @@
 .auto-canvas-page .canvas-node { pointer-events: auto; cursor: grab; }
 .auto-canvas-page .canvas-node:active { cursor: grabbing; }
 .auto-canvas-page .canvas-edges { pointer-events: none; overflow: visible; }
-.auto-canvas-page .canvas-edges path:not(.canvas-connection-preview) { pointer-events: stroke; cursor: pointer; }
-.auto-canvas-page .canvas-edges path:not(.canvas-connection-preview):hover { stroke: #168af4; stroke-width: 4; }
+.auto-canvas-page .canvas-edges path:not(.canvas-connection-preview) { pointer-events: stroke; cursor: pointer; stroke-dasharray: none; stroke-linecap: round; }
+.auto-canvas-page .canvas-edges path:not(.canvas-connection-preview):hover { stroke: #168af4; stroke-width: 3; }
 .auto-canvas-page .canvas-edge-data { stroke: #78a8a1; }
 .auto-canvas-page .canvas-port { --port-color: #8b9ba6; display: grid; width: 13px; height: 13px; place-items: center; border: 2px solid var(--port-color); background: transparent; cursor: pointer; opacity: 1; }
 .auto-canvas-page .canvas-port-type-text { --port-color: #be72d0; }
