@@ -273,6 +273,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const historyPastRef = useRef<CanvasDocument[]>([]);
   const historyFutureRef = useRef<CanvasDocument[]>([]);
   const applyingHistoryRef = useRef(false);
+  const dragStartDocumentRef = useRef<CanvasDocument | null>(null);
+  const draggedDocumentsRef = useRef(new WeakSet<CanvasDocument>());
   const clipboardRef = useRef<CanvasNode[]>([]);
   const [ready, setReady] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -305,7 +307,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     documentRef.current = document;
     if (!document) return;
     const previous = lastDocumentRef.current;
-    if (previous && previous !== document && previous.scopeId === document.scopeId && previous.mode === document.mode && !applyingHistoryRef.current) {
+    if (previous && previous !== document && previous.scopeId === document.scopeId && previous.mode === document.mode && !applyingHistoryRef.current && !draggedDocumentsRef.current.has(document)) {
       historyPastRef.current = [...historyPastRef.current.slice(-39), previous];
       historyFutureRef.current = [];
     }
@@ -450,6 +452,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       if (event.key === "Escape") {
         setMarquee(null);
         setDragging(null);
+        dragStartDocumentRef.current = null;
+        nodeDragMovedRef.current = false;
         setPanning(null);
         setConnectionDrag(null);
         setConnectingFrom(null);
@@ -856,6 +860,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     setSelectedNodeId(node.id);
     setSelectedNodeIds(selectedIds);
     nodeDragMovedRef.current = false;
+    dragStartDocumentRef.current = document;
     setDragging({ startX: point.x, startY: point.y, nodes: Object.fromEntries(selectedNodes.map((item) => [item.id, { x: item.x, y: item.y }])) });
     canvasRef.current?.setPointerCapture(event.pointerId);
   }
@@ -1028,6 +1033,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     }
     if (event && canvasRef.current?.hasPointerCapture(event.pointerId)) canvasRef.current.releasePointerCapture(event.pointerId);
     setDragging(null);
+    dragStartDocumentRef.current = null;
+    nodeDragMovedRef.current = false;
     setPanning(null);
     if (marquee) {
       const moved = Math.hypot(marquee.currentX - marquee.startX, marquee.currentY - marquee.startY) > 3;
@@ -1053,19 +1060,30 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   }
 
   function moveDrag(event: { clientX: number; clientY: number }) {
-    if (!dragging || !canvasRef.current) return;
+    if (!dragging || !canvasRef.current || !document) return;
     const point = canvasPoint(event);
     const dx = point.x - dragging.startX;
     const dy = point.y - dragging.startY;
-    if (Math.hypot(dx, dy) > 3) nodeDragMovedRef.current = true;
-    setDocument((current) => current ? {
-      ...current,
-      nodes: current.nodes.map((node) => {
+    if (Math.hypot(dx, dy) <= 3) return;
+
+    if (!nodeDragMovedRef.current) {
+      nodeDragMovedRef.current = true;
+      // 拖拽只记录一次起点快照。移动过程中的每一帧不进入撤销栈。
+      const startDocument = dragStartDocumentRef.current;
+      if (startDocument) historyPastRef.current = [...historyPastRef.current.slice(-39), startDocument];
+      historyFutureRef.current = [];
+    }
+
+    const nextDocument = {
+      ...document,
+      nodes: document.nodes.map((node) => {
         const origin = dragging.nodes[node.id];
-        // 世界坐标不设置边界，节点可以自由移动到画布任意方向。
+        // 世界坐标不设置边界。节点可以自由移动到画布任意方向。
         return origin ? { ...node, x: origin.x + dx, y: origin.y + dy } : node;
       }),
-    } : current);
+    };
+    draggedDocumentsRef.current.add(nextDocument);
+    setDocument(nextDocument);
   }
 
   function connectionPath(nodeId: string, portId: string, targetX: number, targetY: number) {
