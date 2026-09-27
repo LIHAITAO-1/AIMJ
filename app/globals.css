@@ -907,3 +907,22 @@ select {
 .auto-canvas-page .canvas-agent-compose textarea:focus { border-color: rgba(66, 217, 232, .72); box-shadow: 0 0 0 3px rgba(66, 217, 232, .1); }
 .auto-canvas-page .canvas-agent-compose button { color: #061216; background: linear-gradient(135deg, #42d9e8, #62baff); }
 .auto-canvas-page :focus-visible { outline: 2px solid rgba(66, 217, 232, .8); outline-offset: 2px; }
+
+.auto-canvas-page .canvas-generator-settings {
+  border-top-color: rgba(112, 151, 177, .22);
+  background: linear-gradient(180deg, #101720, #0c121a);
+}
+.auto-canvas-page .canvas-generator-settings label { color: #91a5b6; }
+.auto-canvas-page .canvas-generator-settings select,
+.auto-canvas-page .canvas-generator-settings input {
+  border-color: rgba(112, 151, 177, .3);
+  color: #dceaf4;
+  background-color: #0a1119;
+  color-scheme: dark;
+}
+.auto-canvas-page .canvas-generator-settings select:focus,
+.auto-canvas-page .canvas-generator-settings input:focus {
+  border-color: rgba(66, 217, 232, .8);
+  box-shadow: 0 0 0 2px rgba(66, 217, 232, .12);
+}
+.auto-canvas-page .canvas-generator-settings option { color: #dceaf4; background: #0d151e; }
