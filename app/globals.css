@@ -928,7 +928,7 @@ select {
 .auto-canvas-page .canvas-generator-settings option { color: #dceaf4; background: #0d151e; }
 
 
-.auto-canvas-page .canvas-context-menu-rich { overflow: visible; }
+.auto-canvas-page .canvas-context-menu-rich { overflow: visible; transform: none; max-height: calc(100vh - 16px); }
 .auto-canvas-page .canvas-context-submenu { position: relative; }
 .auto-canvas-page .canvas-context-submenu-trigger {
   display: flex;
@@ -976,4 +976,21 @@ select {
 .auto-canvas-page .canvas-context-menu-rich.opens-left .canvas-context-submenu-panel::before {
   right: auto;
   left: 100%;
+}
+
+@media (max-width: 520px) {
+  .auto-canvas-page .canvas-context-menu-rich { width: min(236px, calc(100vw - 16px)); }
+  .auto-canvas-page .canvas-context-menu-rich .canvas-context-submenu-panel,
+  .auto-canvas-page .canvas-context-menu-rich.opens-left .canvas-context-submenu-panel {
+    position: fixed;
+    top: auto;
+    right: 8px;
+    bottom: 8px;
+    left: 8px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    max-height: min(48vh, 360px);
+    overflow-y: auto;
+  }
 }
