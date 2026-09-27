@@ -466,14 +466,24 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
 
   useEffect(() => {
     const handleModifiedWheel = (event: WheelEvent) => {
-      if (!event.altKey && !event.ctrlKey && !event.metaKey) return;
+      const stage = canvasRef.current;
+      const isOverCanvas = Boolean(stage && stage.contains(event.target as Node));
+      const hasModifier = event.altKey || event.ctrlKey || event.metaKey;
 
-// 按住修饰键滚轮时阻止浏览器缩放页面;指针位于画布上时只缩放画布。
+      if (!hasModifier) {
+        if (!isOverCanvas) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+      // 普通滚轮平移画布。按住修饰键时阻止浏览器页面缩放并仅缩放画布。
+        setPan((current) => ({ x: current.x - event.deltaX, y: current.y - event.deltaY }));
+        return;
+      }
+
+      // 按住修饰键时阻止浏览器页面缩放并仅在画布内缩放画布。
       event.preventDefault();
       event.stopPropagation();
-
-      const stage = canvasRef.current;
-      if (!stage || !stage.contains(event.target as Node)) return;
+      if (!stage || !isOverCanvas) return;
 
       const rect = stage.getBoundingClientRect();
       const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
