@@ -108,6 +108,22 @@ function setNodeWidget(prompt: Record<string, AnyRecord>, nodeId: string, name: 
 }
 
 // 使用流式转发处理大视频，避免服务端将整个文件载入内存。
+// 如果 ComfyUI 返回了 node_errors，即使有 prompt_id 也不能视为任务成功入队。
+export function comfyPromptSubmissionError(data: AnyRecord, httpStatus: number): string | null {
+  const promptId = typeof data.prompt_id === "string" ? data.prompt_id.trim() : "";
+  const rawNodeErrors = data.node_errors;
+  const hasNodeErrors = Boolean(rawNodeErrors && typeof rawNodeErrors === "object" && Object.keys(rawNodeErrors as object).length > 0);
+  if (httpStatus >= 200 && httpStatus < 300 && promptId && !hasNodeErrors && !data.error) return null;
+
+  const formatDetail = (value: unknown) => {
+    if (typeof value === "string") return value;
+    if (value && typeof value === "object") return JSON.stringify(value);
+    return "";
+  };
+  const detail = formatDetail(rawNodeErrors) || formatDetail(data.error) || formatDetail(data.message);
+  return (detail || `FlashVSR \u4efb\u52a1\u63d0\u4ea4\u5931\u8d25\uff08HTTP ${httpStatus}\uff0c\u672a\u8fd4\u56de\u6709\u6548\u4efb\u52a1 ID\uff09`).slice(0, 1400);
+}
+
 export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint8Array>; contentType: string; mode: FlashVSRMode; scale: FlashVSRScale }): Promise<{ taskToken: string; promptId: string }> {
   if (!/^multipart\/form-data;\s*boundary=/i.test(options.contentType)) throw new Error("\u8bf7\u4ee5\u89c6\u9891\u8868\u5355\u683c\u5f0f\u4e0a\u4f20\u6587\u4ef6");
   const base = comfyBase();
@@ -135,11 +151,9 @@ export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint
     body: JSON.stringify({ prompt, client_id: randomUUID() }),
   }, 60_000);
   const submitted = await responseJson(response);
-  const promptId = typeof submitted.prompt_id === "string" ? submitted.prompt_id : "";
-  if (!response.ok || !promptId) {
-    const nodeErrors = submitted.node_errors && typeof submitted.node_errors === "object" ? JSON.stringify(submitted.node_errors) : "";
-    throw new Error(String(submitted.error || submitted.message || nodeErrors || `FlashVSR \u4efb\u52a1\u63d0\u4ea4\u5931\u8d25\uff08HTTP ${response.status}\uff09`).slice(0, 1400));
-  }
+  const promptId = typeof submitted.prompt_id === "string" ? submitted.prompt_id.trim() : "";
+  const submitError = comfyPromptSubmissionError(submitted, response.status);
+  if (!response.ok || !promptId || submitError) throw new Error(submitError || `FlashVSR \u4efb\u52a1\u63d0\u4ea4\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
   const taskToken: TaskClaims = { kind: "task", promptId, expiresAt: Date.now() + TOKEN_TTL_MS };
   return { promptId, taskToken: signToken(taskToken) };
 }
@@ -166,7 +180,12 @@ export async function queryFlashVSR(taskToken: string): Promise<FlashVSRResult> 
   const task = verifyTask(taskToken);
   const response = await fetchWithTimeout(new URL(`history/${encodeURIComponent(task.promptId)}`, comfyBase()), {});
   const data = await responseJson(response);
-  if (!response.ok) return { status: "failed", error: `\u67e5\u8be2 FlashVSR \u72b6\u6001\u5931\u8d25\uff08HTTP ${response.status}\uff09` };
+  if (!response.ok) {
+    const error = response.status === 404
+      ? "ComfyUI \u672a\u627e\u5230\u8be5\u4efb\u52a1\u8bb0\u5f55\uff1b\u53ef\u80fd\u4efb\u52a1\u6ca1\u6709\u6210\u529f\u5165\u961f\u3001\u8fde\u63a5\u4e86\u4e0d\u540c\u7684 ComfyUI \u5b9e\u4f8b\uff0c\u6216\u670d\u52a1\u91cd\u542f\u540e\u5386\u53f2\u8bb0\u5f55\u5df2\u6e05\u7406\u3002\u8bf7\u91cd\u65b0\u63d0\u4ea4\u5e76\u7559\u610f\u8282\u70b9\u6821\u9a8c\u9519\u8bef\u3002"
+      : `\u67e5\u8be2 FlashVSR \u72b6\u6001\u5931\u8d25\uff08HTTP ${response.status}\uff09`;
+    return { status: "failed", error };
+  }
   const job = data[task.promptId] && typeof data[task.promptId] === "object" ? data[task.promptId] as AnyRecord : null;
   if (!job) return { status: "processing" };
   const status = job.status && typeof job.status === "object" ? job.status as AnyRecord : {};

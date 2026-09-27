@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { workflowGraphToPrompt } from "@/lib/flashvsr";
+import { comfyPromptSubmissionError, workflowGraphToPrompt } from "@/lib/flashvsr";
 
 const widget = (name: string) => ({ name });
 
@@ -41,5 +41,19 @@ describe("FlashVSR ComfyUI workflow conversion", () => {
 
   it("rejects a graph without the FlashVSR input and output nodes", () => {
     expect(() => workflowGraphToPrompt({ nodes: [], links: [] })).toThrow(/\u7ed3\u6784/);
+  });
+});
+
+
+describe("FlashVSR submission validation", () => {
+  // 即使存在 prompt_id，只要 node_errors 非空也应立即报出节点校验错误。
+  it("does not accept a prompt with node validation errors", () => {
+    const error = comfyPromptSubmissionError({ prompt_id: "task-1", node_errors: { "196": { errors: ["missing node"] } } }, 200);
+    expect(error).toContain("missing node");
+  });
+
+  it("accepts a valid queued prompt and reports missing task IDs", () => {
+    expect(comfyPromptSubmissionError({ prompt_id: "task-1", node_errors: {} }, 200)).toBeNull();
+    expect(comfyPromptSubmissionError({ error: "rejected" }, 400)).toContain("rejected");
   });
 });
