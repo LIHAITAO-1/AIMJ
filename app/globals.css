@@ -1185,3 +1185,22 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
   opacity: .48;
   cursor: not-allowed;
 }
+
+
+.auto-canvas-page select {
+  color-scheme: dark;
+  accent-color: #42d9e8;
+}
+.auto-canvas-page select option {
+  color: #dceaf4;
+  background-color: #0d151e;
+}
+.auto-canvas-page select option:checked,
+.auto-canvas-page select option:focus {
+  color: #effeff;
+  background: #16434f linear-gradient(0deg, #16434f, #16434f);
+}
+.auto-canvas-page select option:hover {
+  color: #f2feff;
+  background: #173744 linear-gradient(0deg, #173744, #173744);
+}
