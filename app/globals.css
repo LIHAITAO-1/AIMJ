@@ -1050,7 +1050,12 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 }
 
 /* 工具中心与 FlashVSR 超分界面 */
+/* 工具页直接占满可用区域，窄屏时改用响应式卡片列数避免横向裁切。 */
 .auto-tools-view { min-height: 100%; }
+.auto-content.auto-tools-view { min-width: 0; }
+@media (max-width: 1100px) { .auto-tools-view .auto-tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .auto-tools-view .auto-tool-grid { grid-template-columns: minmax(0, 1fr); } }
+
 .auto-tools-heading { margin-bottom: 26px; }
 .auto-tools-heading h2 { margin: 7px 0 0; color: #183f5a; font-size: 25px; font-weight: 700; }
 .auto-tools-heading p { margin: 8px 0 0; color: #8499a5; font-size: 13px; }

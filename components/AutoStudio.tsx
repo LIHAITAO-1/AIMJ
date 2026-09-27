@@ -4604,7 +4604,8 @@ export default function AutoStudio() {
       />
 
       <main className="auto-main">
-        <header className="auto-topbar">
+        {/* 工具页自带标题栏，隐藏项目级标题，避免工具内容被重复标题挤到下方。 */}
+        {tab !== "tools" && <header className="auto-topbar">
           <div>
             <div className="auto-breadcrumb">
               项目 / {tab === "script" ? "剧本编辑" : title || "未命名剧本"}
@@ -4815,7 +4816,7 @@ export default function AutoStudio() {
               )}
             </div>
           ) : null}
-        </header>
+        </header>}
 
         {tab === "script" && (
           <section className="auto-content auto-script-view">

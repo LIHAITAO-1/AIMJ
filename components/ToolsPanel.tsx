@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, ExternalLink, Film, Gauge, Sparkles, Upload, WandSparkles } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ExternalLink, Film, Gauge, Sparkles, Upload, WandSparkles } from "lucide-react";
 
 // 在工具页配置 FlashVSR，实际视频推理由服务端的 5090 工作流执行。
-const FLASHVSR_PANEL_URL = "https://u850096-7871533b68f5.bjb2.seetacloud.com:8443/";
+const FLASHVSR_PANEL_URL = "https://uu850096-7871533b68f5.bjb2.seetacloud.com:8443/";
 const c = {
   back: "\u8fd4\u56de\u5de5\u5177", eyebrow: "VIDEO ENHANCEMENT / FLASHVSR",
   title: "FlashVSR \u89c6\u9891\u8d85\u5206", intro: "\u5c06\u4f4e\u6e05\u89c6\u9891\u653e\u5927\u5e76\u589e\u5f3a\u7ec6\u8282\u3002\u6a21\u5f0f\u4e0e\u500d\u7387\u4e3a 5090 \u5de5\u4f5c\u6d41\u652f\u6301\u7684\u9009\u9879\u3002",
@@ -139,11 +139,12 @@ export default function ToolsPanel() {
     </section>
   );
 
+  // 卡片用外向箭头提示可点击入口，避免问号让用户误以为是帮助按钮。
   return <section className="auto-content auto-tools-view">
     <div className="auto-tools-heading"><span className="auto-eyebrow">{c.hubEyebrow}</span><h2>{c.hubTitle}</h2><p>{c.hubIntro}</p></div>
     <div className="auto-tool-grid">
-      <button type="button" className="auto-tool-card" onClick={() => setView("flashvsr")}><span className="auto-tool-icon flash"><Sparkles size={23} /></span><span className="auto-tool-card-title">{c.upscaleTitle}</span><span className="auto-tool-card-desc">{c.upscaleDesc}</span><span className="auto-tool-card-foot">{c.videoProcessing}<span>?</span></span></button>
-      <a className="auto-tool-card" href="/h3"><span className="auto-tool-icon h3">H3</span><span className="auto-tool-card-title">{c.h3Title}</span><span className="auto-tool-card-desc">{c.h3Desc}</span><span className="auto-tool-card-foot">{c.openStudio}<span>?</span></span></a>
+      <button type="button" className="auto-tool-card" onClick={() => setView("flashvsr")}><span className="auto-tool-icon flash"><Sparkles size={23} /></span><span className="auto-tool-card-title">{c.upscaleTitle}</span><span className="auto-tool-card-desc">{c.upscaleDesc}</span><span className="auto-tool-card-foot">{c.videoProcessing}<ArrowUpRight size={16} aria-hidden="true" /></span></button>
+      <a className="auto-tool-card" href="/h3"><span className="auto-tool-icon h3">H3</span><span className="auto-tool-card-title">{c.h3Title}</span><span className="auto-tool-card-desc">{c.h3Desc}</span><span className="auto-tool-card-foot">{c.openStudio}<ArrowUpRight size={16} aria-hidden="true" /></span></a>
     </div>
   </section>;
 }
