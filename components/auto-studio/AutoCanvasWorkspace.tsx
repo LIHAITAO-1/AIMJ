@@ -54,6 +54,49 @@ function makeResultNode(shot: AutoCanvasShot, index: number): CanvasNode {
   return { id: resultNodeId(shot.id), kind: "output", title: `镜头${shot.number}结果`, x: 1500, y: 205 + index * 220, url: shot.videoUrl, shotId: shot.id };
 }
 
+function sceneLayoutBounds(node: CanvasNode) {
+  const height = node.height || (node.kind === "image-generate" ? (node.url ? 330 : 210) : node.kind === "video-generate" ? 240 : node.kind === "audio-generate" ? 190 : node.kind === "image" || node.kind === "video" || node.kind === "output" ? (node.url ? 190 : 150) : 150);
+  return { left: node.x, top: node.y, right: node.x + (node.width || 220), bottom: node.y + height };
+}
+
+function separateSceneShotNodes(nodes: CanvasNode[], forceLayout = false): CanvasNode[] {
+  const sceneShots = nodes.filter((node) => node.id.startsWith("scene-shot-"));
+  if (!sceneShots.length) return nodes;
+
+  const otherNodes = nodes.filter((node) => !node.id.startsWith("scene-shot-"));
+  const hasOverlap = sceneShots.some((node) => {
+    const bounds = sceneLayoutBounds(node);
+    return [...otherNodes, ...sceneShots.filter((other) => other.id !== node.id)].some((other) => {
+      const otherBounds = sceneLayoutBounds(other);
+      return bounds.left < otherBounds.right && bounds.right > otherBounds.left && bounds.top < otherBounds.bottom && bounds.bottom > otherBounds.top;
+    });
+  });
+  if (!forceLayout && !hasOverlap) return nodes;
+
+  const placed = [...otherNodes];
+  const positions = new Map<string, { x: number; y: number }>();
+  sceneShots.slice().sort((left, right) => left.y - right.y || left.id.localeCompare(right.id)).forEach((node, index) => {
+    const x = 300;
+    let y = 560 + index * 190;
+    let colliding: CanvasNode[];
+    do {
+      const bounds = sceneLayoutBounds({ ...node, x, y });
+      colliding = placed.filter((other) => {
+        const otherBounds = sceneLayoutBounds(other);
+        return bounds.left < otherBounds.right + 32 && bounds.right + 32 > otherBounds.left && bounds.top < otherBounds.bottom + 32 && bounds.bottom + 32 > otherBounds.top;
+      });
+      if (colliding.length) y = Math.max(y + 190, ...colliding.map((other) => sceneLayoutBounds(other).bottom + 32));
+    } while (colliding.length);
+    positions.set(node.id, { x, y });
+    placed.push({ ...node, x, y });
+  });
+
+  return nodes.map((node) => {
+    const position = positions.get(node.id);
+    return position ? { ...node, ...position } : node;
+  });
+}
+
 function makeDocument(mode: CanvasMode, shot: AutoCanvasShot, scene: Scene | undefined, characters: Character[], relatedShots: AutoCanvasShot[]): CanvasDocument {
   const base = shotPrompt(shot);
   const resultShots = (mode === "scene" ? relatedShots : [shot]).slice().sort((left, right) => left.number - right.number);
@@ -65,13 +108,14 @@ function makeDocument(mode: CanvasMode, shot: AutoCanvasShot, scene: Scene | und
     { id: "generate-video", kind: "video-generate", title: "首尾帧生成视频", x: 800, y: 205, text: base, shotId: shot.id, toolMode: "first-last", generationMode: "first-last", generationParameters: { ...defaultCanvasGenerationParameters("first-last"), duration: Math.min(15, Math.max(4, shot.duration || 5)) } },
   ];
   characters.forEach((character, index) => nodes.push({ id: `source-character-${character.id}`, kind: "image", title: character.name, x: 40, y: 560 + index * 170, url: character.image || character.referenceImage, shotId: shot.id, toolMode: "character-reference" }));
-  if (mode === "scene") relatedShots.filter((item) => item.id !== shot.id).forEach((item, index) => nodes.push({ id: `scene-shot-${item.id}`, kind: "text", title: `场景镜头 ${item.number}`, x: 40, y: 760 + (index % 4) * 150, text: item.story || item.prompt, shotId: item.id }));
+  if (mode === "scene") relatedShots.filter((item) => item.id !== shot.id).forEach((item, index) => nodes.push({ id: `scene-shot-${item.id}`, kind: "text", title: `场景镜头 ${item.number}`, x: 300, y: 560 + index * 190, text: item.story || item.prompt, shotId: item.id }));
   resultShots.forEach((item, index) => nodes.push(makeResultNode(item, index)));
+  const layoutNodes = mode === "scene" ? separateSceneShotNodes(nodes, true) : nodes;
   return {
     version: 1,
     mode,
     scopeId: mode === "scene" ? shot.sceneId : shot.id,
-    nodes,
+    nodes: layoutNodes,
     edges: [
       { id: "edge-start-prompt", source: "source-shot", target: "generate-start", sourcePort: "output", targetPort: "prompt" },
       { id: "edge-end-prompt", source: "source-shot", target: "generate-end", sourcePort: "output", targetPort: "prompt" },
@@ -122,7 +166,8 @@ function normalizeStoredCanvasDocument(stored: CanvasDocument, resultShots: Auto
     if (!source || !target || !canvasNodePort(source, sourcePort, "output") || !canvasNodePort(target, normalizedTargetPort, "input")) return null;
     return { ...edge, sourcePort, targetPort: normalizedTargetPort, channel: "data" as const };
   }).filter((edge): edge is NonNullable<typeof edge> => Boolean(edge));
-  return { ...stored, nodes: normalizedNodes, edges };
+  const layoutNodes = stored.mode === "scene" ? separateSceneShotNodes(normalizedNodes) : normalizedNodes;
+  return { ...stored, nodes: layoutNodes, edges };
 }
 
 export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWorkspaceKey, initialShotId, initialMode }: { projectId: string; workspaceKey: string; initialShotId: string; initialMode: CanvasMode }) {
