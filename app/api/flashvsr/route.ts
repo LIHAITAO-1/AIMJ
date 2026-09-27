@@ -1,14 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireSignedInMember } from "@/lib/server/access";
 import { submitFlashVSR, type FlashVSRMode, type FlashVSRScale } from "@/lib/flashvsr";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// 仅允许已登录会员提交，并将上传请求体流式转发到 5090。
+// 暂时开放访客免登录提交；正式运营前再统一加入身份验证与限流。
 export async function POST(request: NextRequest) {
-  const member = await requireSignedInMember();
-  if (member instanceof NextResponse) return member;
   if (request.headers.get("sec-fetch-site") === "cross-site") return NextResponse.json({ ok: false, error: "Invalid request origin" }, { status: 403 });
   const mode = request.nextUrl.searchParams.get("mode");
   const scaleValue = Number(request.nextUrl.searchParams.get("scale"));
@@ -20,7 +17,7 @@ export async function POST(request: NextRequest) {
   const contentLength = Number(request.headers.get("content-length") || 0);
   if (contentLength > maxBytes) return NextResponse.json({ ok: false, error: `Video exceeds the upload limit (${Math.floor(maxBytes / 1024 / 1024)} MB)` }, { status: 413 });
   try {
-    const result = await submitFlashVSR({ requestBody: request.body, contentType, mode: mode as FlashVSRMode, scale: scaleValue as FlashVSRScale, userId: member.id });
+    const result = await submitFlashVSR({ requestBody: request.body, contentType, mode: mode as FlashVSRMode, scale: scaleValue as FlashVSRScale });
     return NextResponse.json({ ok: true, status: "processing", taskToken: result.taskToken });
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 1400) : "FlashVSR submission failed";

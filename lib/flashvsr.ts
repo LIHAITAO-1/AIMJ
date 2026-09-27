@@ -6,8 +6,8 @@ type AnyRecord = Record<string, any>;
 type GraphNode = { id: number | string; type: string; mode?: number; inputs?: Array<{ name: string; link?: number | null; widget?: { name?: string } }>; widgets_values?: unknown[] | Record<string, unknown> };
 type WorkflowGraph = { nodes?: GraphNode[]; links?: Array<[number, number | string, number, number | string, number, string]> };
 type OutputFile = { filename: string; subfolder: string; type: "output" | "temp" };
-type TaskClaims = { kind: "task"; userId: string; promptId: string; expiresAt: number };
-type FileClaims = { kind: "file"; userId: string; file: OutputFile; expiresAt: number };
+type TaskClaims = { kind: "task"; promptId: string; expiresAt: number };
+type FileClaims = { kind: "file"; file: OutputFile; expiresAt: number };
 
 const DEFAULT_COMFY_URL = "https://u850096-7871533b68f5.bjb2.seetacloud.com:8443";
 const DEFAULT_WORKFLOW_PATH = "workflows/M\u9ad8\u6e05\u653e\u5927\u53bb\u6c34\u5370/M15-FlashVSR\u89c6\u9891\u8d85\u5206.json";
@@ -18,12 +18,12 @@ function secret(): string {
   if (!value && process.env.NODE_ENV === "production") throw new Error("AUTH_SECRET must be configured for FlashVSR task tokens");
   return value || "aimj-dev-secret-change-me";
 }
-// 任务令牌绑定登录账号，避免跨账号查看任务或输出文件。
+// 任务令牌使用服务端签名，允许访客免登录查询自己持有的任务。
 function signToken<T extends object>(claims: T): string {
   const body = Buffer.from(JSON.stringify(claims)).toString("base64url");
   return `${body}.${createHmac("sha256", secret()).update(body).digest("base64url")}`;
 }
-function verifyToken<T extends TaskClaims | FileClaims>(token: string, userId: string, kind: T["kind"]): T {
+function verifyToken<T extends TaskClaims | FileClaims>(token: string, kind: T["kind"]): T {
   const [body, signature] = token.split(".");
   if (!body || !signature) throw new Error("\u4efb\u52a1\u4ee4\u724c\u65e0\u6548\uff0c\u8bf7\u91cd\u65b0\u63d0\u4ea4\u3002");
   const expected = createHmac("sha256", secret()).update(body).digest();
@@ -31,7 +31,7 @@ function verifyToken<T extends TaskClaims | FileClaims>(token: string, userId: s
   if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) throw new Error("\u4efb\u52a1\u4ee4\u724c\u65e0\u6548\u3002");
   let claims: T;
   try { claims = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as T; } catch { throw new Error("\u4efb\u52a1\u4ee4\u724c\u65e0\u6548\u3002"); }
-  if (claims.userId !== userId || claims.expiresAt <= Date.now() || claims.kind !== kind) throw new Error("\u4efb\u52a1\u4ee4\u724c\u5df2\u8fc7\u671f\u6216\u4e0d\u5c5e\u4e8e\u5f53\u524d\u8d26\u53f7\u3002");
+  if (claims.expiresAt <= Date.now() || claims.kind !== kind) throw new Error("\u4efb\u52a1\u4ee4\u724c\u5df2\u8fc7\u671f\u6216\u7c7b\u578b\u65e0\u6548\u3002");
   return claims;
 }
 function comfyBase(): URL {
@@ -108,7 +108,7 @@ function setNodeWidget(prompt: Record<string, AnyRecord>, nodeId: string, name: 
 }
 
 // 使用流式转发处理大视频，避免服务端将整个文件载入内存。
-export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint8Array>; contentType: string; mode: FlashVSRMode; scale: FlashVSRScale; userId: string }): Promise<{ taskToken: string; promptId: string }> {
+export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint8Array>; contentType: string; mode: FlashVSRMode; scale: FlashVSRScale }): Promise<{ taskToken: string; promptId: string }> {
   if (!/^multipart\/form-data;\s*boundary=/i.test(options.contentType)) throw new Error("\u8bf7\u4ee5\u89c6\u9891\u8868\u5355\u683c\u5f0f\u4e0a\u4f20\u6587\u4ef6");
   const base = comfyBase();
   const prompt = workflowGraphToPrompt(await loadWorkflow());
@@ -140,14 +140,14 @@ export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint
     const nodeErrors = submitted.node_errors && typeof submitted.node_errors === "object" ? JSON.stringify(submitted.node_errors) : "";
     throw new Error(String(submitted.error || submitted.message || nodeErrors || `FlashVSR \u4efb\u52a1\u63d0\u4ea4\u5931\u8d25\uff08HTTP ${response.status}\uff09`).slice(0, 1400));
   }
-  const taskToken: TaskClaims = { kind: "task", userId: options.userId, promptId, expiresAt: Date.now() + TOKEN_TTL_MS };
+  const taskToken: TaskClaims = { kind: "task", promptId, expiresAt: Date.now() + TOKEN_TTL_MS };
   return { promptId, taskToken: signToken(taskToken) };
 }
 
-function verifyTask(token: string, userId: string): TaskClaims { return verifyToken<TaskClaims>(token, userId, "task"); }
-function verifyFile(token: string, userId: string): FileClaims { return verifyToken<FileClaims>(token, userId, "file"); }
-export async function cancelFlashVSR(taskToken: string, userId: string): Promise<void> {
-  const task = verifyTask(taskToken, userId);
+function verifyTask(token: string): TaskClaims { return verifyToken<TaskClaims>(token, "task"); }
+function verifyFile(token: string): FileClaims { return verifyToken<FileClaims>(token, "file"); }
+export async function cancelFlashVSR(taskToken: string): Promise<void> {
+  const task = verifyTask(taskToken);
   const response = await fetchWithTimeout(new URL("interrupt", comfyBase()), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt_id: task.promptId }) });
   if (!response.ok) throw new Error(`\u53d6\u6d88 FlashVSR \u4efb\u52a1\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
 }
@@ -162,8 +162,8 @@ function outputFile(job: AnyRecord): OutputFile | null {
 }
 export type FlashVSRResult = { status: "processing" | "ready" | "failed"; error?: string; fileUrl?: string };
 // 按任务 ID 轮询结果，不读取或返回服务器其他任务。
-export async function queryFlashVSR(taskToken: string, userId: string): Promise<FlashVSRResult> {
-  const task = verifyTask(taskToken, userId);
+export async function queryFlashVSR(taskToken: string): Promise<FlashVSRResult> {
+  const task = verifyTask(taskToken);
   const response = await fetchWithTimeout(new URL(`history/${encodeURIComponent(task.promptId)}`, comfyBase()), {});
   const data = await responseJson(response);
   if (!response.ok) return { status: "failed", error: `\u67e5\u8be2 FlashVSR \u72b6\u6001\u5931\u8d25\uff08HTTP ${response.status}\uff09` };
@@ -174,15 +174,15 @@ export async function queryFlashVSR(taskToken: string, userId: string): Promise<
   if (statusText === "error" || statusText === "interrupted") return { status: "failed", error: JSON.stringify(status.messages || job.messages || statusText).slice(0, 1000) };
   const file = outputFile(job);
   if (file) {
-    const fileToken: FileClaims = { kind: "file", userId, file, expiresAt: Date.now() + TOKEN_TTL_MS };
+    const fileToken: FileClaims = { kind: "file", file, expiresAt: Date.now() + TOKEN_TTL_MS };
     return { status: "ready", fileUrl: `/api/flashvsr/file?token=${encodeURIComponent(signToken(fileToken))}` };
   }
   if (status.completed === true || statusText === "success") return { status: "failed", error: "FlashVSR \u5df2\u7ed3\u675f\uff0c\u4f46\u6ca1\u6709\u8fd4\u56de\u89c6\u9891\u7ed3\u679c" };
   return { status: "processing" };
 }
-// 仅根据有签名的文件令牌代理输出，浏览器无需直连 ComfyUI。
-export async function fetchFlashVSRFile(token: string, userId: string): Promise<Response> {
-  const { file } = verifyFile(token, userId);
+// 仅依据有签名的文件令牌代理输出，浏览器不需要直连 ComfyUI。
+export async function fetchFlashVSRFile(token: string): Promise<Response> {
+  const { file } = verifyFile(token);
   const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder, type: file.type });
   return fetchWithTimeout(new URL(`view?${query.toString()}`, comfyBase()), {}, 10 * 60 * 1000);
 }
