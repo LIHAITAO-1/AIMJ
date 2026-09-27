@@ -928,7 +928,19 @@ select {
 .auto-canvas-page .canvas-generator-settings option { color: #dceaf4; background: #0d151e; }
 
 
-.auto-canvas-page .canvas-context-menu-rich { overflow: visible; transform: none; max-height: calc(100vh - 16px); }
+.auto-canvas-page .canvas-context-menu-rich {
+  width: 190px;
+  overflow: visible;
+  transform: none;
+  max-height: calc(100vh - 16px);
+  border-color: rgba(66, 217, 232, .3);
+  border-radius: 9px;
+  background: linear-gradient(155deg, #141e29, #0b1119);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, .58), 0 0 20px rgba(66, 217, 232, .08);
+}
+.auto-canvas-page .canvas-context-menu-rich > strong { color: #69dbe8; font-size: 11px; }
+.auto-canvas-page .canvas-context-menu-rich button:hover,
+.auto-canvas-page .canvas-context-menu-rich button:focus-visible { color: #eaffff; background: rgba(66, 217, 232, .14); }
 .auto-canvas-page .canvas-context-submenu { position: relative; }
 .auto-canvas-page .canvas-context-submenu-trigger {
   display: flex;
@@ -979,7 +991,7 @@ select {
 }
 
 @media (max-width: 520px) {
-  .auto-canvas-page .canvas-context-menu-rich { width: min(236px, calc(100vw - 16px)); }
+  .auto-canvas-page .canvas-context-menu-rich { width: min(190px, calc(100vw - 16px)); }
   .auto-canvas-page .canvas-context-menu-rich .canvas-context-submenu-panel,
   .auto-canvas-page .canvas-context-menu-rich.opens-left .canvas-context-submenu-panel {
     position: fixed;
