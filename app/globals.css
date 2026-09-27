@@ -957,9 +957,8 @@ select {
   top: -7px;
   left: 100%;
   display: none;
-  width: max-content;
-  min-width: 178px;
-  max-width: min(260px, calc(100vw - 280px));
+  width: 127px;
+  box-sizing: border-box;
   gap: 3px;
   padding: 8px;
   border: 1px solid rgba(66, 217, 232, .3);
@@ -970,7 +969,7 @@ select {
 .auto-canvas-page .canvas-context-submenu:hover > .canvas-context-submenu-panel,
 .auto-canvas-page .canvas-context-submenu:focus-within > .canvas-context-submenu-panel,
 .auto-canvas-page .canvas-context-submenu.is-open > .canvas-context-submenu-panel { display: grid; }
-.auto-canvas-page .canvas-context-submenu-panel button { white-space: nowrap; }
+.auto-canvas-page .canvas-context-submenu-panel button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .auto-canvas-page .canvas-context-submenu-panel button:hover,
 .auto-canvas-page .canvas-context-submenu-panel button:focus-visible { color: #eaffff; background: rgba(66, 217, 232, .14); }
 
@@ -1000,7 +999,8 @@ select {
     right: 8px;
     bottom: 8px;
     left: 8px;
-    width: auto;
+    width: min(127px, calc(100vw - 16px));
+    box-sizing: border-box;
     min-width: 0;
     max-width: none;
     max-height: min(48vh, 360px);
