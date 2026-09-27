@@ -5,7 +5,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Box } from "lucide-react";
 import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
-import { normalizeProject, type Character, type Scene, type Shot, type StudioProject } from "@/lib/auto-studio/normalization";
+import { normalizeProject, type Character, type Prop, type Scene, type Shot, type StudioProject } from "@/lib/auto-studio/normalization";
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
 import { collectCanvasReferenceMedia, isReferenceVideoNode } from "@/lib/auto-studio/canvas-media";
 import { createId } from "@/lib/id";
@@ -54,52 +54,72 @@ function makeResultNode(shot: AutoCanvasShot, index: number): CanvasNode {
   return { id: resultNodeId(shot.id), kind: "output", title: `镜头${shot.number}结果`, x: 1500, y: 205 + index * 220, url: shot.videoUrl, shotId: shot.id };
 }
 
-function sceneLayoutBounds(node: CanvasNode) {
-  const height = node.height || (node.kind === "image-generate" ? (node.url ? 330 : 210) : node.kind === "video-generate" ? 240 : node.kind === "audio-generate" ? 190 : node.kind === "image" || node.kind === "video" || node.kind === "output" ? (node.url ? 190 : 150) : 150);
-  return { left: node.x, top: node.y, right: node.x + (node.width || 220), bottom: node.y + height };
+function sceneNodeId(shotId: string, role: string) {
+  return `scene-${role}-${shotId}`;
 }
 
-function separateSceneShotNodes(nodes: CanvasNode[], forceLayout = false): CanvasNode[] {
-  const sceneShots = nodes.filter((node) => node.id.startsWith("scene-shot-"));
-  if (!sceneShots.length) return nodes;
-
-  const otherNodes = nodes.filter((node) => !node.id.startsWith("scene-shot-"));
-  const hasOverlap = sceneShots.some((node) => {
-    const bounds = sceneLayoutBounds(node);
-    return [...otherNodes, ...sceneShots.filter((other) => other.id !== node.id)].some((other) => {
-      const otherBounds = sceneLayoutBounds(other);
-      return bounds.left < otherBounds.right && bounds.right > otherBounds.left && bounds.top < otherBounds.bottom && bounds.bottom > otherBounds.top;
-    });
-  });
-  if (!forceLayout && !hasOverlap) return nodes;
-
-  const placed = [...otherNodes];
-  const positions = new Map<string, { x: number; y: number }>();
-  sceneShots.slice().sort((left, right) => left.y - right.y || left.id.localeCompare(right.id)).forEach((node, index) => {
-    const x = 300;
-    let y = 560 + index * 190;
-    let colliding: CanvasNode[];
-    do {
-      const bounds = sceneLayoutBounds({ ...node, x, y });
-      colliding = placed.filter((other) => {
-        const otherBounds = sceneLayoutBounds(other);
-        return bounds.left < otherBounds.right + 32 && bounds.right + 32 > otherBounds.left && bounds.top < otherBounds.bottom + 32 && bounds.bottom + 32 > otherBounds.top;
-      });
-      if (colliding.length) y = Math.max(y + 190, ...colliding.map((other) => sceneLayoutBounds(other).bottom + 32));
-    } while (colliding.length);
-    positions.set(node.id, { x, y });
-    placed.push({ ...node, x, y });
-  });
-
-  return nodes.map((node) => {
-    const position = positions.get(node.id);
-    return position ? { ...node, ...position } : node;
-  });
+function makeSceneShotGroup(shot: AutoCanvasShot, index: number, firstY: number, characters: Character[], props: Prop[]) {
+  const y = firstY + index * 620;
+  const storyId = `scene-shot-${shot.id}`;
+  const startPromptId = sceneNodeId(shot.id, "start-prompt");
+  const endPromptId = sceneNodeId(shot.id, "end-prompt");
+  const videoPromptId = sceneNodeId(shot.id, "video-prompt");
+  const cameraId = sceneNodeId(shot.id, "camera");
+  const detailsId = sceneNodeId(shot.id, "details");
+  const subshotsId = sceneNodeId(shot.id, "subshots");
+  const startNodeId = sceneNodeId(shot.id, "generate-start");
+  const endNodeId = sceneNodeId(shot.id, "generate-end");
+  const videoNodeId = sceneNodeId(shot.id, "generate-video");
+  const resultId = resultNodeId(shot.id);
+  const base = shot.story || shot.prompt || shotPrompt(shot);
+  const characterNames = shot.characterIds.map((id) => characters.find((item) => item.id === id)?.name).filter(Boolean);
+  const propNames = shot.propIds.map((id) => props.find((item) => item.id === id)?.name).filter(Boolean);
+  const details = [`\u573a\u6b21\uff1a${shot.sceneNo}  ${shot.time}`, `\u65f6\u957f\uff1a${shot.duration}\u79d2`, `\u89d2\u8272\uff1a${characterNames.join("\u3001") || "\u672a\u6307\u5b9a"}`, `\u9053\u5177\uff1a${propNames.join("\u3001") || "\u672a\u6307\u5b9a"}`].join("\n");
+  const subshots = (shot.subshots || []).map((item) => [`${item.index}. ${item.startSec}s-${item.endSec}s ${item.shotType}`, item.camera, item.visual, item.action, item.dialogue, item.sfx].filter(Boolean).join("\n")).join("\n\n");
+  const dialogues = (shot.dialogueSegments || []).map((item) => `${item.startSec}s-${item.endSec}s ${item.characterName}: ${item.text}`).join("\n") || "\u65e0\u5bf9\u767d\u5185\u5bb9";
+  const nodes: CanvasNode[] = [
+    { id: storyId, kind: "text", title: `\u955c\u5934${shot.number} \u811a\u672c\u5185\u5bb9`, x: 40, y, text: base, shotId: shot.id },
+    { id: startPromptId, kind: "text", title: `\u955c\u5934${shot.number} \u9996\u5e27\u63d0\u793a\u8bcd`, x: 300, y, text: shot.startFramePrompt || base, shotId: shot.id },
+    { id: startNodeId, kind: "image-generate", title: `\u955c\u5934${shot.number} \u9996\u5e27\u56fe\u7247`, x: 560, y, url: shot.startFrameUrl, shotId: shot.id, frameType: "startFrame", toolMode: "text-to-image", generationMode: "text-to-image", generationParameters: defaultCanvasGenerationParameters("text-to-image") },
+    { id: endPromptId, kind: "text", title: `\u955c\u5934${shot.number} \u5c3e\u5e27\u63d0\u793a\u8bcd`, x: 300, y: y + 250, text: shot.endFramePrompt || base, shotId: shot.id },
+    { id: endNodeId, kind: "image-generate", title: `\u955c\u5934${shot.number} \u5c3e\u5e27\u56fe\u7247`, x: 560, y: y + 250, url: shot.endFrameUrl || shot.lastFrameUrl, shotId: shot.id, frameType: "endFrame", toolMode: "text-to-image", generationMode: "text-to-image", generationParameters: defaultCanvasGenerationParameters("text-to-image") },
+    { id: videoPromptId, kind: "text", title: `\u955c\u5934${shot.number} \u89c6\u9891\u63d0\u793a\u8bcd`, x: 820, y, text: shotPrompt(shot), shotId: shot.id },
+    { id: cameraId, kind: "text", title: `\u955c\u5934${shot.number} \u955c\u5934\u8bed\u8a00`, x: 820, y: y + 250, text: shot.camera || "", shotId: shot.id },
+    { id: detailsId, kind: "text", title: `\u955c\u5934${shot.number} \u62cd\u6444\u4fe1\u606f`, x: 40, y: y + 250, text: details, shotId: shot.id },
+    { id: subshotsId, kind: "text", title: `\u955c\u5934${shot.number} \u5b50\u955c\u5934\u5185\u5bb9`, x: 40, y: y + 440, text: subshots || "\u65e0\u5b50\u955c\u5934\u62c6\u89e3\u5185\u5bb9", shotId: shot.id },
+    { id: sceneNodeId(shot.id, "dialogues"), kind: "text", title: `\u955c\u5934${shot.number} \u53f0\u8bcd\u4e0e\u5bf9\u767d`, x: 820, y: y + 440, text: dialogues, shotId: shot.id },
+    { id: videoNodeId, kind: "video-generate", title: `\u955c\u5934${shot.number} \u751f\u6210\u89c6\u9891`, x: 1080, y: y + 125, text: shotPrompt(shot), shotId: shot.id, toolMode: "first-last", generationMode: "first-last", generationParameters: { ...defaultCanvasGenerationParameters("first-last"), duration: Math.min(15, Math.max(1, shot.duration || 5)) } },
+    { ...makeResultNode(shot, index), x: 1380, y: y + 125, id: resultId },
+  ];
+  const edges: CanvasDocument["edges"] = [
+    { id: `scene-edge-start-prompt-${shot.id}`, source: startPromptId, target: startNodeId, sourcePort: "output", targetPort: "prompt" },
+    { id: `scene-edge-end-prompt-${shot.id}`, source: endPromptId, target: endNodeId, sourcePort: "output", targetPort: "prompt" },
+    { id: `scene-edge-video-prompt-${shot.id}`, source: videoPromptId, target: videoNodeId, sourcePort: "output", targetPort: "prompt" },
+    { id: `scene-edge-start-video-${shot.id}`, source: startNodeId, target: videoNodeId, sourcePort: "output", targetPort: "start-frame" },
+    { id: `scene-edge-end-video-${shot.id}`, source: endNodeId, target: videoNodeId, sourcePort: "output", targetPort: "end-frame" },
+    { id: `scene-edge-result-${shot.id}`, source: videoNodeId, target: resultId, sourcePort: "output", targetPort: "input" },
+  ];
+  return { nodes, edges };
 }
 
-function makeDocument(mode: CanvasMode, shot: AutoCanvasShot, scene: Scene | undefined, characters: Character[], relatedShots: AutoCanvasShot[]): CanvasDocument {
+function makeSceneDocument(shot: AutoCanvasShot, scene: Scene | undefined, characters: Character[], props: Prop[], relatedShots: AutoCanvasShot[]): CanvasDocument {
+  const orderedShots = relatedShots.slice().sort((left, right) => left.number - right.number);
+  const firstY = 560 + characters.length * 190;
+  const nodes: CanvasNode[] = [
+    { id: "source-scene", kind: "image", title: scene?.name || "\u573a\u666f\u53c2\u8003", x: 40, y: 80, url: scene?.image, shotId: shot.id },
+    ...characters.map((character, index): CanvasNode => ({ id: `source-character-${character.id}`, kind: "image", title: character.name, x: 40, y: 280 + index * 190, url: character.image || character.referenceImage, shotId: shot.id, toolMode: "character-reference" })),
+  ];
+  const edges: CanvasDocument["edges"] = [];
+  orderedShots.forEach((item, index) => {
+    const group = makeSceneShotGroup(item, index, firstY, characters, props);
+    nodes.push(...group.nodes);
+    edges.push(...group.edges);
+  });
+  return { version: 1, mode: "scene", scopeId: shot.sceneId, nodes, edges, updatedAt: new Date().toISOString() };
+}
+
+function makeDocument(shot: AutoCanvasShot, scene: Scene | undefined, characters: Character[]): CanvasDocument {
   const base = shotPrompt(shot);
-  const resultShots = (mode === "scene" ? relatedShots : [shot]).slice().sort((left, right) => left.number - right.number);
   const nodes: CanvasNode[] = [
     { id: "source-shot", kind: "text", title: "文本提示词", x: 40, y: 80, text: base, shotId: shot.id },
     { id: "source-scene", kind: "image", title: scene?.name || "场景参考", x: 40, y: 330, url: scene?.image, shotId: shot.id },
@@ -108,14 +128,12 @@ function makeDocument(mode: CanvasMode, shot: AutoCanvasShot, scene: Scene | und
     { id: "generate-video", kind: "video-generate", title: "首尾帧生成视频", x: 800, y: 205, text: base, shotId: shot.id, toolMode: "first-last", generationMode: "first-last", generationParameters: { ...defaultCanvasGenerationParameters("first-last"), duration: Math.min(15, Math.max(4, shot.duration || 5)) } },
   ];
   characters.forEach((character, index) => nodes.push({ id: `source-character-${character.id}`, kind: "image", title: character.name, x: 40, y: 560 + index * 170, url: character.image || character.referenceImage, shotId: shot.id, toolMode: "character-reference" }));
-  if (mode === "scene") relatedShots.filter((item) => item.id !== shot.id).forEach((item, index) => nodes.push({ id: `scene-shot-${item.id}`, kind: "text", title: `场景镜头 ${item.number}`, x: 300, y: 560 + index * 190, text: item.story || item.prompt, shotId: item.id }));
-  resultShots.forEach((item, index) => nodes.push(makeResultNode(item, index)));
-  const layoutNodes = mode === "scene" ? separateSceneShotNodes(nodes, true) : nodes;
+  nodes.push(makeResultNode(shot, 0));
   return {
     version: 1,
-    mode,
-    scopeId: mode === "scene" ? shot.sceneId : shot.id,
-    nodes: layoutNodes,
+    mode: "shot",
+    scopeId: shot.id,
+    nodes,
     edges: [
       { id: "edge-start-prompt", source: "source-shot", target: "generate-start", sourcePort: "output", targetPort: "prompt" },
       { id: "edge-end-prompt", source: "source-shot", target: "generate-end", sourcePort: "output", targetPort: "prompt" },
@@ -132,11 +150,11 @@ function storageKey(projectId: string, mode: CanvasMode, scopeId: string) {
   return `aimj_auto_canvas:${projectId}:${mode}:${scopeId}`;
 }
 
-function normalizeStoredCanvasDocument(stored: CanvasDocument, resultShots: AutoCanvasShot[], targetShotId?: string): CanvasDocument {
+function normalizeStoredCanvasDocument(stored: CanvasDocument, resultShots: AutoCanvasShot[], targetShotId?: string, scene?: Scene, sceneCharacters: Character[] = [], sceneProps: Prop[] = []): CanvasDocument {
   const nodes = stored.nodes.map((node) => {
     if (node.kind === "image-generate" && !node.generationMode) return { ...node, generationMode: "text-to-image" as const, generationParameters: defaultCanvasGenerationParameters("text-to-image") };
     if (node.kind === "video-generate" && !node.generationMode) {
-      const mode: CanvasGenerationMode = node.toolMode === "reference-to-video" ? "reference-to-video" : node.title.includes("文生") ? "text-to-video" : "first-last";
+      const mode: CanvasGenerationMode = node.toolMode === "reference-to-video" ? "reference-to-video" : node.title.includes("\u6587\u751f") ? "text-to-video" : "first-last";
       return { ...node, generationMode: mode, generationParameters: defaultCanvasGenerationParameters(mode) };
     }
     if (node.kind === "audio-generate" && !node.generationMode) return { ...node, generationMode: (node.toolMode as CanvasGenerationMode) || "text-to-audio", generationParameters: defaultCanvasGenerationParameters((node.toolMode as CanvasGenerationMode) || "text-to-audio") };
@@ -148,17 +166,50 @@ function normalizeStoredCanvasDocument(stored: CanvasDocument, resultShots: Auto
   const resultNodes = resultShots.map((shot, index) => {
     const existing = storedResultNodes.find((node) => !usedResultIds.has(node.id) && node.shotId === shot.id) || (!usedResultIds.size && fallbackResultShot?.id === shot.id ? storedResultNodes.find((node) => !usedResultIds.has(node.id)) : undefined);
     if (existing) usedResultIds.add(existing.id);
-    return existing ? { ...existing, title: `镜头${shot.number}结果`, shotId: shot.id, url: existing.url || shot.videoUrl, x: existing.x, y: existing.y } : makeResultNode(shot, index);
+    return existing ? { ...existing, title: `\u955c\u5934${shot.number}\u7ed3\u679c`, shotId: shot.id, url: existing.url || shot.videoUrl, x: existing.x, y: existing.y } : makeResultNode(shot, index);
   });
-  const nonResultNodes = nodes.filter((node) => node.kind !== "output");
-  const normalizedNodes = [...nonResultNodes, ...resultNodes];
+  let normalizedNodes = [...nodes.filter((node) => node.kind !== "output"), ...resultNodes];
+  let sourceEdges = stored.edges;
+
+  if (stored.mode === "scene") {
+    const legacyIds = new Map<string, string>();
+    normalizedNodes = normalizedNodes.map((node) => {
+      if (!node.shotId) return node;
+      const roles: Record<string, string> = { "source-shot": `scene-shot-${node.shotId}`, "generate-start": sceneNodeId(node.shotId, "generate-start"), "generate-end": sceneNodeId(node.shotId, "generate-end"), "generate-video": sceneNodeId(node.shotId, "generate-video") };
+      const nextId = roles[node.id];
+      if (!nextId) return node;
+      legacyIds.set(node.id, nextId);
+      const shot = resultShots.find((item) => item.id === node.shotId);
+      return { ...node, id: nextId, ...(node.id === "source-shot" && shot ? { text: shot.story || shot.prompt || node.text } : {}) };
+    });
+
+    const activeShot = resultShots.find((shot) => shot.id === targetShotId) || fallbackResultShot;
+    if (activeShot) {
+      const template = makeSceneDocument(activeShot, scene, sceneCharacters, sceneProps, resultShots);
+      const legacyLayout = legacyIds.size > 0;
+      const storedById = new Map(normalizedNodes.map((node) => [node.id, node]));
+      const templateIds = new Set(template.nodes.map((node) => node.id));
+      const sceneNodes = template.nodes.map((node) => {
+        const existing = storedById.get(node.id);
+        if (!existing) return node;
+        return legacyLayout ? { ...node, ...existing, x: node.x, y: node.y } : { ...node, ...existing };
+      });
+      const extraNodes = normalizedNodes.filter((node) => !templateIds.has(node.id));
+      normalizedNodes = [...sceneNodes, ...extraNodes];
+      const legacyDefaultEdges = new Set(["edge-start-prompt", "edge-end-prompt", "edge-start-video", "edge-end-video", "edge-video-prompt", "edge-output"]);
+      const customEdges = stored.edges.filter((edge) => !legacyDefaultEdges.has(edge.id)).map((edge) => ({ ...edge, source: legacyIds.get(edge.source) || edge.source, target: legacyIds.get(edge.target) || edge.target }));
+      const templateEdgeIds = new Set(template.edges.map((edge) => edge.id));
+      sourceEdges = [...template.edges, ...customEdges.filter((edge) => !templateEdgeIds.has(edge.id))];
+    }
+  }
+
   const nodesById = new Map(normalizedNodes.map((node) => [node.id, node]));
-  const edges = stored.edges.map((edge) => {
+  const edges = sourceEdges.map((edge) => {
     const source = nodesById.get(edge.source);
     const target = nodesById.get(edge.target);
     let targetPort = edge.targetPort;
-    if (!targetPort && target?.id === "generate-video") {
-      targetPort = source?.id === "generate-start" ? "start-frame" : source?.id === "generate-end" ? "end-frame" : "prompt";
+    if (!targetPort && target?.id.includes("generate-video")) {
+      targetPort = source?.id.includes("generate-start") ? "start-frame" : source?.id.includes("generate-end") ? "end-frame" : "prompt";
     }
     if (!targetPort && target) targetPort = canvasNodePorts(target).find((port) => port.direction === "input")?.id || "input";
     const sourcePort = edge.sourcePort || "output";
@@ -166,8 +217,7 @@ function normalizeStoredCanvasDocument(stored: CanvasDocument, resultShots: Auto
     if (!source || !target || !canvasNodePort(source, sourcePort, "output") || !canvasNodePort(target, normalizedTargetPort, "input")) return null;
     return { ...edge, sourcePort, targetPort: normalizedTargetPort, channel: "data" as const };
   }).filter((edge): edge is NonNullable<typeof edge> => Boolean(edge));
-  const layoutNodes = stored.mode === "scene" ? separateSceneShotNodes(normalizedNodes) : normalizedNodes;
-  return { ...stored, nodes: layoutNodes, edges };
+  return { ...stored, nodes: normalizedNodes, edges };
 }
 
 export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWorkspaceKey, initialShotId, initialMode }: { projectId: string; workspaceKey: string; initialShotId: string; initialMode: CanvasMode }) {
@@ -231,7 +281,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const characters = project?.characters || [];
   const targetShot = useMemo(() => shots.find((shot) => shot.id === targetShotId) || shots[0] || null, [shots, targetShotId]);
   const targetScene = scenes.find((scene) => scene.id === targetShot?.sceneId);
-  const scopedShots = mode === "scene" ? shots.filter((shot) => shot.sceneId === targetShot?.sceneId) : targetShot ? [targetShot] : [];
+  const scopedShots = mode === "scene" ? shots.filter((shot) => shot.sceneId === targetShot?.sceneId || shot.sceneIds?.includes(targetShot?.sceneId || "")) : targetShot ? [targetShot] : [];
   const selectionBounds = useMemo(() => {
     if (!document || !selectedNodeIds.length) return null;
     const selectedNodes = document.nodes.filter((node) => selectedNodeIds.includes(node.id));
@@ -500,10 +550,17 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     if (stored) {
       try {
         const parsed = JSON.parse(stored) as CanvasDocument;
-        if (parsed.scopeId === scopeId && parsed.mode === mode) { setDocument(normalizeStoredCanvasDocument(parsed, scopedShots, targetShot.id)); return; }
+        if (parsed.scopeId === scopeId && parsed.mode === mode) {
+          const sceneCharacterIds = new Set(scopedShots.flatMap((item) => item.characterIds));
+          const sceneCharacters = mode === "scene" ? characters.filter((item) => sceneCharacterIds.has(item.id)) : characters.filter((item) => targetShot.characterIds.includes(item.id));
+          setDocument(normalizeStoredCanvasDocument(parsed, scopedShots, targetShot.id, targetScene, sceneCharacters, project.props || []));
+          return;
+        }
       } catch { /* 本地画布损坏时重新建立 */ }
     }
-    setDocument(makeDocument(mode, targetShot, targetScene, characters.filter((item) => targetShot.characterIds.includes(item.id)), mode === "scene" ? scopedShots : []));
+    const sceneCharacterIds = new Set(scopedShots.flatMap((item) => item.characterIds));
+    const sceneCharacters = mode === "scene" ? characters.filter((item) => sceneCharacterIds.has(item.id)) : characters.filter((item) => targetShot.characterIds.includes(item.id));
+    setDocument(mode === "scene" ? makeSceneDocument(targetShot, targetScene, sceneCharacters, project.props || [], scopedShots) : makeDocument(targetShot, targetScene, sceneCharacters));
   }, [project?.id, targetShot?.id, mode]);
 
   useEffect(() => {
@@ -664,9 +721,11 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       return { ...current, nodes, edges };
     });
     if (!node?.shotId || typeof patch.text !== "string") return;
-    if (nodeId === "prompt-start") updateShot(node.shotId, { startFramePrompt: patch.text });
-    if (nodeId === "prompt-end") updateShot(node.shotId, { endFramePrompt: patch.text });
-    if (nodeId === "video-prompt" || nodeId === "source-shot") updateShot(node.shotId, { videoPrompt: patch.text, prompt: patch.text, story: patch.text });
+    if (nodeId === "prompt-start" || nodeId.startsWith("scene-start-prompt-")) updateShot(node.shotId, { startFramePrompt: patch.text });
+    if (nodeId === "prompt-end" || nodeId.startsWith("scene-end-prompt-")) updateShot(node.shotId, { endFramePrompt: patch.text });
+    if (nodeId.startsWith("scene-video-prompt-") || nodeId === "video-prompt") updateShot(node.shotId, { videoPrompt: patch.text });
+    if (nodeId.startsWith("scene-camera-")) updateShot(node.shotId, { camera: patch.text });
+    if (nodeId.startsWith("scene-shot-") || nodeId === "source-shot") updateShot(node.shotId, { prompt: patch.text, story: patch.text });
   }
 
   function addNode(kind: CanvasNodeKind) {
@@ -1026,29 +1085,37 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !Array.isArray(data.prompts)) { setNotice(data.error || "提示词生成失败"); return; }
     for (const item of data.prompts) updateShot(item.shotId, { startFramePrompt: item.startFramePrompt, endFramePrompt: item.endFramePrompt, videoPrompt: item.videoPrompt, actionPrompt: item.actionPrompt, promptGeneratedAt: new Date().toISOString() });
-    const targetPrompt = data.prompts.find((item: { shotId?: string }) => item.shotId === targetShot.id);
-    if (targetPrompt) setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === "prompt-start" ? { ...node, text: targetPrompt.startFramePrompt } : node.id === "prompt-end" ? { ...node, text: targetPrompt.endFramePrompt } : node.id === "video-prompt" || node.id === "source-shot" ? { ...node, text: targetPrompt.videoPrompt } : node) } : current);
+    const promptsByShot = new Map<string, { startFramePrompt?: string; endFramePrompt?: string; videoPrompt?: string }>(data.prompts.map((item: { shotId: string; startFramePrompt?: string; endFramePrompt?: string; videoPrompt?: string }) => [item.shotId, item]));
+    setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => {
+      const prompt = node.shotId ? promptsByShot.get(node.shotId) : undefined;
+      if (!prompt) return node;
+      if (node.id === "prompt-start" || node.id.startsWith("scene-start-prompt-")) return { ...node, text: prompt.startFramePrompt || node.text };
+      if (node.id === "prompt-end" || node.id.startsWith("scene-end-prompt-")) return { ...node, text: prompt.endFramePrompt || node.text };
+      if (node.id === "video-prompt" || node.id === "source-shot" || node.id.startsWith("scene-video-prompt-")) return { ...node, text: prompt.videoPrompt || node.text };
+      return node;
+    }) } : current);
     setNotice(`已生成 ${data.prompts.length} 个镜头的首尾帧与视频提示词。`);
   }
 
   async function generateFrame(frameType: "startFrame" | "endFrame", nodeId?: string) {
     if (!project || !targetShot) return;
     const imageNode = document?.nodes.find((node) => node.id === nodeId);
+    const shotForNode = shots.find((shot) => shot.id === imageNode?.shotId) || targetShot;
     const mode = imageNode?.generationMode || (imageNode?.toolMode as CanvasGenerationMode | undefined) || "text-to-image";
     const connectedEdges = document?.edges.filter((edge) => edge.target === nodeId) || [];
     const connectedNodes = connectedEdges.map((edge) => document?.nodes.find((node) => node.id === edge.source)).filter((node): node is CanvasNode => Boolean(node));
-    const scene = scenes.find((item) => item.id === targetShot.sceneId);
+    const scene = scenes.find((item) => item.id === shotForNode.sceneId);
     const connectedText = connectedNodes.find((node) => node.kind === "text")?.text?.trim();
     const connectedRefs = connectedNodes.filter((node) => (node.kind === "image" || node.kind === "image-generate") && node.url).map((node) => node.url as string);
-    const fallbackRefs = [scene?.image, ...targetShot.characterIds.map((id) => characters.find((item) => item.id === id)?.image)].filter((url): url is string => Boolean(url && !url.startsWith("/styles/")));
+    const fallbackRefs = [scene?.image, ...shotForNode.characterIds.map((id) => characters.find((item) => item.id === id)?.image)].filter((url): url is string => Boolean(url && !url.startsWith("/styles/")));
     const refs = connectedRefs.length ? connectedRefs : (imageNode?.frameType ? fallbackRefs : []);
     if ((mode === "image-to-image" || mode === "multi-image" || mode === "style-transfer") && !refs.length) { setNotice("当前图片函数需要至少一个图片输入，请先连接图片节点。"); return; }
-    const prompt = connectedText || (frameType === "startFrame" ? targetShot.startFramePrompt : targetShot.endFramePrompt) || shotPrompt(targetShot);
+    const prompt = connectedText || (frameType === "startFrame" ? shotForNode.startFramePrompt : shotForNode.endFramePrompt) || shotPrompt(shotForNode);
     setNotice(`正在生成${imageNode?.title || (frameType === "startFrame" ? "首帧图片" : "尾帧图片")}...`);
-    const result = await fetchGeneratedImageWithJimengPoll({ kind: "shot", name: `镜头${targetShot.number}`, description: prompt, sceneName: scene?.name, characterNames: targetShot.characterIds.map((id) => characters.find((item) => item.id === id)?.name || "").filter(Boolean), shotType: frameType === "startFrame" ? "首帧" : "尾帧", useImageToImage: mode !== "text-to-image" || refs.length > 0, referenceImageUrls: refs, aspectRatio: imageNode?.generationParameters?.aspectRatio, resolution: imageNode?.generationParameters?.resolution });
+    const result = await fetchGeneratedImageWithJimengPoll({ kind: "shot", name: `镜头${shotForNode.number}`, description: prompt, sceneName: scene?.name, characterNames: shotForNode.characterIds.map((id) => characters.find((item) => item.id === id)?.name || "").filter(Boolean), shotType: frameType === "startFrame" ? "首帧" : "尾帧", useImageToImage: mode !== "text-to-image" || refs.length > 0, referenceImageUrls: refs, aspectRatio: imageNode?.generationParameters?.aspectRatio, resolution: imageNode?.generationParameters?.resolution });
     if (!result.imageUrl) { setNotice(result.error || "图片生成失败"); return; }
     const imageUrl = result.imageUrl;
-    if (imageNode?.frameType || nodeId === "generate-start" || nodeId === "generate-end") updateShot(targetShot.id, frameType === "startFrame" ? { startFrameUrl: imageUrl } : { endFrameUrl: imageUrl });
+    if (imageNode?.frameType || nodeId === "generate-start" || nodeId === "generate-end") updateShot(shotForNode.id, frameType === "startFrame" ? { startFrameUrl: imageUrl } : { endFrameUrl: imageUrl });
     setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === (nodeId || (frameType === "startFrame" ? "generate-start" : "generate-end")) ? { ...node, url: imageUrl } : node) } : current);
     setNotice("图片已生成，并回写到当前图片节点。");
   }
@@ -1060,14 +1127,15 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     }
     if (!project || !targetShot) return;
     const videoNode = document?.nodes.find((node) => node.id === nodeId);
+    const shotForNode = shots.find((shot) => shot.id === videoNode?.shotId) || targetShot;
     const mode = videoNode?.generationMode || (videoNode?.toolMode as CanvasGenerationMode | undefined) || "first-last";
     const parameters = videoNode?.generationParameters || defaultCanvasGenerationParameters(mode);
     const model = ["autodl-h3", "seedance-mini", "seedance-pro"].includes(parameters.model) ? parameters.model as "autodl-h3" | "seedance-mini" | "seedance-pro" : project.model === "autodl-h3" || project.model === "seedance-mini" || project.model === "seedance-pro" ? project.model : "h3";
     const inputEdges = document?.edges.filter((edge) => edge.target === nodeId) || [];
     const inputNodes = inputEdges.map((edge) => ({ edge, node: document?.nodes.find((item) => item.id === edge.source) })).filter((item): item is { edge: typeof inputEdges[number]; node: CanvasNode } => Boolean(item.node));
-    const textInput = inputNodes.find((item) => item.edge.targetPort === "prompt" && item.node.kind === "text")?.node.text?.trim() || videoNode?.text?.trim() || (nodeId === "generate-video" ? shotPrompt(targetShot) : "");
-    const startImage = inputNodes.find((item) => item.edge.targetPort === "start-frame" && item.node.url)?.node.url || (nodeId === "generate-video" ? targetShot.startFrameUrl : "");
-    const endImage = inputNodes.find((item) => item.edge.targetPort === "end-frame" && item.node.url)?.node.url || (nodeId === "generate-video" ? targetShot.endFrameUrl : "");
+    const textInput = inputNodes.find((item) => item.edge.targetPort === "prompt" && item.node.kind === "text")?.node.text?.trim() || videoNode?.text?.trim() || (nodeId === "generate-video" ? shotPrompt(shotForNode) : "");
+    const startImage = inputNodes.find((item) => item.edge.targetPort === "start-frame" && item.node.url)?.node.url || (nodeId === "generate-video" ? shotForNode.startFrameUrl : "");
+    const endImage = inputNodes.find((item) => item.edge.targetPort === "end-frame" && item.node.url)?.node.url || (nodeId === "generate-video" ? shotForNode.endFrameUrl : "");
     const referenceMode = mode === "reference-to-video" || mode === "video-to-video" || isReferenceVideoNode(videoNode);
     const referenceMedia = referenceMode && document ? collectCanvasReferenceMedia(document, nodeId) : { images: [], videos: [] };
     if (mode === "first-last") {
@@ -1082,7 +1150,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       return;
     }
     const requestMode = mode === "text-to-video" ? "text2video" : mode === "first-last" ? "image2video-first-last" : "reference2video";
-    const duration = Math.min(15, Math.max(1, parameters.duration || targetShot.duration));
+    const duration = Math.min(15, Math.max(1, parameters.duration || shotForNode.duration));
     const resolution = model === "h3" ? (parameters.resolution === "high" ? "high" : "standard") : parameters.resolution;
     const requestBody = referenceMode
       ? { mode: requestMode, prompt: textInput, duration, resolution, videoAspectRatio: parameters.aspectRatio || project.ratio, referenceImageUrls: mode === "video-to-video" ? [] : referenceMedia.images, referenceVideoUrls: referenceMedia.videos, modelKey: model === "seedance-mini" || model === "seedance-pro" ? model : undefined }
@@ -1092,16 +1160,16 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const response = await fetch(videoSubmitEndpoint(model), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requestBody) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) { setNotice(data.error || "视频任务提交失败"); return; }
-    if (data.status === "ready" && data.videoUrl) { updateShot(targetShot.id, { videoUrl: data.videoUrl, status: "ready" }); setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === nodeId || (node.kind === "output" && (node.shotId === targetShot.id || node.id === "output")) ? { ...node, url: data.videoUrl } : node) } : current); setNotice("视频已生成并回写当前镜头。"); return; }
+    if (data.status === "ready" && data.videoUrl) { updateShot(shotForNode.id, { videoUrl: data.videoUrl, status: "ready" }); setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === nodeId || (node.kind === "output" && (node.shotId === shotForNode.id || node.id === "output")) ? { ...node, url: data.videoUrl } : node) } : current); setNotice("视频已生成并回写当前镜头。"); return; }
     if (!data.taskId) { setNotice("视频任务已提交，但没有返回任务编号。"); return; }
-    updateShot(targetShot.id, { status: "processing", taskId: data.taskId, provider: model });
+    updateShot(shotForNode.id, { status: "processing", taskId: data.taskId, provider: model });
     setNotice("视频已提交，正在等待结果...");
     for (let attempt = 0; attempt < 180; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 3000));
       const resultResponse = await fetch(videoResultEndpoint(model), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: data.taskId, mode: requestBody.mode, resolution: model === "h3" ? project.h3Quality : "768p" }) });
       const result = await resultResponse.json().catch(() => ({}));
-      if (result.status === "failed") { updateShot(targetShot.id, { status: "failed", error: result.error || "视频生成失败" }); setNotice(result.error || "视频生成失败"); return; }
-      if (result.status === "ready" && result.videoUrl) { updateShot(targetShot.id, { videoUrl: result.videoUrl, status: "ready", taskId: undefined }); setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === nodeId || (node.kind === "output" && (node.shotId === targetShot.id || node.id === "output")) ? { ...node, url: result.videoUrl } : node) } : current); setNotice("视频已生成并回写当前镜头。"); return; }
+      if (result.status === "failed") { updateShot(shotForNode.id, { status: "failed", error: result.error || "视频生成失败" }); setNotice(result.error || "视频生成失败"); return; }
+      if (result.status === "ready" && result.videoUrl) { updateShot(shotForNode.id, { videoUrl: result.videoUrl, status: "ready", taskId: undefined }); setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === nodeId || (node.kind === "output" && (node.shotId === shotForNode.id || node.id === "output")) ? { ...node, url: result.videoUrl } : node) } : current); setNotice("视频已生成并回写当前镜头。"); return; }
     }
     setNotice("视频仍在云端排队，可稍后返回查看。");
   }
@@ -1109,7 +1177,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   async function generateAudio(nodeId: string) {
     if (!targetShot || !document) return;
     const audioNode = document.nodes.find((node) => node.id === nodeId);
-    const inputText = document.edges.filter((edge) => edge.target === nodeId && edge.targetPort === "prompt").map((edge) => document.nodes.find((node) => node.id === edge.source)?.text?.trim()).find(Boolean) || audioNode?.text?.trim() || targetShot.story || targetShot.prompt || "";
+    const shotForNode = shots.find((shot) => shot.id === audioNode?.shotId) || targetShot;
+    const inputText = document.edges.filter((edge) => edge.target === nodeId && edge.targetPort === "prompt").map((edge) => document.nodes.find((node) => node.id === edge.source)?.text?.trim()).find(Boolean) || audioNode?.text?.trim() || shotForNode.story || shotForNode.prompt || "";
     if (!inputText) { setNotice("生成音频需要连接文本节点。"); return; }
     setNotice("正在生成音频...");
     const response = await fetch("/api/auto/audio/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: inputText, language: project?.audioLanguage || "zh-CN" }) });
@@ -1126,7 +1195,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       }
     }
     if (!audioUrl) { setNotice("音频仍在云端排队，可稍后返回画布查看。"); return; }
-    updateShot(targetShot.id, { audioUrl });
+    updateShot(shotForNode.id, { audioUrl });
     setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === nodeId ? { ...node, url: audioUrl } : node) } : current);
     setNotice("音频已生成，并回写到当前音频节点。");
   }
