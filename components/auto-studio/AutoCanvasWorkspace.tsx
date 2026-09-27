@@ -587,11 +587,13 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   useEffect(() => {
     const handleModifiedWheel = (event: WheelEvent) => {
       const stage = canvasRef.current;
-      const isOverCanvas = Boolean(stage && stage.contains(event.target as Node));
+      const target = event.target instanceof Element ? event.target : null;
+      const isOverCanvas = Boolean(stage && target && stage.contains(target));
+      const isLocalScrollArea = Boolean(target?.closest("textarea, input, select, [contenteditable=\"true\"], .canvas-context-menu, .canvas-history-list"));
       const hasModifier = event.altKey || event.ctrlKey || event.metaKey;
 
       if (!hasModifier) {
-        if (!isOverCanvas) return;
+        if (!isOverCanvas || isLocalScrollArea) return;
 
         event.preventDefault();
         event.stopPropagation();
@@ -603,7 +605,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       // 按住修饰键时阻止浏览器页面缩放并仅在画布内缩放画布。
       event.preventDefault();
       event.stopPropagation();
-      if (!stage || !isOverCanvas) return;
+      if (!stage || !isOverCanvas || isLocalScrollArea) return;
 
       const rect = stage.getBoundingClientRect();
       const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };

@@ -878,6 +878,7 @@ select {
   border-color: rgba(112, 151, 177, .24);
   color: #d7e8f4;
   background: #090f16;
+  overscroll-behavior: contain;
 }
 .auto-canvas-page .canvas-node textarea::placeholder { color: #63788a; }
 .auto-canvas-page .canvas-node textarea:focus { border-color: rgba(66, 217, 232, .72); box-shadow: 0 0 0 3px rgba(66, 217, 232, .1); }
