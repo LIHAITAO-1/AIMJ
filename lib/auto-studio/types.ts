@@ -2,7 +2,8 @@ import type { AutoAudioVariant, AutoVoiceAsset } from "@/lib/auto-audio";
 import type { AutoDialogueSegment, AutoSubshot } from "@/lib/auto-storyboard";
 import type { LanguageModelKey } from "@/lib/language-model-types";
 
-export type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "settings";
+// Auto 工作台页签包含剧本、分镜与工具等功能入口。
+export type Tab = "script" | "characters" | "scenes" | "props" | "storyboard" | "tools" | "settings";
 export type ModelKey = "h3" | "autodl-h3" | "seedance-mini" | "seedance-pro";
 export type H3Quality = "standard" | "high";
 export type H3WorkflowProfile = "standard" | "director";

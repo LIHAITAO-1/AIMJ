@@ -79,6 +79,7 @@ import type {
 } from "@/lib/auto-studio/types";
 import { LoadingImage, LoadingVideo } from "@/components/auto-studio/MediaPreview";
 import { AutoSidebar } from "@/components/auto-studio/Sidebar";
+import ToolsPanel from "@/components/ToolsPanel";
 import { persistLegacyAutoImageUrl } from "@/lib/auto-studio/media";
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
 import { pollAutoAudioTask, pollAutoLipSyncTask } from "@/lib/auto-studio/tasks/audio";
@@ -629,9 +630,10 @@ function makeSampleProject(): StudioProject {
 export default function AutoStudio() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  // 工具页作为独立标签与剧本、分镜共用工作台导航。
   const [tab, setTabState] = useState<Tab>(() => {
     const value = searchParams.get("tab");
-    return value === "characters" || value === "scenes" || value === "props" || value === "storyboard" || value === "settings" ? value : "script";
+    return value === "characters" || value === "scenes" || value === "props" || value === "storyboard" || value === "tools" || value === "settings" ? value : "script";
   });
   const [projects, setProjects] = useState<StudioProject[]>(() => [
     makeSampleProject(),
@@ -963,7 +965,7 @@ export default function AutoStudio() {
       case "cancel_all_videos": await cancelAllVideoGeneration(); break;
       case "download_image": { const item = requireTarget(findCharacter() || findScene() || findProp(), "图片资源"); if (!item.image) throw new Error(`助手下载失败：${item.name}没有可下载图片`); await downloadImageUrl(item.image, `${item.name}-图片`); break; }
       case "download_all_videos": await downloadAll(); break;
-      case "switch_tab": { const nextTab = String(args.tab || ""); if (!["script", "characters", "scenes", "props", "storyboard", "settings"].includes(nextTab)) throw new Error(`助手无法切换到无效页面：${nextTab}`); setTab(nextTab as Tab); break; }
+      case "switch_tab": { const nextTab = String(args.tab || ""); if (!["script", "characters", "scenes", "props", "storyboard", "tools", "settings"].includes(nextTab)) throw new Error(`助手无法切换到无效页面：${nextTab}`); setTab(nextTab as Tab); break; }
       case "delete_project": { if (projects.length <= 1) throw new Error("至少保留一个剧本，无法删除当前唯一项目"); deleteProject(activeProjectId); break; }
       default: throw new Error(`助手命令未实现：${command.name}`);
     }
@@ -5638,6 +5640,8 @@ export default function AutoStudio() {
             })()}
           </section>
         )}
+
+        {tab === "tools" && <ToolsPanel />}
 
         {tab === "settings" && (
           <section className="auto-content">

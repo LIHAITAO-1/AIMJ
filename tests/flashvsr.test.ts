@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { workflowGraphToPrompt } from "@/lib/flashvsr";
+
+const widget = (name: string) => ({ name });
+
+describe("FlashVSR ComfyUI workflow conversion", () => {
+  // 覆盖控件值映射、转接连线和编辑用注释节点过滤。
+  it("converts widgets, links through reroutes, and omits editor-only notes", () => {
+    const graph = {
+      nodes: [
+        { id: 1, type: "Note", inputs: [], widgets_values: ["note"] },
+        { id: 2, type: "Reroute", inputs: [{ name: "", link: 10 }] },
+        { id: 192, type: "INTConstant", inputs: [{ name: "value", widget: widget("value"), link: null }], widgets_values: [2] },
+        { id: 194, type: "FlashVSRInitPipe", inputs: ["model", "mode", "alt_vae", "force_offload", "precision", "device", "attention_mode"].map((name) => ({ name, widget: widget(name), link: null })), widgets_values: ["FlashVSR-v1.1", "tiny", "none", true, "bf16", "auto", "sparse_sage_attention"] },
+        { id: 195, type: "VHS_LoadVideo", inputs: [{ name: "video", widget: widget("video"), link: null }, { name: "force_rate", widget: widget("force_rate"), link: null }], widgets_values: { video: "input.mp4", force_rate: 0 } },
+        { id: 196, type: "FlashVSRNodeAdv", inputs: [{ name: "pipe", link: 11 }, { name: "frames", link: 12 }, { name: "scale", widget: widget("scale"), link: 13 }, ...["color_fix", "tiled_vae", "tiled_dit", "tile_size", "tile_overlap", "unload_dit", "sparse_ratio", "kv_ratio", "local_range", "seed"].map((name) => ({ name, widget: widget(name), link: null }))], widgets_values: [2, true, true, true, 256, 24, false, 2, 3, 11, 987654, "randomize"] },
+        { id: 204, type: "VHS_VideoCombine", inputs: [{ name: "images", link: 14 }, { name: "filename_prefix", widget: widget("filename_prefix"), link: null }], widgets_values: { filename_prefix: "comfyui" } },
+      ],
+      links: [
+        [10, 195, 0, 2, 0, "IMAGE"],
+        [11, 194, 0, 196, 0, "PIPE"],
+        [12, 195, 0, 196, 1, "IMAGE"],
+        [13, 192, 0, 196, 2, "INT"],
+        [14, 196, 0, 204, 0, "IMAGE"],
+      ] as Array<[number, number, number, number, number, string]>,
+    };
+
+    const prompt = workflowGraphToPrompt(graph);
+    expect(prompt["1"]).toBeUndefined();
+    expect(prompt["2"]).toBeUndefined();
+    expect(prompt["194"].inputs.mode).toBe("tiny");
+    expect(prompt["195"].inputs.video).toBe("input.mp4");
+    expect(prompt["196"].inputs).toMatchObject({
+      pipe: ["194", 0],
+      frames: ["195", 0],
+      scale: ["192", 0],
+      seed: 987654,
+    });
+    expect(prompt["204"].inputs.images).toEqual(["196", 0]);
+  });
+
+  it("rejects a graph without the FlashVSR input and output nodes", () => {
+    expect(() => workflowGraphToPrompt({ nodes: [], links: [] })).toThrow(/\u7ed3\u6784/);
+  });
+});

@@ -48,6 +48,8 @@ export function AutoSidebar({ projects, activeProjectId, tab, onCreateProject, o
       {navItem("scenes", "⌂", "场景", counts.scenes)}
       {navItem("props", "▣", "道具", counts.props)}
       {navItem("storyboard", "▦", "分镜", counts.shots)}
+      {/* 工具入口紧跟分镜，集中放置视频生成与处理工具。 */}
+      {navItem("tools", "\u2727", "\u5de5\u5177")}
       <div className="auto-sidebar-divider" />
       <div className="auto-nav-label">生成</div>
       {navItem("settings", "⚙", "生成配置")}
