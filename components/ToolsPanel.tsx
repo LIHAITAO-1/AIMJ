@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, ArrowUpRight, ExternalLink, Film, Gauge, Sparkles, Upload, WandSparkles } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Film, Gauge, Sparkles, Upload, WandSparkles } from "lucide-react";
 
 // 在工具页配置 FlashVSR，实际视频推理由服务端的 5090 工作流执行。
-const FLASHVSR_PANEL_URL = "https://uu850096-7871533b68f5.bjb2.seetacloud.com:8443/";
 const c = {
   back: "\u8fd4\u56de\u5de5\u5177", eyebrow: "VIDEO ENHANCEMENT / FLASHVSR",
   title: "FlashVSR \u89c6\u9891\u8d85\u5206", intro: "\u5c06\u4f4e\u6e05\u89c6\u9891\u653e\u5927\u5e76\u589e\u5f3a\u7ec6\u8282\u3002",
@@ -13,7 +12,7 @@ const c = {
   choose: "\u9009\u62e9\u6216\u62d6\u5165\u89c6\u9891", formats: "\u652f\u6301 MP4\u3001WebM\u3001MOV\u3001MKV \u7b49\u5e38\u89c1\u683c\u5f0f", remove: "\u79fb\u9664",
   readyTitle: "5090 \u5de5\u4f5c\u6d41\u5df2\u8fde\u63a5", readyBody: "\u9009\u62e9\u89c6\u9891\u5e76\u786e\u8ba4\u6a21\u5f0f\u548c\u500d\u7387\uff0c\u4efb\u52a1\u5b8c\u6210\u540e\u4f1a\u5728\u672c\u9875\u663e\u793a\u7ed3\u679c\u3002",
   uploading: "\u6b63\u5728\u4e0a\u4f20\u89c6\u9891\u5e76\u63d0\u4ea4\u4efb\u52a1...", processing: "5090 \u6b63\u5728\u5904\u7406\u8fd9\u4e2a\u89c6\u9891\uff0c\u5b8c\u6210\u540e\u4f1a\u81ea\u52a8\u663e\u793a\u3002", ready: "\u8d85\u5206\u5b8c\u6210", failed: "\u5904\u7406\u5931\u8d25", cancelled: "\u4efb\u52a1\u5df2\u53d6\u6d88", cancelling: "\u6b63\u5728\u53d6\u6d88...", cancel: "\u53d6\u6d88\u4efb\u52a1", download: "\u4e0b\u8f7d\u7ed3\u679c",
-  start: "\u5f00\u59cb\u89c6\u9891\u8d85\u5206", startTitle: "\u8bf7\u5148\u9009\u62e9\u89c6\u9891", openConsole: "\u6253\u5f00 5090 \u63a7\u5236\u53f0",
+  start: "\u5f00\u59cb\u89c6\u9891\u8d85\u5206", startTitle: "\u8bf7\u5148\u9009\u62e9\u89c6\u9891",
   outputWaiting: "\u8d85\u5206\u7ed3\u679c\u5c06\u663e\u793a\u5728\u8fd9\u91cc",
   hubEyebrow: "WORKSPACE / TOOLS", hubTitle: "\u5de5\u5177", hubIntro: "\u5e38\u7528\u89c6\u9891\u521b\u4f5c\u4e0e\u5904\u7406\u5de5\u5177\u3002",
   upscaleTitle: "FlashVSR \u89c6\u9891\u8d85\u5206", upscaleDesc: "\u5c06\u89c6\u9891\u653e\u5927\u5e76\u589e\u5f3a\u7ec6\u8282\uff0c\u652f\u6301 tiny/full \u4e0e 2x\u30014x\u30016x\u3002",
@@ -141,7 +140,8 @@ export default function ToolsPanel() {
           </div>
         </div>
         <div className={`flashvsr-connection-note ${taskStatus === "failed" ? "is-error" : taskStatus === "ready" ? "is-ready" : ""}`} role="status"><span className="flashvsr-status-dot" /><div><strong>{taskStatus === "idle" ? c.readyTitle : taskStatus === "uploading" ? c.uploading : taskStatus === "processing" ? c.processing : taskStatus === "cancelling" ? c.cancelling : taskStatus === "ready" ? c.ready : taskStatus === "cancelled" ? c.cancelled : c.failed}</strong><p>{taskError || (taskStatus === "idle" ? c.readyBody : taskStatus === "failed" ? c.failed : "")}</p></div></div>
-        <div className="flashvsr-actions"><button type="button" className="flashvsr-start" disabled={!file || busy} onClick={() => void startUpscale()} title={!file ? c.startTitle : ""}><WandSparkles size={19} />{taskStatus === "uploading" ? c.uploading : taskStatus === "processing" || taskStatus === "cancelling" ? taskStatus === "cancelling" ? c.cancelling : c.processing : c.start}</button>{taskStatus === "processing" && <button type="button" className="flashvsr-cancel" onClick={() => void cancelUpscale()}>{c.cancel}</button>}<a href={FLASHVSR_PANEL_URL} target="_blank" rel="noreferrer" className="flashvsr-console-link">{c.openConsole}<ExternalLink size={15} /></a></div>
+        {/* ???????????????????? 5090 ??????? */}
+        <div className="flashvsr-actions"><button type="button" className="flashvsr-start" disabled={!file || busy} onClick={() => void startUpscale()} title={!file ? c.startTitle : ""}><WandSparkles size={19} />{taskStatus === "uploading" ? c.uploading : taskStatus === "processing" || taskStatus === "cancelling" ? taskStatus === "cancelling" ? c.cancelling : c.processing : c.start}</button>{taskStatus === "processing" && <button type="button" className="flashvsr-cancel" onClick={() => void cancelUpscale()}>{c.cancel}</button>}</div>
       </div>
     </section>
   );

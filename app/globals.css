@@ -1119,8 +1119,6 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .flashvsr-connection-note p { margin: 5px 0 0; color: #9a8662; font-size: 11px; line-height: 1.55; }
 .flashvsr-actions { display: grid; gap: 10px; }
 .flashvsr-start { display: inline-flex; min-height: 62px; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: 13px; color: #fff; background: linear-gradient(105deg,#4287f5,#3268ef); box-shadow: 0 10px 22px rgba(53,116,243,.19); cursor: not-allowed; font-size: 17px; font-weight: 750; opacity: .58; }
-.flashvsr-console-link { display: inline-flex; min-height: 40px; align-items: center; justify-content: center; gap: 7px; border: 1px solid #d9e5ee; border-radius: 9px; color: #4d7890; background: #fff; font-size: 12px; text-decoration: none; }
-.flashvsr-console-link:hover { border-color: #9fc4d2; background: #f7fbfc; }
 @media (max-width: 1150px) { .auto-tool-grid { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 @media (max-width: 900px) { .auto-tool-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (max-width: 760px) { .auto-tool-grid { grid-template-columns: 1fr; }.auto-tool-card { min-height: 185px; }.flashvsr-upload, .flashvsr-output-preview { height: 320px; min-height: 320px; }.flashvsr-segment button { min-height: 48px; } }
