@@ -929,7 +929,7 @@ select {
 
 
 .auto-canvas-page .canvas-context-menu-rich {
-  width: 190px;
+  width: 127px;
   overflow: visible;
   transform: none;
   max-height: calc(100vh - 16px);
@@ -991,7 +991,7 @@ select {
 }
 
 @media (max-width: 520px) {
-  .auto-canvas-page .canvas-context-menu-rich { width: min(190px, calc(100vw - 16px)); }
+  .auto-canvas-page .canvas-context-menu-rich { width: min(127px, calc(100vw - 16px)); }
   .auto-canvas-page .canvas-context-menu-rich .canvas-context-submenu-panel,
   .auto-canvas-page .canvas-context-menu-rich.opens-left .canvas-context-submenu-panel {
     position: fixed;
