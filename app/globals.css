@@ -116,6 +116,7 @@
 .auto-canvas-page .canvas-port-type-video { --port-color: #5a8fd7; }
 .auto-canvas-page .canvas-port-type-audio { --port-color: #d58e43; }
 .auto-canvas-page .canvas-port-type-any { --port-color: #9aabb4; }
+.auto-canvas-page .canvas-node.node-output .canvas-port-input { --port-color: #5a8fd7; }
 .auto-canvas-page .canvas-port.is-connected, .auto-canvas-page .canvas-port.is-connecting { background: var(--port-color); }
 .auto-canvas-page .canvas-port-label { position: absolute; top: 50%; color: #536b73; font-size: 10px; font-weight: 600; line-height: 1; pointer-events: auto; transform: translateY(-50%); white-space: nowrap; }
 .auto-canvas-page .canvas-port-input .canvas-port-label { right: 16px; }
