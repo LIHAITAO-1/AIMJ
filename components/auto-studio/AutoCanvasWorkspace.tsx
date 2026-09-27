@@ -183,6 +183,14 @@ function normalizeStoredCanvasDocument(stored: CanvasDocument, resultShots: Auto
       return { ...node, id: nextId, ...(node.id === "source-shot" && shot ? { text: shot.story || shot.prompt || node.text } : {}) };
     });
 
+    const scopedShotIds = new Set(resultShots.map((shot) => shot.id));
+    const defaultSceneRoles = ["start-prompt", "end-prompt", "video-prompt", "camera", "details", "subshots", "dialogues", "generate-start", "generate-end", "generate-video"];
+    normalizedNodes = normalizedNodes.filter((node) => {
+      if (!node.shotId || scopedShotIds.has(node.shotId)) return true;
+      if (node.id === `scene-shot-${node.shotId}`) return false;
+      return !defaultSceneRoles.some((role) => node.id === sceneNodeId(node.shotId as string, role));
+    });
+
     const activeShot = resultShots.find((shot) => shot.id === targetShotId) || fallbackResultShot;
     if (activeShot) {
       const template = makeSceneDocument(activeShot, scene, sceneCharacters, sceneProps, resultShots);
@@ -283,7 +291,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const characters = project?.characters || [];
   const targetShot = useMemo(() => shots.find((shot) => shot.id === targetShotId) || shots[0] || null, [shots, targetShotId]);
   const targetScene = scenes.find((scene) => scene.id === targetShot?.sceneId);
-  const scopedShots = mode === "scene" ? shots.filter((shot) => shot.sceneId === targetShot?.sceneId || shot.sceneIds?.includes(targetShot?.sceneId || "")) : targetShot ? [targetShot] : [];
+  const scopedShots = mode === "scene" ? shots.filter((shot) => shot.sceneId === targetShot?.sceneId) : targetShot ? [targetShot] : [];
   const selectionBounds = useMemo(() => {
     if (!document || !selectedNodeIds.length) return null;
     const selectedNodes = document.nodes.filter((node) => selectedNodeIds.includes(node.id));
