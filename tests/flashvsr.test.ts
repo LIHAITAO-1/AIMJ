@@ -42,6 +42,20 @@ describe("FlashVSR ComfyUI workflow conversion", () => {
   it("rejects a graph without the FlashVSR input and output nodes", () => {
     expect(() => workflowGraphToPrompt({ nodes: [], links: [] })).toThrow(/\u7ed3\u6784/);
   });
+
+  // 验证5090控制面板提供的API格式工作流可直接用于任务提交。
+  it("accepts and copies the control-panel API workflow format", () => {
+    const apiWorkflow = {
+      "192": { class_type: "INTConstant", inputs: { value: 2 } },
+      "194": { class_type: "FlashVSRInitPipe", inputs: { mode: "tiny" } },
+      "195": { class_type: "VHS_LoadVideo", inputs: { video: "demo.mp4" } },
+      "196": { class_type: "FlashVSRNodeAdv", inputs: { seed: 1 } },
+      "204": { class_type: "VHS_VideoCombine", inputs: { filename_prefix: "comfyui" } },
+    };
+    const prompt = workflowGraphToPrompt(apiWorkflow);
+    expect(prompt["195"].inputs.video).toBe("demo.mp4");
+    expect(prompt["195"]).not.toBe(apiWorkflow["195"]);
+  });
 });
 
 

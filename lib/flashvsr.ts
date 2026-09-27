@@ -9,8 +9,8 @@ type OutputFile = { filename: string; subfolder: string; type: "output" | "temp"
 type TaskClaims = { kind: "task"; promptId: string; expiresAt: number };
 type FileClaims = { kind: "file"; file: OutputFile; expiresAt: number };
 
-const DEFAULT_COMFY_URL = "https://u850096-7871533b68f5.bjb2.seetacloud.com:8443";
-const DEFAULT_WORKFLOW_PATH = "workflows/M\u9ad8\u6e05\u653e\u5927\u53bb\u6c34\u5370/M15-FlashVSR\u89c6\u9891\u8d85\u5206.json";
+const DEFAULT_COMFY_URL = "https://uu850096-7871533b68f5.bjb2.seetacloud.com:8443";
+const DEFAULT_WORKFLOW_PATH = "M15-FlashVSR\u89c6\u9891\u8d85\u5206.json";
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function secret(): string {
@@ -62,11 +62,20 @@ function widgetValues(node: GraphNode): Record<string, unknown> {
 }
 
 // 将 ComfyUI 画布工作流转换为执行 API 节点字典，并剔除编辑用便笺与标签节点。
-export function workflowGraphToPrompt(graph: WorkflowGraph): Record<string, AnyRecord> {
-  if (!Array.isArray(graph.nodes) || !Array.isArray(graph.links)) throw new Error("FlashVSR \u5de5\u4f5c\u6d41\u683c\u5f0f\u65e0\u6548");
-  const nodes = new Map(graph.nodes.map((node) => [String(node.id), node]));
+export function workflowGraphToPrompt(graph: WorkflowGraph | Record<string, AnyRecord>): Record<string, AnyRecord> {
+  // 控制面板导出 JSON 已是 API 格式，直接校验后复制，避免再按画布格式转换。
+  if (!Array.isArray((graph as WorkflowGraph).nodes) || !Array.isArray((graph as WorkflowGraph).links)) {
+    const prompt = graph as Record<string, AnyRecord>;
+    if (!prompt["195"]?.inputs || !prompt["192"]?.inputs || !prompt["194"]?.inputs || !prompt["196"] || !prompt["204"]) {
+      throw new Error("FlashVSR \u5de5\u4f5c\u6d41\u7ed3\u6784\u4e0e\u672c\u7ad9\u96c6\u6210\u4e0d\u5339\u914d");
+    }
+    return Object.fromEntries(Object.entries(prompt).map(([id, node]) => [id, { ...node, inputs: { ...(node.inputs || {}) } }]));
+  }
+  const canvas = graph as WorkflowGraph;
+  if (!Array.isArray(canvas.nodes) || !Array.isArray(canvas.links)) throw new Error("FlashVSR \u5de5\u4f5c\u6d41\u683c\u5f0f\u65e0\u6548");
+  const nodes = new Map(canvas.nodes.map((node) => [String(node.id), node]));
   const links = new Map<number, [string, number]>();
-  for (const link of graph.links) if (Array.isArray(link) && link.length >= 6) links.set(Number(link[0]), [String(link[1]), Number(link[2])]);
+  for (const link of canvas.links) if (Array.isArray(link) && link.length >= 6) links.set(Number(link[0]), [String(link[1]), Number(link[2])]);
   // 画布转接节点只用于排版，提交前递归找到实际生成节点。
   const resolveLink = (linkId: number, visited = new Set<number>()): [string, number] => {
     if (visited.has(linkId)) throw new Error("FlashVSR \u5de5\u4f5c\u6d41\u5305\u542b\u65e0\u6548\u73af\u5f62\u8fde\u7ebf");
@@ -82,7 +91,7 @@ export function workflowGraphToPrompt(graph: WorkflowGraph): Record<string, AnyR
     return origin;
   };
   const prompt: Record<string, AnyRecord> = {};
-  for (const node of graph.nodes) {
+  for (const node of canvas.nodes) {
     if (["Note", "Label (rgthree)", "Reroute"].includes(node.type) || node.mode === 2 || node.mode === 4) continue;
     const inputs: Record<string, unknown> = {};
     const values = widgetValues(node);
@@ -96,10 +105,18 @@ export function workflowGraphToPrompt(graph: WorkflowGraph): Record<string, AnyR
   return prompt;
 }
 async function loadWorkflow(): Promise<WorkflowGraph> {
-  const url = new URL(`/api/userdata/${encodeURIComponent(workflowPath())}`, comfyBase());
+  const path = workflowPath().split("/").map(encodeURIComponent).join("/");
+  const url = new URL(path, comfyBase());
   const response = await fetchWithTimeout(url, {});
-  if (!response.ok) throw new Error(`\u8bfb\u53d6 5090 FlashVSR \u5de5\u4f5c\u6d41\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
+  if (!response.ok) throw new Error(`\u8bfb\u53d6 5090 FlashVSR \u5de5\u4f5c\u6d41\u5931\u8d25\uff08HTTP ${response.status}\uff09\uff1b\u8bf7\u68c0\u67e5\u63a7\u5236\u9762\u677f\u5730\u5740\u4e0e\u5de5\u4f5c\u6d41\u6587\u4ef6\u540d`);
   return await response.json() as WorkflowGraph;
+}
+async function ensureComfyRunning(): Promise<void> {
+  // 5090 面板代理要求先启动 ComfyUI；只做状态查询，不触发启动或重启。
+  const response = await fetchWithTimeout(new URL("api/comfy/status", comfyBase()), {});
+  const status = await responseJson(response);
+  if (!response.ok) throw new Error(`\u68c0\u67e5 5090 ComfyUI \u72b6\u6001\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
+  if (status.running !== true) throw new Error("5090 ComfyUI \u5c1a\u672a\u542f\u52a8\uff0c\u8bf7\u5148\u5728 5090 \u63a7\u5236\u9762\u677f\u542f\u52a8 ComfyUI\uff0c\u7136\u540e\u91cd\u8bd5");
 }
 function setNodeWidget(prompt: Record<string, AnyRecord>, nodeId: string, name: string, value: unknown): void {
   const inputs = prompt[nodeId]?.inputs;
@@ -127,18 +144,20 @@ export function comfyPromptSubmissionError(data: AnyRecord, httpStatus: number):
 export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint8Array>; contentType: string; mode: FlashVSRMode; scale: FlashVSRScale }): Promise<{ taskToken: string; promptId: string }> {
   if (!/^multipart\/form-data;\s*boundary=/i.test(options.contentType)) throw new Error("\u8bf7\u4ee5\u89c6\u9891\u8868\u5355\u683c\u5f0f\u4e0a\u4f20\u6587\u4ef6");
   const base = comfyBase();
+  await ensureComfyRunning();
   const prompt = workflowGraphToPrompt(await loadWorkflow());
   const maxBytes = Math.max(20 * 1024 * 1024, Number(process.env.FLASHVSR_MAX_UPLOAD_BYTES) || 1024 * 1024 * 1024);
   let sentBytes = 0;
   const body = options.requestBody.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) { sentBytes += chunk.byteLength; if (sentBytes > maxBytes) throw new Error(`\u89c6\u9891\u6587\u4ef6\u8d85\u51fa\u4e0a\u4f20\u9650\u5236\uff08${Math.floor(maxBytes / 1024 / 1024)} MB\uff09`); controller.enqueue(chunk); },
   }));
-  const upload = await fetchWithTimeout(new URL("upload/image", base), {
+  const upload = await fetchWithTimeout(new URL("api/comfy/upload/file", base), {
     method: "POST", headers: { "Content-Type": options.contentType }, body: body as unknown as BodyInit,
     duplex: "half",
   } as RequestInit & { duplex: "half" }, 30 * 60 * 1000);
   const uploaded = await responseJson(upload);
-  const videoName = typeof uploaded.name === "string" ? uploaded.name : "";
+  const uploadedPath = [uploaded.path, uploaded.filename, uploaded.name].find((value) => typeof value === "string" && value.trim()) as string | undefined;
+  const videoName = uploadedPath?.replace(/\\/g, "/").split("/").pop() || "";
   if (!upload.ok || !videoName) throw new Error(String(uploaded.error || uploaded.message || `\u89c6\u9891\u4e0a\u4f20\u5931\u8d25\uff08HTTP ${upload.status}\uff09`).slice(0, 1000));
 
   setNodeWidget(prompt, "195", "video", videoName);
@@ -146,7 +165,7 @@ export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint
   setNodeWidget(prompt, "194", "mode", options.mode);
   setNodeWidget(prompt, "204", "filename_prefix", `aimj_flashvsr/${Date.now()}_${randomUUID().slice(0, 8)}`);
   if (prompt["196"]?.inputs && "seed" in prompt["196"].inputs) prompt["196"].inputs.seed = Math.floor(Math.random() * 2 ** 32);
-  const response = await fetchWithTimeout(new URL("prompt", base), {
+  const response = await fetchWithTimeout(new URL("api/comfy/proxy/prompt", base), {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt, client_id: randomUUID() }),
   }, 60_000);
@@ -162,7 +181,7 @@ function verifyTask(token: string): TaskClaims { return verifyToken<TaskClaims>(
 function verifyFile(token: string): FileClaims { return verifyToken<FileClaims>(token, "file"); }
 export async function cancelFlashVSR(taskToken: string): Promise<void> {
   const task = verifyTask(taskToken);
-  const response = await fetchWithTimeout(new URL("interrupt", comfyBase()), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt_id: task.promptId }) });
+  const response = await fetchWithTimeout(new URL("api/comfy/proxy/interrupt", comfyBase()), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt_id: task.promptId }) });
   if (!response.ok) throw new Error(`\u53d6\u6d88 FlashVSR \u4efb\u52a1\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
 }
 function outputFile(job: AnyRecord): OutputFile | null {
@@ -178,7 +197,9 @@ export type FlashVSRResult = { status: "processing" | "ready" | "failed"; error?
 // 按任务 ID 轮询结果，不读取或返回服务器其他任务。
 export async function queryFlashVSR(taskToken: string): Promise<FlashVSRResult> {
   const task = verifyTask(taskToken);
-  const response = await fetchWithTimeout(new URL(`history/${encodeURIComponent(task.promptId)}`, comfyBase()), {});
+  const historyUrl = new URL("api/comfy/proxy/history", comfyBase());
+  historyUrl.searchParams.set("prompt_id", task.promptId);
+  const response = await fetchWithTimeout(historyUrl, {});
   const data = await responseJson(response);
   if (!response.ok) {
     const error = response.status === 404
@@ -203,5 +224,5 @@ export async function queryFlashVSR(taskToken: string): Promise<FlashVSRResult> 
 export async function fetchFlashVSRFile(token: string): Promise<Response> {
   const { file } = verifyFile(token);
   const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder, type: file.type });
-  return fetchWithTimeout(new URL(`view?${query.toString()}`, comfyBase()), {}, 10 * 60 * 1000);
+  return fetchWithTimeout(new URL(`api/comfy/view?${query.toString()}`, comfyBase()), {}, 10 * 60 * 1000);
 }

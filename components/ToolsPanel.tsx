@@ -74,7 +74,7 @@ export default function ToolsPanel() {
     submitLock.current = true;
     setTaskStatus("uploading"); setTaskError(""); setResultUrl(""); setTaskToken("");
     const form = new FormData();
-    form.append("image", file, file.name);
+    form.append("file", file, file.name);
     form.append("type", "input");
     form.append("overwrite", "false");
     try {
