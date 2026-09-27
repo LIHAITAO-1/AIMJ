@@ -1134,3 +1134,11 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .flashvsr-connection-note.is-ready { border-color: #cfe7dc; background: #f3fbf7; }
 .flashvsr-connection-note.is-ready strong { color: #3d8063; }
 .flashvsr-connection-note.is-ready .flashvsr-status-dot { background: #49aa78; }
+
+.auto-canvas-page .canvas-toolbar select:disabled {
+  border-color: rgba(117, 153, 179, .12);
+  color: #718191;
+  background: #0b1016;
+  opacity: .48;
+  cursor: not-allowed;
+}
