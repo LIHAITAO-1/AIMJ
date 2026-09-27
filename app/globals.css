@@ -926,3 +926,54 @@ select {
   box-shadow: 0 0 0 2px rgba(66, 217, 232, .12);
 }
 .auto-canvas-page .canvas-generator-settings option { color: #dceaf4; background: #0d151e; }
+
+
+.auto-canvas-page .canvas-context-menu-rich { overflow: visible; }
+.auto-canvas-page .canvas-context-submenu { position: relative; }
+.auto-canvas-page .canvas-context-submenu-trigger {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.auto-canvas-page .canvas-context-submenu-arrow { color: #69dbe8; font-size: 18px; line-height: 1; }
+.auto-canvas-page .canvas-context-submenu-panel {
+  position: absolute;
+  z-index: 2;
+  top: -7px;
+  left: 100%;
+  display: none;
+  width: max-content;
+  min-width: 178px;
+  max-width: min(260px, calc(100vw - 280px));
+  gap: 3px;
+  padding: 8px;
+  border: 1px solid rgba(66, 217, 232, .3);
+  border-radius: 9px;
+  background: linear-gradient(155deg, #141e29, #0b1119);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, .58), 0 0 20px rgba(66, 217, 232, .08);
+}
+.auto-canvas-page .canvas-context-submenu:hover > .canvas-context-submenu-panel,
+.auto-canvas-page .canvas-context-submenu:focus-within > .canvas-context-submenu-panel,
+.auto-canvas-page .canvas-context-submenu.is-open > .canvas-context-submenu-panel { display: grid; }
+.auto-canvas-page .canvas-context-submenu-panel button { white-space: nowrap; }
+.auto-canvas-page .canvas-context-submenu-panel button:hover,
+.auto-canvas-page .canvas-context-submenu-panel button:focus-visible { color: #eaffff; background: rgba(66, 217, 232, .14); }
+
+.auto-canvas-page .canvas-context-submenu-panel::before {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  bottom: 0;
+  width: 8px;
+  content: "";
+}
+.auto-canvas-page .canvas-context-menu-rich.opens-left .canvas-context-submenu-panel {
+  right: 100%;
+  left: auto;
+}
+.auto-canvas-page .canvas-context-menu-rich.opens-left .canvas-context-submenu-panel::before {
+  right: auto;
+  left: 100%;
+}
