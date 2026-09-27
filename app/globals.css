@@ -796,3 +796,114 @@ select {
   @media (max-width: 850px) { .script-shell { width: min(94vw, 700px); padding-top: 35px; } .script-header-row { display: block; } .script-stat-strip { width: max-content; margin-top: 25px; padding-left: 0; border-left: 0; } .script-workspace { grid-template-columns: 1fr; height: auto; min-height: 0; } .episode-sidebar { min-height: 270px; border-right: 0; border-bottom: 1px solid #e0eaf0; } .project-list { max-height: 120px; } .episode-list { max-height: 450px; overflow-x: hidden; overflow-y: auto; } .sidebar-footer { display: none; } .script-reader { height: 850px; } .reader-top, .script-paper, .chapter-nav { padding-left: 25px; padding-right: 25px; } }
   @media (max-width: 560px) { .script-topbar { height: 64px; padding: 0 4vw; } .script-brand-sub, .script-nav a:nth-child(2) { display: none; } .script-nav { gap: 12px; } .script-shell { width: 92vw; } .script-header-row h1 { font-size: 34px; } .script-toolbar { align-items: stretch; flex-direction: column; } .script-toolbar-actions { width: 100%; flex-wrap: wrap; } .script-upload-button, .script-folder-button, .script-ai-button { flex: 1; } .script-dropzone { display: grid; grid-template-columns: auto 1fr; justify-content: start; } .script-dropzone button { grid-column: 2; margin-left: 0; width: max-content; } .reader-top { align-items: flex-start; gap: 12px; } .reader-top h2 { font-size: 24px; } .script-paper { font-size: 14px; } .script-paper .script-dialogue { grid-template-columns: 54px 1fr; gap: 7px; padding-left: 10px; } .notice-save { display: none; } }
 }
+
+
+.auto-canvas-page {
+  --auto-canvas-bg: #070a0f;
+  --auto-canvas-panel: #0d121a;
+  --auto-canvas-raised: #121a24;
+  --auto-canvas-line: rgba(108, 145, 170, .2);
+  --auto-canvas-text: #e4edf5;
+  --auto-canvas-muted: #8193a5;
+  --auto-canvas-cyan: #42d9e8;
+  min-height: 100vh;
+  color: var(--auto-canvas-text);
+  background: var(--auto-canvas-bg);
+  color-scheme: dark;
+}
+
+.auto-canvas-page .canvas-topbar {
+  border-bottom-color: var(--auto-canvas-line);
+  background: rgba(10, 14, 21, .96);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .28);
+}
+.auto-canvas-page .canvas-title strong { color: #eef7ff; }
+.auto-canvas-page .canvas-title span { color: var(--auto-canvas-muted); }
+.auto-canvas-page .canvas-back,
+.auto-canvas-page .canvas-toolbar button,
+.auto-canvas-page .canvas-toolbar select,
+.auto-canvas-page .canvas-zoom-control {
+  border-color: rgba(117, 153, 179, .24);
+  color: #b9cad8;
+  background: #111822;
+}
+.auto-canvas-page .canvas-back:hover,
+.auto-canvas-page .canvas-toolbar button:hover,
+.auto-canvas-page .canvas-zoom-control button:hover {
+  border-color: rgba(66, 217, 232, .55);
+  color: #e9fdff;
+  background: #162530;
+}
+.auto-canvas-page .canvas-segment { border-color: var(--auto-canvas-line); background: #090e15; }
+.auto-canvas-page .canvas-segment button.is-active,
+.auto-canvas-page .canvas-toolbar > button.is-active {
+  border-color: rgba(66, 217, 232, .7);
+  color: #041014;
+  background: linear-gradient(135deg, #45dce7, #69b9ff);
+  box-shadow: 0 0 18px rgba(66, 217, 232, .2);
+}
+.auto-canvas-page .canvas-zoom-control button { color: #b9cad8; }
+.auto-canvas-page .canvas-zoom-control span { color: #d6e8f5; }
+.auto-canvas-page .canvas-stage-shell { border-right-color: var(--auto-canvas-line); background: #090d13; }
+.auto-canvas-page .canvas-stage-head { background: linear-gradient(90deg, #0b1119, #0a0e15); }
+.auto-canvas-page .canvas-eyebrow { color: var(--auto-canvas-cyan); }
+.auto-canvas-page .canvas-stage-head h1 { color: #e5f1fa; }
+.auto-canvas-page .canvas-status { color: #8297a9; }
+.auto-canvas-page .canvas-stage {
+  background-color: #080c12;
+  background-image: linear-gradient(rgba(95, 133, 160, .105) 1px, transparent 1px), linear-gradient(90deg, rgba(95, 133, 160, .105) 1px, transparent 1px);
+}
+.auto-canvas-page .canvas-edges path { stroke: #438da1; filter: drop-shadow(0 0 3px rgba(66, 217, 232, .22)); }
+.auto-canvas-page .canvas-edge-data { stroke: #55bac5; }
+.auto-canvas-page .canvas-edges path:not(.canvas-connection-preview):hover { stroke: #63e6f2; filter: drop-shadow(0 0 6px rgba(66, 217, 232, .65)); }
+.auto-canvas-page .canvas-connection-preview { stroke: #69e8f4; filter: drop-shadow(0 0 6px rgba(66, 217, 232, .65)); }
+.auto-canvas-page .canvas-node {
+  border-color: rgba(112, 151, 177, .35);
+  border-radius: 12px;
+  color: #dce8f1;
+  background: linear-gradient(155deg, #151e29, #0d131b 72%);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .42), inset 0 1px rgba(255, 255, 255, .035);
+}
+.auto-canvas-page .canvas-node.node-image-generate,
+.auto-canvas-page .canvas-node.node-video-generate { border-color: rgba(66, 217, 232, .35); background: linear-gradient(150deg, #10212a, #0d141d 75%); }
+.auto-canvas-page .canvas-node.node-output { border-color: rgba(132, 166, 255, .4); background: linear-gradient(150deg, #171c2b, #10141d 75%); }
+.auto-canvas-page .canvas-node.is-selected {
+  border-color: #51dce9;
+  box-shadow: 0 0 0 1px rgba(81, 220, 233, .72), 0 0 25px rgba(54, 195, 221, .2), 0 16px 38px rgba(0, 0, 0, .48);
+}
+.auto-canvas-page .canvas-node-head { border-bottom-color: rgba(112, 151, 177, .2); color: #dcebf5; background: rgba(255, 255, 255, .035); }
+.auto-canvas-page .canvas-node-head button { color: #8195a7; }
+.auto-canvas-page .canvas-node-head button:hover { color: #ff9a9a; background: rgba(255, 94, 112, .12); }
+.auto-canvas-page .canvas-node textarea {
+  border-color: rgba(112, 151, 177, .24);
+  color: #d7e8f4;
+  background: #090f16;
+}
+.auto-canvas-page .canvas-node textarea::placeholder { color: #63788a; }
+.auto-canvas-page .canvas-node textarea:focus { border-color: rgba(66, 217, 232, .72); box-shadow: 0 0 0 3px rgba(66, 217, 232, .1); }
+.auto-canvas-page .canvas-node-copy { color: #91a7b8; }
+.auto-canvas-page .canvas-upload,
+.auto-canvas-page .canvas-empty-output { color: #8298aa; }
+.auto-canvas-page .canvas-node-action { color: #051216; background: linear-gradient(135deg, #42d9e8, #62baff); box-shadow: 0 0 16px rgba(66, 217, 232, .14); }
+.auto-canvas-page .canvas-node-action:hover { background: linear-gradient(135deg, #78eff4, #84c8ff); }
+.auto-canvas-page .canvas-port-label { color: #9eb4c5; }
+.auto-canvas-page .canvas-port.is-connect-target .canvas-port-label { color: #e6f5ff; background: #111a24; box-shadow: 0 4px 16px rgba(0, 0, 0, .5); }
+.auto-canvas-page .canvas-selection-bounds { border-color: #63dce9; background: rgba(66, 217, 232, .055); }
+.auto-canvas-page .canvas-marquee { border-color: #63dce9; background: rgba(66, 217, 232, .1); }
+.auto-canvas-page .canvas-agent { border-left-color: var(--auto-canvas-line); background: #0c1118; }
+.auto-canvas-page .canvas-agent-head { border-bottom-color: var(--auto-canvas-line); background: linear-gradient(135deg, #121d29, #0d141d); }
+.auto-canvas-page .canvas-agent-head strong { color: #e6f4fc; }
+.auto-canvas-page .canvas-agent-head span { color: #8297a9; }
+.auto-canvas-page .canvas-agent-head .agent-online { color: #64e2c0; }
+.auto-canvas-page .canvas-agent-empty { color: #7f93a5; }
+.auto-canvas-page .canvas-message > div { border-color: rgba(112, 151, 177, .2); color: #c5d6e3; background: #121a24; }
+.auto-canvas-page .canvas-message.user > div { border-color: rgba(66, 217, 232, .35); color: #eaffff; background: #12313b; }
+.auto-canvas-page .canvas-confirm { border-color: rgba(244, 196, 107, .35); color: #e8d4a6; background: #211b10; }
+.auto-canvas-page .canvas-confirm button { border-color: rgba(244, 196, 107, .28); color: #dbc99e; background: #18160f; }
+.auto-canvas-page .canvas-confirm .agent-confirm { border-color: #42cbbd; color: #061411; background: #42cbbd; }
+.auto-canvas-page .canvas-agent-compose { border-top-color: var(--auto-canvas-line); background: #0c1118; }
+.auto-canvas-page .canvas-agent-compose textarea { border-color: rgba(112, 151, 177, .25); color: #dce8f1; background: #080d13; }
+.auto-canvas-page .canvas-agent-compose textarea::placeholder { color: #687d8f; }
+.auto-canvas-page .canvas-agent-compose textarea:focus { border-color: rgba(66, 217, 232, .72); box-shadow: 0 0 0 3px rgba(66, 217, 232, .1); }
+.auto-canvas-page .canvas-agent-compose button { color: #061216; background: linear-gradient(135deg, #42d9e8, #62baff); }
+.auto-canvas-page :focus-visible { outline: 2px solid rgba(66, 217, 232, .8); outline-offset: 2px; }
