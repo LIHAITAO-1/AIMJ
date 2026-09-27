@@ -465,11 +465,16 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   }, [document?.mode, document?.scopeId, document?.nodes.length, zoom]);
 
   useEffect(() => {
-    const stage = canvasRef.current;
-    if (!stage) return;
-    const handleNativeWheel = (event: WheelEvent) => {
+    const handleModifiedWheel = (event: WheelEvent) => {
+      if (!event.altKey && !event.ctrlKey && !event.metaKey) return;
+
+// 按住修饰键滚轮时阻止浏览器缩放页面;指针位于画布上时只缩放画布。
       event.preventDefault();
       event.stopPropagation();
+
+      const stage = canvasRef.current;
+      if (!stage || !stage.contains(event.target as Node)) return;
+
       const rect = stage.getBoundingClientRect();
       const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
       const nextZoom = Math.max(0.35, Math.min(1.8, zoom * Math.pow(1.0015, -event.deltaY)));
@@ -477,8 +482,9 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       setPan((current) => zoomPanAtViewportPoint(point, current, zoom, nextZoom));
       setZoom(nextZoom);
     };
-    stage.addEventListener("wheel", handleNativeWheel, { passive: false });
-    return () => stage.removeEventListener("wheel", handleNativeWheel);
+
+    window.document.addEventListener("wheel", handleModifiedWheel, { capture: true, passive: false });
+    return () => window.document.removeEventListener("wheel", handleModifiedWheel, true);
   }, [zoom]);
 
   useEffect(() => {
