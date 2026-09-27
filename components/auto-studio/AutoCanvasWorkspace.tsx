@@ -58,6 +58,10 @@ function sceneNodeId(shotId: string, role: string) {
   return `scene-${role}-${shotId}`;
 }
 
+function sceneScopeId(shot: AutoCanvasShot) {
+  return `scene-no:${shot.sceneNo}`;
+}
+
 function makeSceneShotGroup(shot: AutoCanvasShot, index: number, firstY: number, characters: Character[], props: Prop[]) {
   const y = firstY + index * 620;
   const storyId = `scene-shot-${shot.id}`;
@@ -115,7 +119,7 @@ function makeSceneDocument(shot: AutoCanvasShot, scene: Scene | undefined, chara
     nodes.push(...group.nodes);
     edges.push(...group.edges);
   });
-  return { version: 1, mode: "scene", scopeId: shot.sceneId, nodes, edges, updatedAt: new Date().toISOString() };
+  return { version: 1, mode: "scene", scopeId: sceneScopeId(shot), nodes, edges, updatedAt: new Date().toISOString() };
 }
 
 function makeDocument(shot: AutoCanvasShot, scene: Scene | undefined, characters: Character[]): CanvasDocument {
@@ -291,7 +295,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   const characters = project?.characters || [];
   const targetShot = useMemo(() => shots.find((shot) => shot.id === targetShotId) || shots[0] || null, [shots, targetShotId]);
   const targetScene = scenes.find((scene) => scene.id === targetShot?.sceneId);
-  const scopedShots = mode === "scene" ? shots.filter((shot) => shot.sceneId === targetShot?.sceneId) : targetShot ? [targetShot] : [];
+  const scopedShots = mode === "scene" ? shots.filter((shot) => shot.sceneNo === targetShot?.sceneNo) : targetShot ? [targetShot] : [];
   const selectionBounds = useMemo(() => {
     if (!document || !selectedNodeIds.length) return null;
     const selectedNodes = document.nodes.filter((node) => selectedNodeIds.includes(node.id));
@@ -557,7 +561,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
 
   useEffect(() => {
     if (!project || !targetShot) return;
-    const scopeId = mode === "scene" ? targetShot.sceneId : targetShot.id;
+    const scopeId = mode === "scene" ? sceneScopeId(targetShot) : targetShot.id;
     const stored = window.localStorage.getItem(storageKey(project.id, mode, scopeId));
     if (stored) {
       try {
