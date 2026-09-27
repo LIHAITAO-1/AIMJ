@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { Box } from "lucide-react";
+import { ArrowLeft, ArrowUp, Box } from "lucide-react";
 import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { normalizeProject, type Character, type Prop, type Scene, type Shot, type StudioProject } from "@/lib/auto-studio/normalization";
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
