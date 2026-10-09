@@ -629,6 +629,7 @@ function makeSampleProject(): StudioProject {
 
 export default function AutoStudio() {
   const router = useRouter();
+  const [workspaceTheme, setWorkspaceTheme] = useState<"dark" | "light">("dark");
   const searchParams = useSearchParams();
   // 工具页作为独立标签与剧本、分镜共用工作台导航。
   const [tab, setTabState] = useState<Tab>(() => {
@@ -769,6 +770,17 @@ export default function AutoStudio() {
   const assistantFileRef = useRef<HTMLInputElement>(null);
   const remoteSaveWarning = useRef(false);
   const storageError = useRef(false);
+
+  // 将工作台外观保存在本地，避免刷新页面后重置为默认主题。
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem("aimj:auto-theme");
+    if (savedTheme === "dark" || savedTheme === "light") setWorkspaceTheme(savedTheme);
+  }, []);
+
+  function changeWorkspaceTheme(theme: "dark" | "light") {
+    setWorkspaceTheme(theme);
+    window.localStorage.setItem("aimj:auto-theme", theme);
+  }
 
   function setTab(nextTab: Tab) {
     setTabState(nextTab);
@@ -4592,7 +4604,7 @@ export default function AutoStudio() {
   }
 
   return (
-    <div className="auto-app">
+    <div className="auto-app" data-theme={workspaceTheme}>
       <AutoSidebar
         projects={projects}
         activeProjectId={activeProjectId}
@@ -5647,6 +5659,24 @@ export default function AutoStudio() {
         {tab === "settings" && (
           <section className="auto-content">
             <div className="auto-settings-grid">
+              <div className="auto-panel auto-theme-settings">
+                <div className="auto-panel-title">
+                  <span>工作区外观</span>
+                  <span className="auto-file-hint">仅影响 Auto 工作台</span>
+                </div>
+                <div className="auto-theme-options" role="group" aria-label="工作区背景色">
+                  <button type="button" className={`auto-theme-option ${workspaceTheme === "dark" ? "is-selected" : ""}`} aria-pressed={workspaceTheme === "dark"} onClick={() => changeWorkspaceTheme("dark")}>
+                    <span className="auto-theme-preview auto-theme-preview-dark" aria-hidden="true" />
+                    <span><strong>暗黑背景</strong><small>深色工作区，适合低光环境</small></span>
+                    <span className="auto-theme-radio" aria-hidden="true" />
+                  </button>
+                  <button type="button" className={`auto-theme-option ${workspaceTheme === "light" ? "is-selected" : ""}`} aria-pressed={workspaceTheme === "light"} onClick={() => changeWorkspaceTheme("light")}>
+                    <span className="auto-theme-preview auto-theme-preview-light" aria-hidden="true" />
+                    <span><strong>亮白背景</strong><small>明亮清晰，适合日间使用</small></span>
+                    <span className="auto-theme-radio" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
               <div className="auto-panel">
                 <div className="auto-panel-title">
                   <span>语言大模型</span>
