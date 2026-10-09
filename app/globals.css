@@ -1748,3 +1748,24 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
   background: #17222d;
   opacity: .72;
 }
+
+/* 暗黑主题下压暗自动化流程卡片，完成态使用低饱和绿底并保持文字清晰。 */
+.auto-app[data-theme="dark"] .auto-live-pill {
+  border: 1px solid #285b50;
+  color: #9ce2c5;
+  background: #16352f;
+}
+.auto-app[data-theme="dark"] .auto-flow-item {
+  border-color: #2d4352;
+  background: #15222e;
+}
+.auto-app[data-theme="dark"] .auto-flow-item b { color: #93afbf; }
+.auto-app[data-theme="dark"] .auto-flow-item strong { color: #d4e3ed; }
+.auto-app[data-theme="dark"] .auto-flow-item span { color: #9aafbd; }
+.auto-app[data-theme="dark"] .auto-flow-item i { color: #8499a8; }
+.auto-app[data-theme="dark"] .auto-flow-item.is-done {
+  border-color: #315849;
+  background: #172c26;
+}
+.auto-app[data-theme="dark"] .auto-flow-item.is-done b,
+.auto-app[data-theme="dark"] .auto-flow-item.is-done i { color: #83d5b2; }
