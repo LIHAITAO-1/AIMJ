@@ -1882,3 +1882,11 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
   color: #efadb5;
   background: #2a1c23;
 }
+
+/* 暗黑主题下统一素材卡片中的统计标签和角色属性标签，避免浅色胶囊块刺眼。 */
+.auto-app[data-theme="dark"] .auto-tag-row span {
+  border: 1px solid #304858;
+  color: #b5d8e3;
+  background: #1a303c;
+}
+.auto-app[data-theme="dark"] .auto-tag-row span strong { color: #d7edf3; }
