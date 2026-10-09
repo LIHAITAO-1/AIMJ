@@ -1890,3 +1890,62 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
   background: #1a303c;
 }
 .auto-app[data-theme="dark"] .auto-tag-row span strong { color: #d7edf3; }
+
+/* 统一 Auto 工作台内所有原生下拉框的圆角、间距、箭头、焦点和禁用状态。 */
+.auto-app select {
+  appearance: none;
+  min-width: 0;
+  padding-right: 30px;
+  border-radius: 7px;
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  cursor: pointer;
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
+}
+.auto-app select:disabled { cursor: not-allowed; }
+.auto-app select:focus-visible {
+  outline: none;
+  border-color: #4db7c9;
+  box-shadow: 0 0 0 3px rgba(77, 183, 201, .16);
+}
+.auto-app select option { font: inherit; }
+.auto-app[data-theme="dark"] select {
+  color-scheme: dark;
+  border-color: #304657;
+  color: #d3e1eb;
+  background-color: #101a25;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239bb5c5' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+.auto-app[data-theme="dark"] select:hover:not(:disabled) {
+  border-color: #426175;
+  background-color: #142231;
+}
+.auto-app[data-theme="dark"] select option {
+  color: #d5e3ed;
+  background: #111c28;
+}
+.auto-app[data-theme="dark"] select option:checked,
+.auto-app[data-theme="dark"] select option:hover,
+.auto-app[data-theme="dark"] select option:focus {
+  color: #e7f8fc;
+  background: #214454 linear-gradient(0deg, #214454, #214454);
+}
+.auto-app[data-theme="light"] select {
+  color-scheme: light;
+  border-color: #d4e0e5;
+  color: #29424f;
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23677f8b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+.auto-app[data-theme="light"] select:hover:not(:disabled) { border-color: #8bbac5; }
+.auto-app[data-theme="light"] select option {
+  color: #29424f;
+  background: #fff;
+}
+.auto-app[data-theme="light"] select option:checked,
+.auto-app[data-theme="light"] select option:hover,
+.auto-app[data-theme="light"] select option:focus {
+  color: #174e5d;
+  background: #e7f3f6 linear-gradient(0deg, #e7f3f6, #e7f3f6);
+}
