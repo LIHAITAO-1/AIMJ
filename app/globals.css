@@ -1479,8 +1479,10 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .auto-app[data-theme="light"] .auto-topbar { border-color: #dce5e9; background: rgba(248, 251, 252, .9); }
 .auto-app[data-theme="light"] .auto-eyebrow { color: #31869a; }
 .auto-app[data-theme="light"] .auto-section-heading p,
-.auto-app[data-theme="light"] .auto-file-hint,
-.auto-app[data-theme="light"] .auto-count-strip span { color: #718591; }
+.auto-app[data-theme="light"] .auto-file-hint { color: #718591; }
+/* 亮色背景下加深统计数字与标签，避免浅青色文字在白底上失去对比度。 */
+.auto-app[data-theme="light"] .auto-count-strip strong { color: #246b7e; }
+.auto-app[data-theme="light"] .auto-count-strip span { color: #536b78; }
 .auto-app[data-theme="light"] .auto-panel,
 .auto-app[data-theme="light"] .auto-asset-card,
 .auto-app[data-theme="light"] .auto-character-card,
@@ -1564,3 +1566,185 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .auto-app[data-theme="light"] button.model-option { border-color: #dce6ea; color: #557484; background: #fbfdfe; }
 .auto-app[data-theme="light"] button.model-option.is-selected { border-color: #7fbecb; background: #eff9fa; box-shadow: 0 0 0 2px rgba(99, 181, 194, .1); }
 .auto-app[data-theme="light"] button.model-option:hover { border-color: #76b8c5; color: #176d7e; background: #edf7f9; }
+
+/* 修复暗黑主题中仍沿用亮色默认样式的模型卡片、AI 助手和空白素材占位区。 */
+.auto-app[data-theme="dark"] .model-option,
+.auto-app[data-theme="dark"] button.model-option {
+  border-color: #2b4053;
+  color: #d6e3ef;
+  background: linear-gradient(145deg, #152231, #111c29);
+}
+.auto-app[data-theme="dark"] .model-option:hover,
+.auto-app[data-theme="dark"] button.model-option:hover {
+  border-color: #477f91;
+  color: #e5f5fc;
+  background: #192b3a;
+}
+.auto-app[data-theme="dark"] .model-option.is-selected,
+.auto-app[data-theme="dark"] button.model-option.is-selected {
+  border-color: #43afc2;
+  color: #e6f7fc;
+  background: linear-gradient(145deg, #173541, #142a37);
+  box-shadow: inset 0 0 0 1px rgba(67, 175, 194, .16), 0 0 0 2px rgba(67, 175, 194, .08);
+}
+.auto-app[data-theme="dark"] .model-option strong { color: #dceaf4; }
+.auto-app[data-theme="dark"] .model-option small { color: #9bafc2; }
+.auto-app[data-theme="dark"] .model-option em { color: #84b8c8; }
+.auto-app[data-theme="dark"] .model-radio { border-color: #7891a5; }
+.auto-app[data-theme="dark"] .model-option.is-selected .model-radio { border-color: #5bc6d8; }
+
+.auto-app[data-theme="dark"] .auto-assistant-panel {
+  border-color: #2b4353;
+  background: #0f1924;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .48);
+}
+.auto-app[data-theme="dark"] .auto-assistant-head button {
+  border-color: rgba(221, 241, 246, .42);
+  color: #f0fbff;
+  background: rgba(5, 24, 31, .18);
+}
+.auto-app[data-theme="dark"] .auto-assistant-head button:hover { background: rgba(5, 24, 31, .38); }
+.auto-app[data-theme="dark"] .auto-assistant-messages { background: #0d1721; }
+.auto-app[data-theme="dark"] .auto-assistant-empty { color: #91a6b6; }
+.auto-app[data-theme="dark"] .auto-assistant-bubble {
+  border-color: #2b4353;
+  color: #d4e2ed;
+  background: #172432;
+}
+.auto-app[data-theme="dark"] .auto-assistant-message.is-user .auto-assistant-bubble {
+  border-color: #167b74;
+  color: #f1fffd;
+  background: #167b74;
+}
+.auto-app[data-theme="dark"] .auto-assistant-confirm {
+  border-color: #705d35;
+  color: #e3d2a8;
+  background: #2a2418;
+}
+.auto-app[data-theme="dark"] .auto-assistant-thought {
+  border-color: #2c514f;
+  background: #142523;
+}
+.auto-app[data-theme="dark"] .auto-assistant-thought button { color: #a8d6d0; }
+.auto-app[data-theme="dark"] .auto-assistant-thought button:hover { background: #1b3432; }
+.auto-app[data-theme="dark"] .auto-assistant-thought > div,
+.auto-app[data-theme="dark"] .auto-assistant-thinking-live { color: #b0c8c8; }
+.auto-app[data-theme="dark"] .auto-assistant-thinking-live {
+  border-color: #315957;
+  background: #172a29;
+}
+.auto-app[data-theme="dark"] .auto-assistant-thinking-live strong { color: #8ed4c8; }
+.auto-app[data-theme="dark"] .auto-assistant-compose {
+  border-color: #293d4d;
+  background: #111d29;
+}
+.auto-app[data-theme="dark"] .auto-assistant-compose textarea {
+  border-color: #304657;
+  color: #d9e6f0;
+  background: #0b141e;
+}
+.auto-app[data-theme="dark"] .auto-assistant-compose textarea::placeholder { color: #8295a8; }
+.auto-app[data-theme="dark"] .auto-assistant-attachments span {
+  color: #afd5d4;
+  background: #1b3335;
+}
+.auto-app[data-theme="dark"] .auto-assistant-attachments button { color: #9cb4b8; }
+.auto-app[data-theme="dark"] .auto-assistant-attachments button:hover { color: #d1eeee; background: #254346; }
+.auto-app[data-theme="dark"] .auto-assistant-undo {
+  border-color: #304656;
+  color: #b1c5d2;
+  background: #172533;
+}
+.auto-app[data-theme="dark"] .auto-assistant-thought > div,
+.auto-app[data-theme="dark"] .auto-assistant-thinking-live > div { scrollbar-color: #426b6b #172a29; }
+
+/* 仅将无图片或加载失败时的占位背景调暗，真实生成图片保持原样显示。 */
+.auto-app[data-theme="dark"] .auto-character-image .auto-image-fallback,
+.auto-app[data-theme="dark"] .auto-scene-image .auto-image-fallback,
+.auto-app[data-theme="dark"] .auto-prop-image .auto-image-fallback {
+  background: radial-gradient(ellipse at 50% 35%, #203747 0, #152432 54%, #101923 100%);
+}
+.auto-app[data-theme="dark"] .auto-character-image > span,
+.auto-app[data-theme="dark"] .auto-scene-image > span {
+  padding: 5px 8px;
+  border: 1px solid rgba(180, 211, 225, .2);
+  border-radius: 5px;
+  color: #e7f2f8;
+  background: rgba(8, 16, 24, .76);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .8);
+}
+.auto-app[data-theme="dark"] .auto-character-image:after,
+.auto-app[data-theme="dark"] .auto-scene-image:after {
+  background: linear-gradient(180deg, transparent 42%, rgba(8, 16, 24, .18) 62%, rgba(8, 16, 24, .82));
+}
+
+/* 分镜列表中的编号、时间、人物标签和生成结果卡片统一适配暗黑主题。 */
+.auto-app[data-theme="dark"] .shot-number {
+  color: #b6eaf3;
+  background: #173746;
+}
+.auto-app[data-theme="dark"] .time-badge {
+  color: #b3cbd8;
+  background: #1b2b39;
+}
+.auto-app[data-theme="dark"] .cast-chip {
+  border-color: #33495a;
+  color: #c6d8e5;
+  background: #172432;
+}
+.auto-app[data-theme="dark"] .cast-chip:hover {
+  border-color: #4e9bad;
+  background: #1b303e;
+}
+.auto-app[data-theme="dark"] .cast-chip-main { color: #c6d8e5; }
+.auto-app[data-theme="dark"] .table-scene .auto-image-fallback,
+.auto-app[data-theme="dark"] .cast-chip .auto-image-fallback {
+  background: #203747;
+}
+.auto-app[data-theme="dark"] .result-placeholder {
+  color: #9bcbd5;
+  background: #1c3542;
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box {
+  border-color: #2c4051;
+  color: #d3e0eb;
+  background: linear-gradient(145deg, #14212e, #101a25);
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box.is-ready {
+  border-color: #315c50;
+  background: linear-gradient(145deg, #142821, #101e1a);
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box.is-failed {
+  border-color: #67404a;
+  background: linear-gradient(145deg, #2a1c23, #20171d);
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box > strong,
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-status > strong,
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-status > div > strong {
+  color: #d2e2ed;
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box > small,
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-status > small,
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-status > div > small {
+  color: #93a8b8;
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box.is-failed .result-status > strong { color: #f0a5b1; }
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-actions button,
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box > button {
+  border-color: #344b5d;
+  color: #b7dce7;
+  background: #192a38;
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-actions button:hover,
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box > button:hover {
+  border-color: #4a98aa;
+  color: #e1f8fc;
+  background: #203846;
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-actions button:disabled,
+.auto-app[data-theme="dark"] .auto-storyboard-table .result-box > button:disabled {
+  border-color: #2b3b49;
+  color: #8395a4;
+  background: #17222d;
+  opacity: .72;
+}
