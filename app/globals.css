@@ -1891,15 +1891,11 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 }
 .auto-app[data-theme="dark"] .auto-tag-row span strong { color: #d7edf3; }
 
-/* 统一 Auto 工作台内所有原生下拉框的圆角、间距、箭头、焦点和禁用状态。 */
+/* 保留浏览器原生下拉箭头，只统一菜单颜色、圆角与焦点状态，避免箭头重复叠加。 */
 .auto-app select {
-  appearance: none;
+  appearance: auto;
   min-width: 0;
-  padding-right: 30px;
   border-radius: 7px;
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 12px 12px;
   cursor: pointer;
   transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
 }
@@ -1915,7 +1911,6 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
   border-color: #304657;
   color: #d3e1eb;
   background-color: #101a25;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239bb5c5' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 .auto-app[data-theme="dark"] select:hover:not(:disabled) {
   border-color: #426175;
@@ -1936,7 +1931,6 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
   border-color: #d4e0e5;
   color: #29424f;
   background-color: #fff;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23677f8b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 .auto-app[data-theme="light"] select:hover:not(:disabled) { border-color: #8bbac5; }
 .auto-app[data-theme="light"] select option {
@@ -1996,9 +1990,7 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
   width: 60px;
   max-width: 100%;
   min-height: 28px;
-  padding: 0 20px 0 7px;
-  background-position: right 6px center;
-  background-size: 10px 10px;
+  padding: 0 6px;
   line-height: 1.2;
   text-align: left;
 }
