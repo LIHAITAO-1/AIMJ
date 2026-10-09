@@ -1793,3 +1793,92 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 
 /* 暗黑主题下将“工具”页标题改为与“道具”等工作区标题一致的浅色。 */
 .auto-app[data-theme="dark"] .auto-tools-heading h2 { color: #e5f0fa; }
+
+/* 工具目录和 FlashVSR 页面在暗黑主题下使用统一的深色卡片与高对比文字。 */
+.auto-app[data-theme="dark"] .auto-tool-card {
+  border-color: #2a4052;
+  color: #d6e4ef;
+  background: linear-gradient(155deg, #152331 0%, #101a25 100%);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .16);
+}
+.auto-app[data-theme="dark"] .auto-tool-card:hover {
+  border-color: #477f91;
+  background: linear-gradient(155deg, #1a2d3c 0%, #13212d 100%);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, .25);
+}
+.auto-app[data-theme="dark"] .auto-tool-card-title { color: #e0edf6; }
+.auto-app[data-theme="dark"] .auto-tool-card-desc { color: #9aafbf; }
+.auto-app[data-theme="dark"] .auto-tool-card-foot { color: #8ec8d5; }
+.auto-app[data-theme="dark"] .auto-tool-icon.h3 {
+  color: #c8f7e7;
+  background: linear-gradient(145deg, #176453, #12483e);
+}
+.auto-app[data-theme="dark"] .auto-tool-back {
+  border-color: #304657;
+  color: #c0d3df;
+  background: #172431;
+}
+.auto-app[data-theme="dark"] .auto-tool-back:hover {
+  border-color: #4b8797;
+  color: #e4f6fa;
+  background: #1b303e;
+}
+.auto-app[data-theme="dark"] .flashvsr-options-row .flashvsr-setting {
+  border-color: #2d4354;
+  background: linear-gradient(145deg, #15222f, #111c27);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .16);
+}
+.auto-app[data-theme="dark"] .flashvsr-label-row strong { color: #d7e5ef; }
+.auto-app[data-theme="dark"] .flashvsr-label-row > span { color: #91a7b7; }
+.auto-app[data-theme="dark"] .flashvsr-mode { background: #0d1721; }
+.auto-app[data-theme="dark"] .flashvsr-segment button { color: #b7c8d7; background: #1a2937; }
+.auto-app[data-theme="dark"] .flashvsr-segment button:hover { background: #223748; }
+.auto-app[data-theme="dark"] .flashvsr-segment button.is-active {
+  color: #fff;
+  background: linear-gradient(105deg, #4287f5, #3268ef);
+}
+.auto-app[data-theme="dark"] .flashvsr-setting > p { color: #9aafbf; }
+.auto-app[data-theme="dark"] .flashvsr-setting > p b { color: #7eafff; }
+.auto-app[data-theme="dark"] .flashvsr-upload,
+.auto-app[data-theme="dark"] .flashvsr-output-preview { border-color: #334b5d; }
+.auto-app[data-theme="dark"] .flashvsr-upload { background: #102433; }
+.auto-app[data-theme="dark"] .flashvsr-upload:hover { border-color: #5482bd; background: #142d40; }
+.auto-app[data-theme="dark"] .flashvsr-output-preview { background: #102433; }
+.auto-app[data-theme="dark"] .flashvsr-output-preview > span { color: #b9cad5; }
+.auto-app[data-theme="dark"] .flashvsr-scale-select {
+  border-color: #344b5e;
+  color: #d5e3ee;
+  background: #0c1520;
+}
+.auto-app[data-theme="dark"] .flashvsr-upload-empty b { color: #d5e3ee; }
+.auto-app[data-theme="dark"] .flashvsr-upload-empty small,
+.auto-app[data-theme="dark"] .flashvsr-file-row { color: #a1b4c2; }
+.auto-app[data-theme="dark"] .flashvsr-file-row small { color: #8499aa; }
+.auto-app[data-theme="dark"] .flashvsr-connection-note {
+  border-color: #5b4a2d;
+  background: #282317;
+}
+.auto-app[data-theme="dark"] .flashvsr-connection-note strong { color: #e4cb91; }
+.auto-app[data-theme="dark"] .flashvsr-connection-note p { color: #c1ad7f; }
+.auto-app[data-theme="dark"] .flashvsr-connection-note.is-error {
+  border-color: #67404a;
+  background: #2a1c23;
+}
+.auto-app[data-theme="dark"] .flashvsr-connection-note.is-error strong,
+.auto-app[data-theme="dark"] .flashvsr-connection-note.is-error p { color: #efabb5; }
+.auto-app[data-theme="dark"] .flashvsr-connection-note.is-ready {
+  border-color: #315849;
+  background: #172c26;
+}
+.auto-app[data-theme="dark"] .flashvsr-connection-note.is-ready strong { color: #9ce0bd; }
+.auto-app[data-theme="dark"] .flashvsr-start:disabled {
+  color: #c0d2e9;
+  background: linear-gradient(105deg, #31588f, #294976);
+  box-shadow: none;
+  opacity: .82;
+}
+.auto-app[data-theme="dark"] .flashvsr-cancel {
+  border-color: #63414a;
+  color: #efadb5;
+  background: #2a1c23;
+}
