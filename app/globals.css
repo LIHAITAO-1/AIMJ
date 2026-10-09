@@ -1790,3 +1790,6 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .auto-app[data-theme="dark"] .auto-storyboard-row.is-selected td:first-child {
   box-shadow: inset 3px 0 #39a4b8, inset 0 1px 0 #3e7787, inset 0 -1px 0 #3e7787;
 }
+
+/* 暗黑主题下将“工具”页标题改为与“道具”等工作区标题一致的浅色。 */
+.auto-app[data-theme="dark"] .auto-tools-heading h2 { color: #e5f0fa; }
