@@ -1769,3 +1769,24 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 }
 .auto-app[data-theme="dark"] .auto-flow-item.is-done b,
 .auto-app[data-theme="dark"] .auto-flow-item.is-done i { color: #83d5b2; }
+
+/* 暗黑主题下统一道具标签与选中分镜行的颜色，避免出现白色标签和过亮高亮底色。 */
+.auto-app[data-theme="dark"] .prop-chip {
+  border-color: #344a5a;
+  color: #c6d8e5;
+  background: #172532;
+}
+.auto-app[data-theme="dark"] .prop-chip > button:first-child {
+  color: #c6d8e5;
+  background: transparent;
+}
+.auto-app[data-theme="dark"] .prop-chip-remove { color: #91a8b7; }
+.auto-app[data-theme="dark"] .prop-chip-remove:hover { color: #f0a5b1; }
+.auto-app[data-theme="dark"] .prop-chip .auto-image-fallback { background: #203747; }
+.auto-app[data-theme="dark"] .auto-storyboard-row.is-selected td {
+  background: #192d3a;
+  box-shadow: inset 0 1px 0 #3e7787, inset 0 -1px 0 #3e7787;
+}
+.auto-app[data-theme="dark"] .auto-storyboard-row.is-selected td:first-child {
+  box-shadow: inset 3px 0 #39a4b8, inset 0 1px 0 #3e7787, inset 0 -1px 0 #3e7787;
+}
