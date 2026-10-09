@@ -894,6 +894,28 @@ select {
 }
 .auto-canvas-page .canvas-node.node-image-generate,
 .auto-canvas-page .canvas-node.node-video-generate { border-color: rgba(66, 217, 232, .35); background: linear-gradient(150deg, #10212a, #0d141d 75%); }
+.auto-canvas-page .canvas-node.node-image,
+.auto-canvas-page .canvas-node.node-video {
+  background-color: #f4f8f8;
+  background-image: repeating-conic-gradient(#e5eeee 0 25%, #f8fbfb 0 50%);
+  background-position: 0 0;
+  background-size: 16px 16px;
+}
+.auto-canvas-page .canvas-node.node-image > img,
+.auto-canvas-page .canvas-node.node-video > video {
+  max-height: 138px;
+  object-fit: contain;
+  background-color: #f4f8f8;
+  background-image: repeating-conic-gradient(#e5eeee 0 25%, #f8fbfb 0 50%);
+  background-position: 0 0;
+  background-size: 16px 16px;
+}
+.auto-canvas-page .canvas-node.node-image .canvas-upload-actions,
+.auto-canvas-page .canvas-node.node-video .canvas-upload-actions {
+  background-image: repeating-conic-gradient(#e5eeee 0 25%, #f8fbfb 0 50%);
+  background-position: 0 0;
+  background-size: 16px 16px;
+}
 .auto-canvas-page .canvas-node.node-output { border-color: rgba(132, 166, 255, .4); background: linear-gradient(150deg, #171c2b, #10141d 75%); }
 .auto-canvas-page .canvas-node.is-selected {
   border-color: #51dce9;
