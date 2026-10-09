@@ -1990,3 +1990,27 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .auto-app[data-theme] *::-webkit-scrollbar-corner { background: var(--auto-scroll-track); }
 .auto-app[data-theme]::-webkit-scrollbar-button,
 .auto-app[data-theme] *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+
+/* 画面连续下拉框位于窄列中，单独收紧箭头与内边距，避免“否”字被挤压或与箭头重叠。 */
+.auto-app .auto-storyboard-table .col-continuity select {
+  width: 60px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 20px 0 7px;
+  background-position: right 6px center;
+  background-size: 10px 10px;
+  line-height: 1.2;
+  text-align: left;
+}
+.auto-app[data-theme="dark"] .auto-storyboard-table .col-continuity select:disabled {
+  border-color: #304454;
+  color: #9aafbd;
+  background-color: #17232e;
+  opacity: 1;
+}
+.auto-app[data-theme="light"] .auto-storyboard-table .col-continuity select:disabled {
+  border-color: #d4e0e5;
+  color: #718591;
+  background-color: #f1f5f7;
+  opacity: 1;
+}
