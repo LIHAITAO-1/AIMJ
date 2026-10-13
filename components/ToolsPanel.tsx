@@ -24,6 +24,26 @@ type ToolView = "catalog" | "flashvsr";
 type UpscaleMode = "tiny" | "full";
 type Scale = 2 | 4 | 6;
 type TaskStatus = "idle" | "uploading" | "processing" | "cancelling" | "ready" | "failed" | "cancelled";
+type ApiResponse = Record<string, unknown>;
+// 保留服务端原始错误；代理返回 HTML 或空响应时也展示 HTTP 状态，避免界面只显示“处理失败”。
+async function readApiResponse(response: Response): Promise<ApiResponse> {
+  const text = await response.text();
+  try {
+    const data: unknown = JSON.parse(text);
+    return data && typeof data === "object" && !Array.isArray(data) ? data as ApiResponse : { error: text.slice(0, 1200) };
+  } catch {
+    const detail = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 800);
+    return { error: detail || `\u670d\u52a1\u5668\u8fd4\u56de\u4e86\u65e0\u6cd5\u89e3\u6790\u7684\u54cd\u5e94\uff08HTTP ${response.status}\uff09` };
+  }
+}
+function errorText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return errorText(record.message || record.error) || JSON.stringify(value);
+  }
+  return "";
+}
 function formatFileSize(size: number) { return size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`; }
 
 export default function ToolsPanel() {
@@ -52,12 +72,15 @@ export default function ToolsPanel() {
       polling = true;
       try {
         const response = await fetch(`/api/flashvsr/result?token=${encodeURIComponent(taskToken)}`, { cache: "no-store" });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || data.ok === false) throw new Error(data.error || "FlashVSR \u72b6\u6001\u67e5\u8be2\u5931\u8d25");
+        const data = await readApiResponse(response);
+        if (!response.ok || data.ok === false) throw new Error(errorText(data.error) || `\u72b6\u6001\u67e5\u8be2\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
         if (!active) return;
         setTaskError("");
         if (data.status === "ready" && typeof data.fileUrl === "string") { setResultUrl(data.fileUrl); setTaskStatus("ready"); }
-        else if (data.status === "failed") { setTaskError(data.error || c.failed); setTaskStatus("failed"); }
+        else if (data.status === "failed") {
+          setTaskError(errorText(data.error) || "\u670d\u52a1\u5668\u5df2\u6807\u8bb0\u4efb\u52a1\u5931\u8d25\uff0c\u4f46\u672a\u8fd4\u56de\u5177\u4f53\u539f\u56e0\uff1b\u8bf7\u91cd\u8bd5\u6216\u67e5\u770b 5090 ComfyUI \u6267\u884c\u65e5\u5fd7");
+          setTaskStatus("failed");
+        }
       } catch (error) {
         if (active) setTaskError(error instanceof Error ? error.message : c.failed);
       } finally { polling = false; }
@@ -77,8 +100,8 @@ export default function ToolsPanel() {
     form.append("overwrite", "false");
     try {
       const response = await fetch(`/api/flashvsr?mode=${mode}&scale=${scale}`, { method: "POST", body: form });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data.ok !== true || typeof data.taskToken !== "string") throw new Error(data.error || c.failed);
+      const data = await readApiResponse(response);
+      if (!response.ok || data.ok !== true || typeof data.taskToken !== "string") throw new Error(errorText(data.error) || `\u4efb\u52a1\u63d0\u4ea4\u5931\u8d25\uff08HTTP ${response.status}\uff0c\u670d\u52a1\u5668\u672a\u63d0\u4f9b\u9519\u8bef\u8be6\u60c5\uff09`);
       setTaskToken(data.taskToken); setTaskStatus("processing");
     } catch (error) {
       setTaskError(error instanceof Error ? error.message : c.failed); setTaskStatus("failed");
