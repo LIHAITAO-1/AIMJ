@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, ArrowUpRight, Film, Gauge, Sparkles, Upload, WandSparkles } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Film, Gauge, Image as ImageIcon, Sparkles, Upload, WandSparkles } from "lucide-react";
 
 // 在工具页配置 FlashVSR，实际视频推理由服务端的 5090 工作流执行。
 const c = {
@@ -14,13 +14,14 @@ const c = {
   uploading: "\u6b63\u5728\u4e0a\u4f20\u89c6\u9891\u5e76\u63d0\u4ea4\u4efb\u52a1...", processing: "5090 \u6b63\u5728\u5904\u7406\u8fd9\u4e2a\u89c6\u9891\uff0c\u5b8c\u6210\u540e\u4f1a\u81ea\u52a8\u663e\u793a\u3002", ready: "\u8d85\u5206\u5b8c\u6210", failed: "\u5904\u7406\u5931\u8d25", cancelled: "\u4efb\u52a1\u5df2\u53d6\u6d88", cancelling: "\u6b63\u5728\u53d6\u6d88...", cancel: "\u53d6\u6d88\u4efb\u52a1", download: "\u4e0b\u8f7d\u7ed3\u679c",
   start: "\u5f00\u59cb\u89c6\u9891\u8d85\u5206", startTitle: "\u8bf7\u5148\u9009\u62e9\u89c6\u9891",
   outputWaiting: "\u8d85\u5206\u7ed3\u679c\u5c06\u663e\u793a\u5728\u8fd9\u91cc",
-  hubEyebrow: "WORKSPACE / TOOLS", hubTitle: "\u5de5\u5177", hubIntro: "\u5e38\u7528\u89c6\u9891\u521b\u4f5c\u4e0e\u5904\u7406\u5de5\u5177\u3002",
+  hubEyebrow: "WORKSPACE / TOOLS", hubTitle: "\u5de5\u5177", hubIntro: "\u56fe\u50cf\u3001\u89c6\u9891\u4e0e\u97f3\u9891\u5de5\u4f5c\u6d41\u3002",
   upscaleTitle: "FlashVSR \u89c6\u9891\u8d85\u5206", upscaleDesc: "\u5c06\u89c6\u9891\u653e\u5927\u5e76\u589e\u5f3a\u7ec6\u8282\uff0c\u652f\u6301 tiny/full \u4e0e 2x\u30014x\u30016x\u3002",
   videoProcessing: "\u89c6\u9891\u5904\u7406", h3Title: "MiniMax H3 \u89c6\u9891\u751f\u6210", h3Desc: "\u8fdb\u5165 H3 \u5de5\u4f5c\u53f0\uff0c\u4f7f\u7528\u6587\u5b57\u3001\u56fe\u7247\u6216\u53c2\u8003\u7d20\u6750\u751f\u6210\u89c6\u9891\u3002",
-  openStudio: "\u6253\u5f00\u5de5\u4f5c\u53f0"
+  openStudio: "\u6253\u5f00\u5de5\u4f5c\u53f0", imageTitle: "5090 \u6587\u751f\u56fe", imageDesc: "\u4f7f\u7528 Qwen 2512 \u56fe\u50cf\u5de5\u4f5c\u6d41\uff0c\u63d0\u4ea4\u63d0\u793a\u8bcd\u751f\u6210\u56fe\u7247\u3002",
+  imageIntro: "\u586b\u5199\u63cf\u8ff0\u5e76\u63d0\u4ea4\u751f\u6210\uff0c\u5b8c\u6210\u540e\u53ef\u9884\u89c8\u6216\u4e0b\u8f7d\u3002", prompt: "\u56fe\u50cf\u63cf\u8ff0", promptHint: "\u63cf\u8ff0\u4e3b\u4f53\u3001\u6784\u56fe\u3001\u5149\u7ebf\u548c\u98ce\u683c...", generateImage: "\u751f\u6210\u56fe\u7247", generatingImage: "\u6b63\u5728\u751f\u6210...", imageQueued: "5090 \u56fe\u50cf\u5de5\u4f5c\u6d41\u6b63\u5728\u5904\u7406\u3002", imageReady: "\u56fe\u7247\u5df2\u751f\u6210", imageFailed: "\u56fe\u7247\u751f\u6210\u5931\u8d25", imageWaiting: "\u751f\u6210\u7ed3\u679c\u5c06\u663e\u793a\u5728\u8fd9\u91cc", pendingTitle: "\u5de5\u4f5c\u6d41\u5f85\u63a5\u5165", pendingDesc: "\u5f53\u524d\u90e8\u7f72\u672a\u914d\u7f6e\u8be5\u5de5\u4f5c\u6d41\u63d0\u4ea4\u4e0e\u7ed3\u679c\u63a5\u53e3\u3002"
 };
 
-type ToolView = "catalog" | "flashvsr";
+type ToolView = "catalog" | "flashvsr" | "text2image";
 type UpscaleMode = "tiny" | "full";
 type Scale = 2 | 4 | 6;
 type TaskStatus = "idle" | "uploading" | "processing" | "cancelling" | "ready" | "failed" | "cancelled";
@@ -56,6 +57,11 @@ export default function ToolsPanel() {
   const [taskToken, setTaskToken] = useState("");
   const [resultUrl, setResultUrl] = useState("");
   const [taskError, setTaskError] = useState("");
+  const [imagePrompt, setImagePrompt] = useState("");
+  const [imageTaskId, setImageTaskId] = useState("");
+  const [imageStatus, setImageStatus] = useState<TaskStatus>("idle");
+  const [imageResult, setImageResult] = useState("");
+  const [imageError, setImageError] = useState("");
   const submitLock = useRef(false);
   const busy = taskStatus === "uploading" || taskStatus === "processing" || taskStatus === "cancelling";
   useEffect(() => {
@@ -89,6 +95,43 @@ export default function ToolsPanel() {
     const timer = window.setInterval(() => void poll(), 5000);
     return () => { active = false; window.clearInterval(timer); };
   }, [taskToken, taskStatus]);
+
+  useEffect(() => {
+    if (!imageTaskId || imageStatus !== "processing") return;
+    let active = true;
+    let polling = false;
+    const poll = async () => {
+      if (!active || polling) return;
+      polling = true;
+      try {
+        const response = await fetch("/api/auto/images/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: imageTaskId }), cache: "no-store" });
+        const data = await readApiResponse(response);
+        if (!response.ok || data.ok !== true) throw new Error(errorText(data.error) || `\u56fe\u7247\u72b6\u6001\u67e5\u8be2\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
+        if (!active) return;
+        if (data.status === "ready" && typeof data.imageUrl === "string") { setImageResult(data.imageUrl); setImageStatus("ready"); }
+        else if (data.status === "failed") { setImageError(errorText(data.error) || c.imageFailed); setImageStatus("failed"); }
+      } catch (error) {
+        if (active) setImageError(error instanceof Error ? error.message : c.imageFailed);
+      } finally { polling = false; }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [imageTaskId, imageStatus]);
+
+  async function startImageGeneration() {
+    const prompt = imagePrompt.trim();
+    if (!prompt || imageStatus === "uploading" || imageStatus === "processing") return;
+    setImageStatus("uploading"); setImageError(""); setImageResult(""); setImageTaskId("");
+    try {
+      const response = await fetch("/api/auto/images", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "text2image", prompt }) });
+      const data = await readApiResponse(response);
+      if (!response.ok || data.ok !== true || typeof data.taskId !== "string") throw new Error(errorText(data.error) || `\u4efb\u52a1\u63d0\u4ea4\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
+      setImageTaskId(data.taskId); setImageStatus("processing");
+    } catch (error) {
+      setImageError(error instanceof Error ? error.message : c.imageFailed); setImageStatus("failed");
+    }
+  }
 
   async function startUpscale() {
     if (!file || busy || submitLock.current) return;
@@ -126,6 +169,19 @@ export default function ToolsPanel() {
     setFile(selected);
     event.target.value = "";
   }
+
+  if (view === "text2image") return (
+    <section className="auto-content auto-tools-view">
+      <button type="button" className="auto-tool-back" onClick={() => setView("catalog")}><ArrowLeft size={16} aria-hidden="true" />{c.back}</button>
+      <div className="auto-tools-heading"><span className="auto-eyebrow">IMAGE GENERATION / 5090</span><h2>{c.imageTitle}</h2><p>{c.imageIntro}</p></div>
+      <div className="flashvsr-workspace image-workspace">
+        <label className="image-prompt-field"><span>{c.prompt}</span><textarea maxLength={6000} value={imagePrompt} disabled={imageStatus === "uploading" || imageStatus === "processing"} onChange={event => setImagePrompt(event.target.value)} placeholder={c.promptHint} /><small>{imagePrompt.length}/6000</small></label>
+        <div className={`flashvsr-connection-note ${imageStatus === "failed" ? "is-error" : imageStatus === "ready" ? "is-ready" : ""}`} role="status"><span className="flashvsr-status-dot" /><div><strong>{imageStatus === "idle" ? "5090 \u5de5\u4f5c\u6d41\u5df2\u8fde\u63a5" : imageStatus === "uploading" ? c.generatingImage : imageStatus === "processing" ? c.imageQueued : imageStatus === "ready" ? c.imageReady : c.imageFailed}</strong><p>{imageError || (imageStatus === "idle" ? c.imageIntro : "")}</p></div></div>
+        <div className="flashvsr-actions"><button type="button" className="flashvsr-start" disabled={!imagePrompt.trim() || imageStatus === "uploading" || imageStatus === "processing"} onClick={() => void startImageGeneration()}><WandSparkles size={19} />{imageStatus === "uploading" || imageStatus === "processing" ? c.generatingImage : c.generateImage}</button></div>
+        <div className="image-result-panel"><div className="flashvsr-label-row"><strong><ImageIcon size={17} aria-hidden="true" />{"\u751f\u6210\u7ed3\u679c"}</strong>{imageResult && <a className="flashvsr-download-link" href={imageResult} download>{c.download}</a>}</div>{imageResult ? <img src={imageResult} alt="5090 \u751f\u6210\u7684\u56fe\u7247" /> : <span>{imageStatus === "processing" ? c.imageQueued : c.imageWaiting}</span>}</div>
+      </div>
+    </section>
+  );
 
   // 先并排展示输入与结果，再把常用参数放在预览下方，便于前后对比。
   if (view === "flashvsr") return (
@@ -172,6 +228,7 @@ export default function ToolsPanel() {
   return <section className="auto-content auto-tools-view">
     <div className="auto-tools-heading"><span className="auto-eyebrow">{c.hubEyebrow}</span><h2>{c.hubTitle}</h2><p>{c.hubIntro}</p></div>
     <div className="auto-tool-grid">
+      <button type="button" className="auto-tool-card" onClick={() => setView("text2image")}><span className="auto-tool-icon image"><ImageIcon size={22} aria-hidden="true" /></span><span className="auto-tool-card-title">{c.imageTitle}</span><span className="auto-tool-card-desc">{c.imageDesc}</span><span className="auto-tool-card-foot">{"\u56fe\u50cf\u751f\u6210"}<ArrowUpRight size={16} aria-hidden="true" /></span></button>
       <button type="button" className="auto-tool-card" onClick={() => setView("flashvsr")}><span className="auto-tool-icon flash"><Sparkles size={23} /></span><span className="auto-tool-card-title">{c.upscaleTitle}</span><span className="auto-tool-card-desc">{c.upscaleDesc}</span><span className="auto-tool-card-foot">{c.videoProcessing}<ArrowUpRight size={16} aria-hidden="true" /></span></button>
       <a className="auto-tool-card" href="/h3"><span className="auto-tool-icon h3">H3</span><span className="auto-tool-card-title">{c.h3Title}</span><span className="auto-tool-card-desc">{c.h3Desc}</span><span className="auto-tool-card-foot">{c.openStudio}<ArrowUpRight size={16} aria-hidden="true" /></span></a>
     </div>
