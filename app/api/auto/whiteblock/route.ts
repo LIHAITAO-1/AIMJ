@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { rejectCrossSite, safeWorkerJson, uploadLimit, workerFetch } from "@/lib/server/blender-worker";
-import { requireSignedInMember } from "@/lib/server/access";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -9,8 +8,6 @@ const imageTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/bmp"
 
 export async function POST(request: NextRequest) {
   const blocked = rejectCrossSite(request); if (blocked) return blocked;
-  const member = await requireSignedInMember();
-  if (member instanceof NextResponse) return member;
   try {
     const length = Number(request.headers.get("content-length") || 0);
     const limits = uploadLimit();

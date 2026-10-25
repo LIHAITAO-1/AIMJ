@@ -1,13 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { safeWorkerJson, workerFetch } from "@/lib/server/blender-worker";
-import { requireSignedInMember } from "@/lib/server/access";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(_request: NextRequest, context: { params: { taskId: string } }) {
-  const member = await requireSignedInMember();
-  if (member instanceof NextResponse) return member;
   const taskId = context.params.taskId;
   if (!/^[a-f0-9]{32}$/.test(taskId)) return NextResponse.json({ ok: false, error: "无效的白模任务 ID" }, { status: 400 });
   try {

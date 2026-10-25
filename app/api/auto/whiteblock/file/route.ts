@@ -1,13 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { allowedArtifact, workerFetch } from "@/lib/server/blender-worker";
-import { requireSignedInMember } from "@/lib/server/access";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
-  const member = await requireSignedInMember();
-  if (member instanceof NextResponse) return member;
   const taskId = request.nextUrl.searchParams.get("taskId") || "";
   const name = request.nextUrl.searchParams.get("name") || "";
   if (!/^[a-f0-9]{32}$/.test(taskId) || !allowedArtifact(name)) return NextResponse.json({ ok: false, error: "无效的结果文件" }, { status: 400 });
