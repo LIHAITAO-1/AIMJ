@@ -37,3 +37,7 @@ Thumbs.db
 # TypeScript
 next-env.d.ts
 *.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]

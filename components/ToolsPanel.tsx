@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, ArrowUpRight, Film, Gauge, Image as ImageIcon, Sparkles, Upload, WandSparkles } from "lucide-react";
+import WhiteBlockTool from "@/components/WhiteBlockTool";
+import { ArrowLeft, ArrowUpRight, Box, Film, Gauge, Image as ImageIcon, Sparkles, Upload, WandSparkles } from "lucide-react";
 
 // 在工具页配置 FlashVSR，实际视频推理由服务端的 5090 工作流执行。
 const c = {
@@ -21,7 +22,7 @@ const c = {
   imageIntro: "\u586b\u5199\u63cf\u8ff0\u5e76\u63d0\u4ea4\u751f\u6210\uff0c\u5b8c\u6210\u540e\u53ef\u9884\u89c8\u6216\u4e0b\u8f7d\u3002", prompt: "\u56fe\u50cf\u63cf\u8ff0", promptHint: "\u63cf\u8ff0\u4e3b\u4f53\u3001\u6784\u56fe\u3001\u5149\u7ebf\u548c\u98ce\u683c...", generateImage: "\u751f\u6210\u56fe\u7247", generatingImage: "\u6b63\u5728\u751f\u6210...", imageQueued: "5090 \u56fe\u50cf\u5de5\u4f5c\u6d41\u6b63\u5728\u5904\u7406\u3002", imageReady: "\u56fe\u7247\u5df2\u751f\u6210", imageFailed: "\u56fe\u7247\u751f\u6210\u5931\u8d25", imageWaiting: "\u751f\u6210\u7ed3\u679c\u5c06\u663e\u793a\u5728\u8fd9\u91cc", pendingTitle: "\u5de5\u4f5c\u6d41\u5f85\u63a5\u5165", pendingDesc: "\u5f53\u524d\u90e8\u7f72\u672a\u914d\u7f6e\u8be5\u5de5\u4f5c\u6d41\u63d0\u4ea4\u4e0e\u7ed3\u679c\u63a5\u53e3\u3002"
 };
 
-type ToolView = "catalog" | "flashvsr" | "text2image";
+type ToolView = "catalog" | "flashvsr" | "text2image" | "whiteblock";
 type UpscaleMode = "tiny" | "full";
 type Scale = 2 | 4 | 6;
 type TaskStatus = "idle" | "uploading" | "processing" | "cancelling" | "ready" | "failed" | "cancelled";
@@ -170,6 +171,8 @@ export default function ToolsPanel() {
     event.target.value = "";
   }
 
+  if (view === "whiteblock") return <WhiteBlockTool onBack={() => setView("catalog")} />;
+
   if (view === "text2image") return (
     <section className="auto-content auto-tools-view">
       <button type="button" className="auto-tool-back" onClick={() => setView("catalog")}><ArrowLeft size={16} aria-hidden="true" />{c.back}</button>
@@ -228,6 +231,7 @@ export default function ToolsPanel() {
   return <section className="auto-content auto-tools-view">
     <div className="auto-tools-heading"><span className="auto-eyebrow">{c.hubEyebrow}</span><h2>{c.hubTitle}</h2><p>{c.hubIntro}</p></div>
     <div className="auto-tool-grid">
+      <button type="button" className="auto-tool-card" onClick={() => setView("whiteblock")}><span className="auto-tool-icon whiteblock"><Box size={22} aria-hidden="true" /></span><span className="auto-tool-card-title">图片生成白模视频</span><span className="auto-tool-card-desc">上传参考图并输入提示词，提交到 RTX 5090 生成白模动画及可旋转下载的 3D 模型。</span><span className="auto-tool-card-foot">Blender / 3D 工作流<ArrowUpRight size={16} aria-hidden="true" /></span></button>
       <button type="button" className="auto-tool-card" onClick={() => setView("text2image")}><span className="auto-tool-icon image"><ImageIcon size={22} aria-hidden="true" /></span><span className="auto-tool-card-title">{c.imageTitle}</span><span className="auto-tool-card-desc">{c.imageDesc}</span><span className="auto-tool-card-foot">{"\u56fe\u50cf\u751f\u6210"}<ArrowUpRight size={16} aria-hidden="true" /></span></button>
       <button type="button" className="auto-tool-card" onClick={() => setView("flashvsr")}><span className="auto-tool-icon flash"><Sparkles size={23} /></span><span className="auto-tool-card-title">{c.upscaleTitle}</span><span className="auto-tool-card-desc">{c.upscaleDesc}</span><span className="auto-tool-card-foot">{c.videoProcessing}<ArrowUpRight size={16} aria-hidden="true" /></span></button>
       <a className="auto-tool-card" href="/h3"><span className="auto-tool-icon h3">H3</span><span className="auto-tool-card-title">{c.h3Title}</span><span className="auto-tool-card-desc">{c.h3Desc}</span><span className="auto-tool-card-foot">{c.openStudio}<ArrowUpRight size={16} aria-hidden="true" /></span></a>

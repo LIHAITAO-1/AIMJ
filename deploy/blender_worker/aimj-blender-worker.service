@@ -1,0 +1,17 @@
+[Unit]
+Description=AIMJ Blender RTX Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/aimj-blender-worker
+EnvironmentFile=/etc/aimj-blender-worker.env
+ExecStart=/opt/aimj-blender-worker/.venv/bin/uvicorn worker:app --host 0.0.0.0 --port 8765 --workers 1
+Restart=on-failure
+RestartSec=5
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
