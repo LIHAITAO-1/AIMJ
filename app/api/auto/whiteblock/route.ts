@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
     const response = await workerFetch("/jobs", { method: "POST", body: outgoing, signal: AbortSignal.timeout(120_000) });
     const data = await safeWorkerJson(response);
     if (!response.ok || data.ok !== true || typeof data.taskId !== "string") return NextResponse.json({ ok: false, error: String(data.detail || data.error || "白模任务提交失败") }, { status: response.status || 502 });
-    return NextResponse.json({ ok: true, taskId: data.taskId, status: data.status || "queued" });
+    return NextResponse.json({ ok: true, taskId: data.taskId, status: data.status || "queued", mode: data.mode || (process.env.BLENDER_WORKER_MODE?.trim() || "remote") });
   } catch (error) {
     const message = error instanceof Error ? error.message : "白模任务提交失败";
     return NextResponse.json({ ok: false, error: message }, { status: /尚未配置|必须使用 HTTPS|有效的 HTTP/i.test(message) ? 503 : 502 });

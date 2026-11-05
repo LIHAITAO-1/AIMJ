@@ -116,27 +116,28 @@ def shot_camera(name, camera_keys):
     for f,loc,gaze in camera_keys:
         cam.location=loc; cam.keyframe_insert('location',frame=f); aim.location=gaze; aim.keyframe_insert('location',frame=f)
     return cam
-frames=int(job['frames']); scene=bpy.context.scene; scene.frame_start=1; scene.frame_end=frames; scene.render.fps=int(job.get('fps',24)); scene.render.resolution_x=854 if job.get('quality')=='draft' else 1280; scene.render.resolution_y=480 if job.get('quality')=='draft' else 720; scene.render.resolution_percentage=100; f2=int(frames*.40); f3=int(frames*.66)
+frames=int(job['frames']); smoke=job.get('render_mode')=='cpu_smoke'; scene=bpy.context.scene; scene.frame_start=1; scene.frame_end=frames; scene.render.fps=int(job.get('fps',24)); scene.render.resolution_x=320 if smoke else (854 if job.get('quality')=='draft' else 1280); scene.render.resolution_y=180 if smoke else (480 if job.get('quality')=='draft' else 720); scene.render.resolution_percentage=100; f2=max(2,int(frames*.40)); f3=max(f2+1,int(frames*.66))
 cam1=shot_camera('Camera A | approach',[(1,(-12,-14,8),(0,0,1)),(f2,(-8,-13,7),(1,0,1))])
 cam2=shot_camera('Camera B | boarding',[(f2+1,(9,5,4),(2,0,1)),(f3,(8,4,3.8),(2,0,1))])
-cam3=shot_camera('Camera C | departure',[(f3+1,(-5,-13,7),(4,-2,1)),(frames,(9,-14,8),(8,-2,1))])
+cam3=shot_camera('Camera C | departure',[(f3+1,(-5,-13,7),(4,-2,1)),(max(f3+2,frames),(9,-14,8),(8,-2,1))])
 scene.camera=cam1
 for frame,camera,label in ((1,cam1,'Approach'),(f2+1,cam2,'Boarding'),(f3+1,cam3,'Departure')):
     marker=scene.timeline_markers.new(label,frame=frame); marker.camera=camera
 bpy.ops.object.light_add(type='AREA',location=(0,-4,13)); key=bpy.context.object; key.data.energy=1800; key.data.shape='DISK'; key.data.size=10; key.rotation_euler=(math.radians(18),0,math.radians(-8))
 bpy.ops.object.light_add(type='AREA',location=(-8,5,8)); fill=bpy.context.object; fill.data.energy=900; fill.data.size=8
-scene.world.color=(.72,.75,.78); scene.render.engine='CYCLES'; scene.cycles.samples=8 if job.get('quality')=='draft' else 16; scene.cycles.device='GPU'; scene.render.image_settings.file_format='PNG'; frames_dir=job_dir/'frames'; frames_dir.mkdir(parents=True,exist_ok=True); scene.render.filepath=str(frames_dir/'frame_'); scene.view_settings.view_transform='AgX'
-# 后台渲染优先启用 NVIDIA OptiX；不可用时改用 CUDA 检测设备。
-try:
+scene.world.color=(.72,.75,.78); scene.render.engine='CYCLES'; scene.cycles.samples=1 if smoke else (8 if job.get('quality')=='draft' else 16); scene.cycles.device='CPU' if smoke else 'GPU'; scene.render.image_settings.file_format='PNG'; frames_dir=job_dir/'frames'; frames_dir.mkdir(parents=True,exist_ok=True); scene.render.filepath=str(frames_dir/'frame_'); scene.view_settings.view_transform='AgX'
+# GPU 正式任务要求检测到 CUDA/OptiX；CPU 冒烟测试明确切换到低采样 CPU 渲染。
+if not smoke:
     prefs=bpy.context.preferences.addons['cycles'].preferences
     try: prefs.compute_device_type='OPTIX'
     except Exception: prefs.compute_device_type='CUDA'
     prefs.get_devices()
     gpu_devices=[device for device in prefs.devices if device.type in {'OPTIX','CUDA'}]
-    if not gpu_devices: raise RuntimeError('No supported NVIDIA OptiX/CUDA device found; check Blender GPU access')
+    if not gpu_devices: raise RuntimeError('未检测到受支持的 NVIDIA OptiX/CUDA 设备')
     for device in prefs.devices: device.use=(device.type in {'OPTIX','CUDA'})
     print('Cycles devices:',[(d.name,d.type,d.use) for d in prefs.devices])
-except Exception as exc: print('GPU device selection fallback:',exc)
+else:
+    print('CPU smoke mode: rendering one low-resolution frame without a GPU')
 scene.frame_set(1)
 try: bpy.ops.file.pack_all()
 except Exception as exc: print('Could not pack reference files:',exc)

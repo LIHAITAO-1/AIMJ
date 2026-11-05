@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { mockWorkerFetch } from "@/lib/server/mock-blender-worker";
 
 const UPLOAD_LIMIT = 48 * 1024 * 1024;
 const IMAGE_LIMIT = 12 * 1024 * 1024;
@@ -20,6 +21,9 @@ export function rejectCrossSite(request: NextRequest) {
 }
 
 export async function workerFetch(path: string, init: RequestInit = {}) {
+  const mode = process.env.BLENDER_WORKER_MODE?.trim().toLowerCase() || "remote";
+  if (mode === "mock") return mockWorkerFetch(path, init);
+  if (mode !== "remote") throw new Error("BLENDER_WORKER_MODE 仅支持 remote 或 mock");
   const { base, token } = config();
   return fetch(`${base}${path}`, {
     ...init,

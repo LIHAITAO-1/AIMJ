@@ -7,7 +7,7 @@ import { ArrowLeft, Download, Film, ImagePlus, LoaderCircle, Rotate3D, Sparkles,
 const ModelViewer = dynamic(() => import("@/components/WhiteBlockModelViewer"), { ssr: false, loading: () => <div className="whiteblock-model-loading">正在载入 3D 模型…</div> });
 type Status = "idle" | "uploading" | "queued" | "processing" | "ready" | "failed";
 type FileResult = { name: string; url: string };
-type ApiData = { ok?: boolean; taskId?: string; status?: string; progress?: number; error?: unknown; files?: FileResult[] };
+type ApiData = { ok?: boolean; taskId?: string; status?: string; progress?: number; mode?: string; error?: unknown; files?: FileResult[] };
 const supported = new Set(["image/png", "image/jpeg", "image/webp", "image/bmp"]);
 const formats = [
   { name: "GLB", file: "model.glb", help: "网页预览 / 通用三维" },
@@ -30,6 +30,7 @@ export default function WhiteBlockTool({ onBack }: { onBack: () => void }) {
   const [status, setStatus] = useState<Status>("idle");
   const [taskId, setTaskId] = useState("");
   const [progress, setProgress] = useState(0);
+  const [isMockResult, setIsMockResult] = useState(false);
   const [results, setResults] = useState<FileResult[]>([]);
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -51,14 +52,14 @@ export default function WhiteBlockTool({ onBack }: { onBack: () => void }) {
 
   async function submit() {
     if (locked || !images.length || !prompt.trim()) return;
-    setStatus("uploading"); setError(""); setResults([]); setTaskId(""); setProgress(0);
+    setStatus("uploading"); setError(""); setResults([]); setTaskId(""); setProgress(0); setIsMockResult(false);
     const body = new FormData(); body.set("prompt", prompt.trim()); body.set("duration", String(duration)); body.set("quality", quality);
     images.forEach(file => body.append("images", file, file.name));
     try {
       const response = await fetch("/api/auto/whiteblock", { method: "POST", body });
       const data = await readJson(response);
       if (!response.ok || data.ok !== true || typeof data.taskId !== "string") throw new Error(message(data.error));
-      setTaskId(data.taskId); setStatus(data.status === "processing" ? "processing" : "queued");
+      setTaskId(data.taskId); setStatus(data.status === "processing" ? "processing" : "queued"); setIsMockResult(data.mode === "mock");
     } catch (cause) { setError(message(cause)); setStatus("failed"); }
   }
 
@@ -73,6 +74,7 @@ export default function WhiteBlockTool({ onBack }: { onBack: () => void }) {
         if (!response.ok || data.ok !== true) throw new Error(message(data.error));
         if (!active) return;
         setProgress(typeof data.progress === "number" ? data.progress : 0);
+        if (data.mode === "mock") setIsMockResult(true);
         if (data.status === "ready" && Array.isArray(data.files)) { setResults(data.files); setStatus("ready"); }
         else if (data.status === "failed") { setError(message(data.error)); setStatus("failed"); }
         else setStatus(data.status === "processing" ? "processing" : "queued");
@@ -97,7 +99,7 @@ export default function WhiteBlockTool({ onBack }: { onBack: () => void }) {
         {previews.length > 0 && <div className="whiteblock-image-list">{previews.map(({file,url},index) => <div className="whiteblock-image-thumb" key={`${file.name}-${index}`}><img src={url} alt={`参考图 ${index+1}`} /><span title={file.name}>{file.name}</span><small>{sizeLabel(file.size)}</small><button type="button" disabled={locked} onClick={() => removeImage(index)} aria-label={`移除 ${file.name}`}>×</button></div>)}</div>}
         <label className="whiteblock-prompt"><span><Sparkles size={17} />场景与动作提示词</span><textarea maxLength={6000} value={prompt} disabled={locked} onChange={event => setPrompt(event.target.value)} placeholder="描述场景主体、空间关系、人物/车辆动作和运镜。例如：雨天公交站，一辆轿车驶入停靠，人物上车后关门，车辆驶离；先道路侧跟拍，再切乘客侧近景，最后跟随车辆离开。" /><small>{prompt.length}/6000</small></label>
         <div className="whiteblock-options"><label>视频时长<select value={duration} disabled={locked} onChange={event => setDuration(Number(event.target.value))}>{[6,8,10,12].map(value => <option key={value} value={value}>{value} 秒</option>)}</select></label><label>渲染质量<select value={quality} disabled={locked} onChange={event => setQuality(event.target.value)}><option value="draft">快速预览 · 854×480</option><option value="standard">标准成片 · 1280×720</option></select></label></div>
-        <div className={`whiteblock-notice ${status === "failed" ? "is-error" : status === "ready" ? "is-ready" : ""}`} role="status"><span className="whiteblock-status-dot" /><div><b>{status === "uploading" ? "正在上传参考图…" : status === "queued" ? "任务已排队…" : status === "processing" ? `RTX 5090 正在生成 · ${progress}%` : status === "ready" ? "生成完成" : status === "failed" ? "生成失败" : "GPU 白模工作节点"}</b><p>{error || (status === "idle" ? "图片作为场景参考保存到工程；当前生成器按提示词中的场景要素组装可编辑的程序化白模，不是精确的单图三维重建。" : status === "failed" ? "请检查工作节点连接后重试。" : "")}</p></div></div>
+        <div className={`whiteblock-notice ${status === "failed" ? "is-error" : status === "ready" ? "is-ready" : ""}`} role="status"><span className="whiteblock-status-dot" /><div><b>{status === "uploading" ? "正在上传参考图…" : status === "queued" ? "任务已排队…" : status === "processing" ? `${isMockResult ? "模拟任务处理中" : "RTX 5090 正在生成"} · ${progress}%` : status === "ready" ? (isMockResult ? "模拟任务完成" : "生成完成") : status === "failed" ? "生成失败" : "GPU 白模工作节点"}</b><p>{error || (status === "idle" ? "图片作为场景参考保存到工程；当前生成器按提示词中的场景要素组装可编辑的程序化白模，不是精确的单图三维重建。" : status === "ready" && isMockResult ? "当前为无算力模拟模式：这里展示的是预置演示视频和模型，不是根据本次上传的图片与提示词生成的结果。" : status === "failed" ? "请检查工作节点连接后重试。" : "")}</p></div></div>
         {locked && <div className="whiteblock-progress"><i style={{ width: `${Math.max(4,progress)}%` }} /></div>}
         <button type="button" className="whiteblock-submit" disabled={locked || !images.length || !prompt.trim()} onClick={() => void submit()}>{locked ? <><LoaderCircle size={18} className="is-spinning" />{status === "uploading" ? "正在提交…" : "正在生成…"}</> : <><WandSparkles size={18} />生成白模视频与模型</>}</button>
       </div>
