@@ -300,7 +300,7 @@ async function extractChunk(job: FlashJob, range: FlashVSRChunkRange, index: num
   const filter = `select=between(n\\,${range.start}\\,${range.end - 1}),setpts=N/${job.fps}/TB`;
   await runCommand(ffmpegPath(), [
     "-y", "-hide_banner", "-loglevel", "error", "-i", job.inputPath, "-vf", filter,
-    "-an", "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", outputPath,
+    "-an", "-vsync", "0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", outputPath,
   ]);
   return outputPath;
 }
@@ -365,7 +365,7 @@ async function downloadComfyFile(file: OutputFile, outputPath: string): Promise<
 }
 async function trimProcessedChunk(inputPath: string, outputPath: string, dropLeading: number, fps: number): Promise<void> {
   const filter = `select=gte(n\\,${dropLeading}),setpts=N/${fps}/TB`;
-  await runCommand(ffmpegPath(), ["-y", "-hide_banner", "-loglevel", "error", "-i", inputPath, "-vf", filter, "-an", "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", outputPath]);
+  await runCommand(ffmpegPath(), ["-y", "-hide_banner", "-loglevel", "error", "-i", inputPath, "-vf", filter, "-an", "-vsync", "0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", outputPath]);
 }
 async function mergeProcessedChunks(job: FlashJob, ranges: FlashVSRChunkRange[]): Promise<void> {
   const trimmedPaths: string[] = [];
