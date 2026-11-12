@@ -12,7 +12,7 @@ const c = {
   tinyHint: "tiny\uff1a\u66f4\u5feb\u901f\u5ea6", fullHint: "full\uff1a\u66f4\u9ad8\u8d28\u91cf\uff08\u5904\u7406\u65f6\u95f4\u8f83\u957f\uff09",
   choose: "\u9009\u62e9\u6216\u62d6\u5165\u89c6\u9891", formats: "\u652f\u6301 MP4\u3001WebM\u3001MOV\u3001MKV \u7b49\u5e38\u89c1\u683c\u5f0f", remove: "\u79fb\u9664",
   readyTitle: "5090 \u5de5\u4f5c\u6d41\u5df2\u8fde\u63a5", readyBody: "\u9009\u62e9\u89c6\u9891\u5e76\u786e\u8ba4\u6a21\u5f0f\u548c\u500d\u7387\uff0c\u4efb\u52a1\u5b8c\u6210\u540e\u4f1a\u5728\u672c\u9875\u663e\u793a\u7ed3\u679c\u3002",
-  uploading: "\u6b63\u5728\u4e0a\u4f20\u89c6\u9891\u5e76\u63d0\u4ea4\u4efb\u52a1...", processing: "5090 \u6b63\u5728\u5904\u7406\u8fd9\u4e2a\u89c6\u9891\uff0c\u5b8c\u6210\u540e\u4f1a\u81ea\u52a8\u663e\u793a\u3002", ready: "\u8d85\u5206\u5b8c\u6210", failed: "\u5904\u7406\u5931\u8d25", cancelled: "\u4efb\u52a1\u5df2\u53d6\u6d88", cancelling: "\u6b63\u5728\u53d6\u6d88...", cancel: "\u53d6\u6d88\u4efb\u52a1", download: "\u4e0b\u8f7d\u7ed3\u679c",
+  uploading: "\u6b63\u5728\u4e0a\u4f20\u89c6\u9891\u5e76\u63d0\u4ea4\u4efb\u52a1...", processing: "5090 \u6b63\u5728\u5904\u7406\u89c6\u9891\u5206\u6bb5\uff0c\u5b8c\u6210\u540e\u4f1a\u81ea\u52a8\u5408\u5e76\u3002", ready: "\u8d85\u5206\u5b8c\u6210", failed: "\u5904\u7406\u5931\u8d25", cancelled: "\u4efb\u52a1\u5df2\u53d6\u6d88", cancelling: "\u6b63\u5728\u53d6\u6d88...", cancel: "\u53d6\u6d88\u4efb\u52a1", download: "\u4e0b\u8f7d\u7ed3\u679c",
   start: "\u5f00\u59cb\u89c6\u9891\u8d85\u5206", startTitle: "\u8bf7\u5148\u9009\u62e9\u89c6\u9891",
   outputWaiting: "\u8d85\u5206\u7ed3\u679c\u5c06\u663e\u793a\u5728\u8fd9\u91cc",
   hubEyebrow: "WORKSPACE / TOOLS", hubTitle: "\u5de5\u5177", hubIntro: "\u56fe\u50cf\u3001\u89c6\u9891\u4e0e\u97f3\u9891\u5de5\u4f5c\u6d41\u3002",
@@ -58,6 +58,8 @@ export default function ToolsPanel() {
   const [taskToken, setTaskToken] = useState("");
   const [resultUrl, setResultUrl] = useState("");
   const [taskError, setTaskError] = useState("");
+  const [taskProgress, setTaskProgress] = useState(0);
+  const [taskMessage, setTaskMessage] = useState("");
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageTaskId, setImageTaskId] = useState("");
   const [imageStatus, setImageStatus] = useState<TaskStatus>("idle");
@@ -83,7 +85,12 @@ export default function ToolsPanel() {
         if (!response.ok || data.ok === false) throw new Error(errorText(data.error) || `\u72b6\u6001\u67e5\u8be2\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
         if (!active) return;
         setTaskError("");
-        if (data.status === "ready" && typeof data.fileUrl === "string") { setResultUrl(data.fileUrl); setTaskStatus("ready"); }
+        if (data.status === "ready" && typeof data.fileUrl === "string") { setResultUrl(data.fileUrl); setTaskProgress(1); setTaskMessage(""); setTaskStatus("ready"); }
+        else if (data.status === "processing") {
+          setTaskProgress(typeof data.progress === "number" ? Math.max(0, Math.min(1, data.progress)) : 0);
+          setTaskMessage(typeof data.message === "string" ? data.message : c.processing);
+        }
+        else if (data.status === "cancelled") { setTaskMessage(""); setTaskStatus("cancelled"); }
         else if (data.status === "failed") {
           setTaskError(errorText(data.error) || "\u670d\u52a1\u5668\u5df2\u6807\u8bb0\u4efb\u52a1\u5931\u8d25\uff0c\u4f46\u672a\u8fd4\u56de\u5177\u4f53\u539f\u56e0\uff1b\u8bf7\u91cd\u8bd5\u6216\u67e5\u770b 5090 ComfyUI \u6267\u884c\u65e5\u5fd7");
           setTaskStatus("failed");
@@ -137,7 +144,7 @@ export default function ToolsPanel() {
   async function startUpscale() {
     if (!file || busy || submitLock.current) return;
     submitLock.current = true;
-    setTaskStatus("uploading"); setTaskError(""); setResultUrl(""); setTaskToken("");
+    setTaskStatus("uploading"); setTaskError(""); setTaskMessage(""); setTaskProgress(0); setResultUrl(""); setTaskToken("");
     const form = new FormData();
     form.append("file", file, file.name);
     form.append("type", "input");
@@ -221,7 +228,7 @@ export default function ToolsPanel() {
             </select>
           </div>
         </div>
-        <div className={`flashvsr-connection-note ${taskStatus === "failed" ? "is-error" : taskStatus === "ready" ? "is-ready" : ""}`} role="status"><span className="flashvsr-status-dot" /><div><strong>{taskStatus === "idle" ? c.readyTitle : taskStatus === "uploading" ? c.uploading : taskStatus === "processing" ? c.processing : taskStatus === "cancelling" ? c.cancelling : taskStatus === "ready" ? c.ready : taskStatus === "cancelled" ? c.cancelled : c.failed}</strong><p>{taskError || (taskStatus === "idle" ? c.readyBody : taskStatus === "failed" ? c.failed : "")}</p></div></div>
+         <div className={`flashvsr-connection-note ${taskStatus === "failed" ? "is-error" : taskStatus === "ready" ? "is-ready" : ""}`} role="status"><span className="flashvsr-status-dot" /><div><strong>{taskStatus === "idle" ? c.readyTitle : taskStatus === "uploading" ? c.uploading : taskStatus === "processing" ? c.processing : taskStatus === "cancelling" ? c.cancelling : taskStatus === "ready" ? c.ready : taskStatus === "cancelled" ? c.cancelled : c.failed}</strong><p>{taskError || taskMessage || (taskStatus === "idle" ? c.readyBody : taskStatus === "failed" ? c.failed : "")}</p>{taskStatus === "processing" && taskProgress > 0 && <div className="flashvsr-progress" aria-label={`\u5df2\u5b8c\u6210 ${Math.round(taskProgress * 100)}%`}><span style={{ width: `${Math.round(taskProgress * 100)}%` }} /></div>}</div></div>
         {/* ???????????????????? 5090 ??????? */}
         <div className="flashvsr-actions"><button type="button" className="flashvsr-start" disabled={!file || busy} onClick={() => void startUpscale()} title={!file ? c.startTitle : ""}><WandSparkles size={19} />{taskStatus === "uploading" ? c.uploading : taskStatus === "processing" || taskStatus === "cancelling" ? taskStatus === "cancelling" ? c.cancelling : c.processing : c.start}</button>{taskStatus === "processing" && <button type="button" className="flashvsr-cancel" onClick={() => void cancelUpscale()}>{c.cancel}</button>}</div>
       </div>

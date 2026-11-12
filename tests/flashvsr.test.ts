@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { comfyPromptSubmissionError, workflowGraphToPrompt } from "@/lib/flashvsr";
+import { comfyPromptSubmissionError, createFlashVSRChunkRanges, workflowGraphToPrompt } from "@/lib/flashvsr";
 
 const widget = (name: string) => ({ name });
 
@@ -69,5 +69,22 @@ describe("FlashVSR submission validation", () => {
   it("accepts a valid queued prompt and reports missing task IDs", () => {
     expect(comfyPromptSubmissionError({ prompt_id: "task-1", node_errors: {} }, 200)).toBeNull();
     expect(comfyPromptSubmissionError({ error: "rejected" }, 400)).toContain("rejected");
+  });
+});
+
+describe("FlashVSR chunk planning", () => {
+  it("keeps overlap only as context and covers every source frame once", () => {
+    const ranges = createFlashVSRChunkRanges(250, 96, 16);
+    expect(ranges).toEqual([
+      { start: 0, end: 96, dropLeading: 0 },
+      { start: 80, end: 176, dropLeading: 16 },
+      { start: 160, end: 250, dropLeading: 16 },
+    ]);
+    const kept = ranges.flatMap((range) => Array.from({ length: range.end - range.start - range.dropLeading }, (_, index) => range.start + range.dropLeading + index));
+    expect(kept).toEqual(Array.from({ length: 250 }, (_, index) => index));
+  });
+
+  it("rejects an overlap that is not smaller than the chunk", () => {
+    expect(() => createFlashVSRChunkRanges(10, 16, 16)).toThrow(/重叠帧数/);
   });
 });

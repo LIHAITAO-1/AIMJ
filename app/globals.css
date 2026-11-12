@@ -1222,6 +1222,8 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .flashvsr-scale-select:disabled { cursor: not-allowed; opacity: .62; }
 .flashvsr-download-link { color: #397bbd; font-size: 12px; font-weight: 650; text-decoration: none; }
 .flashvsr-download-link:hover { text-decoration: underline; }
+.flashvsr-progress { width: min(100%, 360px); height: 5px; margin-top: 10px; overflow: hidden; border-radius: 999px; background: #dce7ef; }
+.flashvsr-progress span { display: block; height: 100%; border-radius: inherit; background: #4386ec; transition: width .3s ease; }
 .flashvsr-upload-empty { display: grid; justify-items: center; gap: 7px; padding: 18px; }
 .flashvsr-upload-empty svg { color: #528bed; }
 .flashvsr-upload-empty b { color: #50677b; font-size: 13px; }
@@ -1930,6 +1932,7 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 .auto-app[data-theme="dark"] .flashvsr-upload-empty b { color: #d5e3ee; }
 .auto-app[data-theme="dark"] .flashvsr-upload-empty small,
 .auto-app[data-theme="dark"] .flashvsr-file-row { color: #a1b4c2; }
+.auto-app[data-theme="dark"] .flashvsr-progress { background: #243b4b; }
 .auto-app[data-theme="dark"] .flashvsr-file-row small { color: #8499aa; }
 .auto-app[data-theme="dark"] .flashvsr-connection-note {
   border-color: #5b4a2d;

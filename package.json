@@ -17,6 +17,7 @@
     "@react-three/drei": "^9.122.0",
     "@react-three/fiber": "^8.18.0",
     "@vercel/blob": "^2.3.1",
+    "busboy": "^1.6.0",
     "camera-controls": "^2.10.1",
     "dexie": "^4.0.1",
     "hls.js": "^1.5.7",
@@ -33,6 +34,7 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@types/busboy": "^1.5.5",
     "@types/node": "^20",
     "@types/nodemailer": "^8.0.1",
     "@types/pg": "^8.20.0",
