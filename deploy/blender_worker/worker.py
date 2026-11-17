@@ -13,7 +13,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from PIL import Image
+from PIL import Image, ImageStat
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
 ROOT = Path(os.environ.get("BLENDER_WORKER_DATA", "/srv/aimj-blender-worker")).resolve()
@@ -86,17 +86,77 @@ def run_blender(task_id: str, folder: Path, manifest: dict, timeout: int) -> lis
     return list(log)
 
 
+def validate_rendered_frames(folder: Path, expected_frames: int) -> list[Path]:
+    frames_dir = folder / "frames"
+    frame_paths = [frames_dir / f"frame_{index:04d}.png" for index in range(1, expected_frames + 1)]
+    missing = [path.name for path in frame_paths if not path.is_file() or path.stat().st_size == 0]
+    if missing:
+        raise RuntimeError("Blender 未生成全部动画帧，缺少：" + ", ".join(missing[:12]))
+
+    for path in frame_paths:
+        try:
+            with Image.open(path) as image:
+                image.verify()
+            with Image.open(path) as image:
+                gray = image.convert("L")
+                mean = ImageStat.Stat(gray).mean[0]
+                deviation = ImageStat.Stat(gray).stddev[0]
+                if mean < 8 or deviation < 1.5:
+                    raise RuntimeError(f"渲染帧为空白或近乎全黑：{path.name}（亮度 {mean:.1f}，对比度 {deviation:.1f}）")
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"渲染帧无法读取：{path.name}: {exc}") from exc
+    return frame_paths
+
+
+def verify_encoded_video(path: Path, expected_frames: int, timeout: int) -> None:
+    ffprobe = os.environ.get("FFPROBE_BIN", str(Path(FFMPEG).with_name("ffprobe")))
+    if Path(ffprobe).is_file():
+        result = subprocess.run(
+            [ffprobe, "-v", "error", "-count_frames", "-select_streams", "v:0",
+             "-show_entries", "stream=nb_read_frames,width,height,duration",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=min(timeout, 120),
+        )
+        if result.returncode:
+            raise RuntimeError("生成的视频无法解析：" + (result.stderr or result.stdout)[-2000:])
+        try:
+            streams = json.loads(result.stdout).get("streams", [])
+            stream = streams[0]
+            actual_frames = int(stream.get("nb_read_frames", 0))
+            if actual_frames != expected_frames or int(stream.get("width", 0)) < 1 or int(stream.get("height", 0)) < 1:
+                raise ValueError(f"视频帧数/分辨率不正确，期望 {expected_frames} 帧，实际 {actual_frames} 帧")
+            if float(stream.get("duration", 0)) <= 0:
+                raise ValueError("视频时长为零")
+        except (ValueError, IndexError, TypeError, KeyError) as exc:
+            raise RuntimeError(f"生成的视频没有有效画面：{exc}") from exc
+        return
+
+    result = subprocess.run(
+        [FFMPEG, "-v", "error", "-i", str(path), "-f", "null", "-"],
+        capture_output=True, text=True, timeout=min(timeout, 180),
+    )
+    if result.returncode:
+        raise RuntimeError("生成的视频解码失败：" + (result.stderr or result.stdout)[-2000:])
+
+
 def encode_video(folder: Path, frames: int, duration: int, timeout: int) -> None:
     frames_dir = folder / "frames"
+    validate_rendered_frames(folder, frames)
     first_frame = frames_dir / "frame_0001.png"
     if frames == 1:
         command = [FFMPEG, "-y", "-loop", "1", "-framerate", "24", "-i", str(first_frame), "-t", "2"]
     else:
         command = [FFMPEG, "-y", "-framerate", "24", "-start_number", "1", "-i", str(frames_dir / "frame_%04d.png")]
-    command += ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", str(folder / "whiteblock-video.mp4")]
+    command += ["-frames:v", str(48 if frames == 1 else frames), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(folder / "whiteblock-video.mp4")]
     result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout)[-3500:] or "FFmpeg video encoding failed")
+    video = folder / "whiteblock-video.mp4"
+    if not video.is_file() or video.stat().st_size < 1024:
+        raise RuntimeError("FFmpeg 生成的视频文件为空或不完整")
+    verify_encoded_video(video, 48 if frames == 1 else frames, timeout)
     shutil.rmtree(frames_dir, ignore_errors=True)
 
 

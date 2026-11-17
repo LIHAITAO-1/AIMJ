@@ -35,6 +35,10 @@ def cylinder(name, loc, radius, depth, mat=gray, verts=16, rot=(0,0,0)):
 def rod(name,a,b,r,mat=gray):
     v1,v2=Vector(a),Vector(b); d=v2-v1; bpy.ops.mesh.primitive_cylinder_add(vertices=10,radius=r,depth=d.length,location=(v1+v2)/2); o=bpy.context.object; o.name=name; o.rotation_mode='QUATERNION'; o.rotation_quaternion=d.to_track_quat('Z','Y'); o.data.materials.append(mat); return o
 
+def sphere(name, loc, scale, mat=clay, segments=16, rings=10):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=segments, ring_count=rings, radius=1, location=loc)
+    obj=bpy.context.object; obj.name=name; obj.scale=scale; obj.data.materials.append(mat); return obj
+
 p=prompt.lower()
 is_road=any(w in p for w in ['road','street','bus','car','vehicle','汽车','公交','道路','马路','车辆','停车'])
 has_building=any(w in p for w in ['building','house','station','shop','office','architecture','建筑','房屋','车站','商店','大楼','空间'])
@@ -45,7 +49,11 @@ has_shelter=any(w in p for w in ['bus','stop','station','shelter','公交','站�
 cube('Ground',(0,0,-.24),(26,20,.45),bright,.04)
 if is_road:
     cube('Road',(0,-3,.01),(25,7,.12),gray)
-    for x in range(-11,12,4): cube('Lane marking',(x,-3,.09),(1.7,.12,.025),bright)
+    for x in range(-11,12,4): cube('Lane marking',(x,-3,.09),(1.7,.12,.025),bright,.008)
+    for x in (-10,10):
+        cylinder('Street light pole',(x,-1.0,3.0),.055,6.0,gray,12)
+        rod('Street light arm',(x,-1.0,5.65),(x,-1.65,5.9),.05,gray)
+        sphere('Street light shade',(x,-1.70,5.84),(.24,.18,.09),bright)
     cube('Sidewalk',(0,1.3,.10),(25,1.6,.25),bright,.025)
 if has_building:
     # 根据提示词关键词生成通用体块；白模不会进行摄影测量式的精确重建。
@@ -53,16 +61,37 @@ if has_building:
         x=-7.0+i*6.8; levels=2+(i%3)
         cube(f'Building mass {i+1}',(x,6,levels*.72),(4.3,3.8,levels*1.44),clay,.10)
         for floor in range(levels):
-            for side in (-1,1): cube('Facade opening block',(x+side*1.05,4.06,floor*1.42+.85),(.72,.08,.58),gray,.025)
+            for side in (-1,1):
+                wx=x+side*1.05; wz=floor*1.42+.85
+                cube('Facade recessed window',(wx,4.045,wz),(.90,.045,.72),gray,.025)
+                cube('Facade window mullion',(wx,4.01,wz),(.045,.035,.70),bright,.01)
+                cube('Facade window transom',(wx,4.01,wz),(.86,.035,.04),bright,.01)
+                cube('Facade sill',(wx,3.98,wz-.39),(.98,.13,.09),bright,.02)
+        cube('Facade entrance',(x,4.015,.72),(.82,.055,1.42),gray,.035)
+        cube('Facade entrance door',(x,3.975,.70),(.65,.035,1.24),bright,.025)
+        cube('Facade roof coping',(x,6,levels*1.44+.07),(4.5,4.0,.16),bright,.04)
 if has_shelter:
-    for x in (-2.8,2.8): cylinder('Shelter post',(x,1.25,1.55),.07,3.0,gray,12)
+    for x in (-2.8,2.8):
+        cylinder('Shelter post',(x,1.25,1.55),.07,3.0,gray,16)
+        cube('Shelter foot plate',(x,1.25,.12),(.34,.34,.08),dark,.025)
     cube('Shelter canopy',(0,1.25,3.12),(6.4,2.0,.18),bright,.06)
+    cube('Shelter fascia',(0,.25,3.02),(6.3,.10,.24),gray,.025)
+    for y in (.55,1.25,1.95):
+        cube('Shelter glass panel',(0,y,1.75),(5.45,.035,2.35),bright,.015)
+    for x in (-1.2,0,1.2): cube('Shelter glass mullion',(x,.50,1.75),(.045,.06,2.4),gray,.012)
     cube('Shelter bench',(0,1.72,.78),(3.5,.42,.14),clay,.04)
+    cube('Shelter bench back',(0,1.91,1.13),(3.5,.10,.56),bright,.04)
     for x in (-1.2,0,1.2): cube('Shelter bench support',(x,1.72,.48),(.08,.30,.48),gray,.02)
+    cube('Stop sign',(2.48,.40,2.35),(.48,.08,.68),bright,.035)
+    for z in (2.18,2.34,2.50): cube('Stop sign lettering bar',(2.48,.35,z),(.24,.025,.025),dark,.008)
 if has_trees:
     for x in (-10,-5,5,10):
-        cylinder('Tree trunk',(x,3.0,1.25),.16,2.5,gray,10)
-        ico('Low-poly canopy',(x,3.0,3.0),(1.0,1.0,1.15),bright,1)
+        cylinder('Tree trunk',(x,3.0,1.25),.16,2.5,gray,12)
+        rod('Tree branch left',(x,3.0,1.65),(x-.65,3.0,2.55),.09,gray)
+        rod('Tree branch right',(x,3.0,1.75),(x+.65,3.0,2.60),.09,gray)
+        ico('Tree canopy center',(x,3.0,3.0),(1.0,1.0,1.15),bright,2)
+        ico('Tree canopy left',(x-.62,3.0,2.65),(.66,.72,.72),bright,1)
+        ico('Tree canopy right',(x+.62,3.0,2.72),(.68,.72,.78),bright,1)
 person_root=None
 if has_person:
     px,py=4.0,1.2
@@ -73,19 +102,51 @@ if has_person:
     person_parts.append(cube('Blockout person | hips',(px,py,.76),(.42,.32,.20),clay,.05))
     for dx in (-.11,.11): person_parts.append(rod('Blockout person | leg',(px+dx,py,.7),(px+dx,py,.12),.065))
     person_parts.append(rod('Blockout person | arm L',(px-.2,py,1.3),(px-.32,py-.12,.96),.06,bright)); person_parts.append(rod('Blockout person | arm R',(px+.2,py,1.3),(px+.32,py-.12,.96),.06,bright))
+    person_parts.append(sphere('Person | neck',(px,py,1.40),(.09,.09,.11),clay))
+    person_parts.append(sphere('Person | nose',(px,py-.185,1.66),(.045,.065,.055),bright,12,8))
+    for dx in (-.075,.075): person_parts.append(sphere('Person | eye',(px+dx,py-.168,1.72),(.025,.018,.025),dark,10,6))
+    person_parts.append(cube('Person | jacket front',(px,py-.205,1.13),(.30,.025,.31),bright,.018))
+    person_parts.append(cube('Person | belt',(px,py-.01,.83),(.37,.34,.055),gray,.018))
+    for dx in (-.11,.11):
+        person_parts.append(sphere('Person | shoe',(px+dx,py-.10,.12),(.10,.20,.075),dark))
+        person_parts.append(sphere('Person | knee',(px+dx,py,.47),(.075,.075,.085),bright))
+    for dx in (-.32,.32):
+        person_parts.append(sphere('Person | hand',(px+dx,py-.12,.94),(.075,.075,.08),bright))
     for part in person_parts:
         part.parent=person_root; part.matrix_parent_inverse=person_root.matrix_world.inverted()
 if any(w in p for w in ['car','vehicle','汽车','车辆','轿车','公交']):
     car_root=bpy.data.objects.new('Vehicle | animated root',None); bpy.context.collection.objects.link(car_root)
     parts=[]
-    parts.append(cube('Vehicle body',(0,0,.75),(4.3,1.8,.7),clay,.22))
-    parts.append(cube('Vehicle cabin',(-.35,0,1.35),(2.2,1.48,.68),bright,.20))
-    parts.append(cube('Vehicle windshield',(.78,0,1.38),(.05,1.32,.48),gray,.02))
+    parts.append(cube('Vehicle chassis',(0,0,.43),(3.95,1.72,.22),gray,.10))
+    parts.append(cube('Vehicle lower body',(0,0,.76),(4.35,1.86,.68),clay,.24))
+    parts.append(cube('Vehicle hood',(1.30,0,1.02),(1.12,1.72,.13),bright,.10))
+    parts.append(cube('Vehicle trunk',(-1.57,0,1.00),(.78,1.70,.12),bright,.08))
+    parts.append(cube('Vehicle cabin',(-.35,0,1.39),(2.23,1.48,.76),bright,.22))
+    parts.append(cube('Vehicle windshield',(.79,0,1.43),(.055,1.32,.56),gray,.025))
+    parts.append(cube('Vehicle rear glass',(-1.48,0,1.43),(.055,1.28,.52),gray,.025))
     for side in (-1,1):
-        for x in (-1.35,1.3): parts.append(cylinder('Vehicle wheel',(x,side*.92,.48),.38,.16,dark,20,(math.pi/2,0,0)))
+        for x in (-.91,.18):
+            parts.append(cube('Vehicle side window',(x,side*.755,1.48),(.92,.035,.43),gray,.035))
+            parts.append(cube('Vehicle window divider',(x+.48,side*.78,1.48),(.045,.055,.50),dark,.012))
+        for x in (-1.35,1.30):
+            parts.append(cylinder('Vehicle tire',(x,side*.94,.49),.39,.20,dark,24,(math.pi/2,0,0)))
+            parts.append(cylinder('Vehicle wheel hub',(x,side*1.055,.49),.22,.035,bright,20,(math.pi/2,0,0)))
+            parts.append(cylinder('Vehicle hub center',(x,side*1.08,.49),.075,.04,gray,16,(math.pi/2,0,0)))
+        parts.append(cube('Vehicle bumper',(2.17,side*.01,.58),(.20,1.90,.18),bright,.05))
+        parts.append(cube('Vehicle side mirror',(.67,side*.99,1.28),(.28,.20,.13),gray,.045))
+        parts.append(cube('Vehicle rocker panel',(0,side*.91,.59),(1.35,.08,.13),bright,.025))
+    for y in (-.61,.61):
+        parts.append(sphere('Vehicle headlight',(2.16,y,.91),(.07,.24,.13),bright))
+        parts.append(cube('Vehicle tail light',(-2.17,y,.88),(.07,.24,.25),gray,.025))
+    parts.append(cube('Vehicle front grille',(2.20,0,.72),(.07,.62,.28),dark,.025))
+    for z in (.64,.72,.80): parts.append(cube('Vehicle grille slat',(2.245,0,z),(.025,.48,.025),bright,.008))
+    parts.append(cube('Vehicle license plate',(2.22,0,.52),(.035,.42,.11),bright,.015))
+    for side in (-1,1):
+        parts.append(cube('Vehicle door seam',(0,side*.936,.91),(.025,.012,.44),gray,.005))
+        parts.append(cube('Vehicle door handle',(-.25,side*.95,1.09),(.22,.035,.045),dark,.015))
     approach=max(18,int(job['frames']*.26)); stop=int(job['frames']*.40); leave=int(job['frames']*.65)
     for o in parts: o.parent=car_root
-    wheels=[o for o in parts if o.name.startswith('Vehicle wheel')]
+    wheels=[o for o in parts if o.name.startswith('Vehicle tire')]
     for wheel in wheels:
         for frame,x in ((1,-10),(approach,0),(stop,2),(leave,2),(job['frames'],10)):
             wheel.rotation_euler[1]=-(x+10)/.38; wheel.keyframe_insert('rotation_euler',index=1,frame=frame)
@@ -109,17 +170,17 @@ for index, path in enumerate(job.get('images', []),1):
         empty=bpy.data.objects.new(f'Reference image {index} | {Path(path).name}',None); empty.empty_display_type='IMAGE'; empty.data=image; empty.empty_display_size=3; empty.location=(0,0,0); refs.objects.link(empty); empty.hide_render=True
     except Exception as exc: print(f'Could not attach reference {path}: {exc}')
 # 通过时间轴摄影机标记切换三个不同的镜头段落。
-def shot_camera(name, camera_keys):
+def shot_camera(name, camera_keys, lens=40):
     bpy.ops.object.empty_add(type='PLAIN_AXES',location=(0,0,1)); aim=bpy.context.object; aim.name=name+' aim'
-    bpy.ops.object.camera_add(location=camera_keys[0][1]); cam=bpy.context.object; cam.name=name; cam.data.lens=46; cam.data.sensor_width=36
+    bpy.ops.object.camera_add(location=camera_keys[0][1]); cam=bpy.context.object; cam.name=name; cam.data.lens=lens; cam.data.sensor_width=36
     track=cam.constraints.new('TRACK_TO'); track.target=aim; track.track_axis='TRACK_NEGATIVE_Z'; track.up_axis='UP_Y'
     for f,loc,gaze in camera_keys:
         cam.location=loc; cam.keyframe_insert('location',frame=f); aim.location=gaze; aim.keyframe_insert('location',frame=f)
     return cam
 frames=int(job['frames']); smoke=job.get('render_mode')=='cpu_smoke'; scene=bpy.context.scene; scene.frame_start=1; scene.frame_end=frames; scene.render.fps=int(job.get('fps',24)); scene.render.resolution_x=320 if smoke else (854 if job.get('quality')=='draft' else 1280); scene.render.resolution_y=180 if smoke else (480 if job.get('quality')=='draft' else 720); scene.render.resolution_percentage=100; f2=max(2,int(frames*.40)); f3=max(f2+1,int(frames*.66))
-cam1=shot_camera('Camera A | approach',[(1,(-12,-14,8),(0,0,1)),(f2,(-8,-13,7),(1,0,1))])
-cam2=shot_camera('Camera B | boarding',[(f2+1,(9,5,4),(2,0,1)),(f3,(8,4,3.8),(2,0,1))])
-cam3=shot_camera('Camera C | departure',[(f3+1,(-5,-13,7),(4,-2,1)),(max(f3+2,frames),(9,-14,8),(8,-2,1))])
+cam1=shot_camera('Camera A | approach',[(1,(-9,-11,6),(0,-.5,1)),(f2,(-7,-11,5.5),(1,-.5,1))],lens=36)
+cam2=shot_camera('Camera B | boarding',[(f2+1,(9,7,4.5),(1,-1,1)),(f3,(8,7,4.2),(1,-1,1))],lens=32)
+cam3=shot_camera('Camera C | departure',[(f3+1,(-4,-13,7),(4,-2,1)),(max(f3+2,frames),(9,-14,8),(8,-2,1))],lens=40)
 scene.camera=cam1
 for frame,camera,label in ((1,cam1,'Approach'),(f2+1,cam2,'Boarding'),(f3+1,cam3,'Departure')):
     marker=scene.timeline_markers.new(label,frame=frame); marker.camera=camera

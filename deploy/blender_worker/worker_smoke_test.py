@@ -159,7 +159,12 @@ def main():
                 raise RuntimeError(f"{filename} Content-Type 非预期：{headers.get('Content-Type')}")
             print(f"产物检查通过：{filename}（{actual_size:,} bytes）")
 
-    print("冒烟测试全部通过。cpu_smoke 模式只渲染低分辨率单帧；mock 模式仅返回预置演示文件。")
+    if mode == "cpu_smoke":
+        print("冒烟测试全部通过。cpu_smoke 模式只渲染低分辨率单帧；结果仅用于验证工作链路。")
+    elif mode == "mock":
+        print("冒烟测试全部通过。mock 模式只返回预置演示文件。")
+    else:
+        print("GPU 冒烟测试全部通过：动画帧渲染、MP4 解码与所有模型产物均已验证。")
 
 
 if __name__ == "__main__":
