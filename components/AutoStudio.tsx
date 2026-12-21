@@ -11,6 +11,7 @@ import {
   type AutoDialogueSegment,
   type AutoSubshot,
 } from "@/lib/auto-storyboard";
+import { browserAutoWorkspaceKey } from "@/lib/auto-studio/workspace";
 import type { AutoDLVideoResolution } from "@/lib/autodl-comfyui-types";
 import {
   DEFAULT_AUTO_AUDIO_LANGUAGES,
@@ -106,7 +107,6 @@ function persistProjectsLocally(projects: StudioProject[], activeProjectId: stri
 }
 
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
-const WORKSPACE_STORAGE_KEY = "aimj:auto-workspace-key";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
 // 仅用于兼容旧版前端残留代码；实际任务超时与恢复由服务端租约控制。
 const ANALYSIS_TASK_TIMEOUT_MS = 45 * 60 * 1000;
@@ -119,13 +119,6 @@ const VIDEO_LAST_FRAME_TIMEOUT_MS = 120_000;
 const IMAGE_POLL_INTERVAL_MS = 10_000;
 const IMAGE_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const IMAGE_POLL_TIMEOUT = "IMAGE_POLL_TIMEOUT";
-
-const AUTO_PUBLIC_WORKSPACE_KEY = (() => {
-  const configured = process.env.NEXT_PUBLIC_AUTO_WORKSPACE_KEY?.trim() || "";
-  return /^[A-Za-z0-9_-]{20,160}$/.test(configured)
-    ? configured
-    : "ws-40c6094c-18a3-4d67-b66e-22380723efbe";
-})();
 
 // 数据库连接异常时及时结束请求，避免阻塞本地项目的加载和保存。
 async function fetchAutoProjects(
@@ -145,20 +138,13 @@ async function fetchAutoProjects(
 }
 
 function getAutoWorkspaceKey(): string {
+  const key = browserAutoWorkspaceKey();
   const url = new URL(window.location.href);
-  try {
-    window.localStorage.setItem(
-      WORKSPACE_STORAGE_KEY,
-      AUTO_PUBLIC_WORKSPACE_KEY,
-    );
-  } catch {
-    // 本地存储不可用时仍使用固定的公开工作区令牌。
-  }
-  if (url.searchParams.get("workspace") !== AUTO_PUBLIC_WORKSPACE_KEY) {
-    url.searchParams.set("workspace", AUTO_PUBLIC_WORKSPACE_KEY);
+  if (url.searchParams.get("workspace") !== key) {
+    url.searchParams.set("workspace", key);
     window.history.replaceState(null, "", url.toString());
   }
-  return AUTO_PUBLIC_WORKSPACE_KEY;
+  return key;
 }
 
 const SAMPLE_SCRIPT = `# 第一季分镜剧本（第1-20集）
@@ -2250,7 +2236,7 @@ export default function AutoStudio() {
   }
 
   function openShotCanvas(shot: Shot) {
-    const key = workspaceKey || AUTO_PUBLIC_WORKSPACE_KEY;
+    const key = workspaceKey || browserAutoWorkspaceKey();
     const params = new URLSearchParams({
       projectId: activeProjectId,
       shotId: shot.id,

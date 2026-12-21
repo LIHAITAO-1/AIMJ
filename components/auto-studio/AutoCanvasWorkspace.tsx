@@ -8,6 +8,7 @@ import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { normalizeProject, type Character, type Prop, type Scene, type Shot, type StudioProject } from "@/lib/auto-studio/normalization";
 import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
 import { collectCanvasReferenceMedia, isReferenceVideoNode } from "@/lib/auto-studio/canvas-media";
+import { browserAutoWorkspaceKey, isAutoWorkspaceKey } from "@/lib/auto-studio/workspace";
 import { createId } from "@/lib/id";
 import { CANVAS_GENERATION_MODE_LABELS, canvasNodePort, canvasNodePorts, canvasPortTypesCanConnect, defaultCanvasGenerationParameters, generationCategoryForNode, generationModesForCategory, type CanvasDocument, type CanvasGenerationMode, type CanvasNode, type CanvasNodeKind, type CanvasMode, type CanvasPortDirection, validateCanvasConnection } from "@/lib/episode-editor/canvas";
 import { canvasBoundsOverlap, canvasNodeBounds, normalizeViewportRect, viewportRectToWorld, viewportToWorld, worldToViewport, zoomPanAtViewportPoint } from "@/lib/episode-editor/canvas-viewport";
@@ -30,7 +31,6 @@ type NodeDragState = { startX: number; startY: number; nodes: Record<string, { x
 type ConnectionDragState = { nodeId: string; portId: string; direction: CanvasPortDirection; sourceId: string; sourcePortId: string; currentX: number; currentY: number; moved: boolean };
 type MarqueeState = { startX: number; startY: number; currentX: number; currentY: number; baseIds: string[]; mode: "replace" | "add" | "toggle" };
 type NodeMetric = { width: number; height: number; bounds: { left: number; top: number; right: number; bottom: number } };
-const DEFAULT_WORKSPACE_KEY = "ws-40c6094c-18a3-4d67-b66e-22380723efbe";
 const DirectorDeskEmbed = dynamic(() => import("@/components/director-desk/DirectorDeskEmbed"), { ssr: false });
 
 function shotPrompt(shot: AutoCanvasShot): string {
@@ -236,7 +236,7 @@ function normalizeStoredCanvasDocument(stored: CanvasDocument, resultShots: Auto
 
 export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWorkspaceKey, initialShotId, initialMode }: { projectId: string; workspaceKey: string; initialShotId: string; initialMode: CanvasMode }) {
   const router = useRouter();
-  const [workspaceKey, setWorkspaceKey] = useState(initialWorkspaceKey || DEFAULT_WORKSPACE_KEY);
+  const [workspaceKey, setWorkspaceKey] = useState("");
   const [project, setProject] = useState<StudioProject | null>(null);
   const [targetShotId, setTargetShotId] = useState(initialShotId);
   const [mode, setMode] = useState<CanvasMode>(initialMode);
@@ -556,7 +556,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
 
   useEffect(() => {
     let cancelled = false;
-    const key = initialWorkspaceKey || window.localStorage.getItem("aimj:auto-workspace-key") || DEFAULT_WORKSPACE_KEY;
+    const key = isAutoWorkspaceKey(initialWorkspaceKey) ? initialWorkspaceKey : browserAutoWorkspaceKey();
     setWorkspaceKey(key);
     void fetch(`/api/auto/projects?workspaceKey=${encodeURIComponent(key)}`, { cache: "no-store" })
       .then((response) => response.json())
