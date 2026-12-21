@@ -87,6 +87,9 @@ export type Shot = {
   beatIds?: string[];
   camera: string;
   prompt?: string;
+  videoPrompt?: string;
+  startFramePrompt?: string;
+  endFramePrompt?: string;
   subshots?: AutoSubshot[];
   dialogueSegments?: AutoDialogueSegment[];
   status: ShotStatus;
@@ -99,6 +102,8 @@ export type Shot = {
   audioError?: string;
   audioVariants?: Record<string, AutoAudioVariant>;
   lastFrameUrl?: string;
+  lastFrameSourceUrl?: string;
+  videoNodeId?: string;
   error: string;
   taskId?: string;
   provider?: ModelKey;

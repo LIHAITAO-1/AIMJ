@@ -11,6 +11,7 @@ import {
   type AutoDialogueSegment,
   type AutoSubshot,
 } from "@/lib/auto-storyboard";
+import { cacheAutoProject, mergeAutoProjects, saveAutoProject } from "@/lib/auto-studio/projects";
 import { browserAutoWorkspaceKey } from "@/lib/auto-studio/workspace";
 import type { AutoDLVideoResolution } from "@/lib/autodl-comfyui-types";
 import {
@@ -44,7 +45,6 @@ import {
   audioVariantFor,
   audioVideoUrlFor,
   isGroupCharacter,
-  isRetryableVideoError,
   isUsableVisualAsset,
   normalizeProject,
   mergeScenesWithScriptAssets,
@@ -81,8 +81,8 @@ import type {
 import { LoadingImage, LoadingVideo } from "@/components/auto-studio/MediaPreview";
 import { AutoSidebar } from "@/components/auto-studio/Sidebar";
 import ToolsPanel from "@/components/ToolsPanel";
-import { persistLegacyAutoImageUrl } from "@/lib/auto-studio/media";
-import { videoResultEndpoint, videoSubmitEndpoint } from "@/lib/auto-studio/tasks/video";
+import { fileToDataUrl, persistLegacyAutoImageUrl, resolveAutoDLReferenceImage, resolveReferenceImage } from "@/lib/auto-studio/media";
+import { previousSceneShot, runStoryboardBatch, videoFailurePatch, videoReadyPatch, videoSubmitEndpoint, VIDEO_POLL_WINDOW, waitForVideo } from "@/lib/auto-studio/tasks/video";
 import { pollAutoAudioTask, pollAutoLipSyncTask } from "@/lib/auto-studio/tasks/audio";
 
 function isUsableCharacterReference(value?: string): boolean {
@@ -108,13 +108,9 @@ function persistProjectsLocally(projects: StudioProject[], activeProjectId: stri
 
 const PROJECT_STORAGE_KEY = "aimj:auto-projects";
 const AUTO_PROJECT_REQUEST_TIMEOUT = 6000;
+const VIDEO_LAST_FRAME_TIMEOUT_MS = 120_000;
 // 仅用于兼容旧版前端残留代码；实际任务超时与恢复由服务端租约控制。
 const ANALYSIS_TASK_TIMEOUT_MS = 45 * 60 * 1000;
-// 视频任务每 3.5 秒查询一次，最长按任务创建时间等待 24 小时。
-const VIDEO_POLL_INTERVAL_MS = 3_500;
-const VIDEO_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
-const VIDEO_POLL_TIMEOUT = "VIDEO_POLL_TIMEOUT";
-const VIDEO_LAST_FRAME_TIMEOUT_MS = 120_000;
 // 图片任务同样由服务器异步执行，刷新后按任务创建时间恢复查询。
 const IMAGE_POLL_INTERVAL_MS = 10_000;
 const IMAGE_POLL_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
@@ -320,15 +316,6 @@ function makeSeedShots(): Shot[] {
   return scriptShotsFromText(SAMPLE_SCRIPT, characterSeed, sceneSeed);
 }
 
-function fileToDataUrl(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("图片读取失败"));
-    reader.readAsDataURL(file);
-  });
-}
-
 function compressImageToDataUrl(file: Blob): Promise<string> {
   if (!file.type.startsWith("image/")) return fileToDataUrl(file);
 
@@ -426,51 +413,17 @@ async function captureVideoLastFrame(videoUrl: string, filename: string): Promis
     const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("导出视频尾帧超时");
-    return await Promise.race([
-      persistAutoDataUrl(dataUrl, filename),
-      new Promise<string>((_, reject) => window.setTimeout(() => reject(new Error("导出视频尾帧超时")), remaining)),
-    ]);
+    let timer: number | undefined;
+    try {
+      return await Promise.race([
+        persistAutoDataUrl(dataUrl, filename),
+        new Promise<string>((_, reject) => { timer = window.setTimeout(() => reject(new Error("导出视频尾帧超时")), remaining); }),
+      ]);
+    } finally { window.clearTimeout(timer); }
   } finally {
     video.removeAttribute("src");
     video.load();
   }
-}
-
-async function resolveReferenceImage(image: string) {
-  const source = image.trim();
-  if (!source || source.startsWith("data:")) return source;
-  const absoluteUrl = /^https?:\/\//i.test(source)
-    ? source
-    : new URL(source, window.location.origin).toString();
-  // 将本站图片转成 data URL，既能兼容 H3 服务端上传，也能避免把 localhost 地址交给外部模型。
-  if (absoluteUrl.startsWith(window.location.origin)) {
-    try {
-      const response = await fetch(absoluteUrl);
-      if (response.ok) return fileToDataUrl(await response.blob());
-    } catch {
-      // 读取失败时保留原 URL，让后端返回明确的模型错误。
-    }
-  }
-  return absoluteUrl;
-}
-
-// AutoDL 只接收外部 URL；本站或 data URL 参考图先转存为公开地址。
-async function resolveAutoDLReferenceImage(image: string) {
-  const resolved = await resolveReferenceImage(image);
-  if (!resolved.startsWith("data:")) return resolved;
-  const response = await fetch("/api/storage/upload", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      dataUrl: resolved,
-      filename: `autodl-reference-${Date.now()}.png`,
-    }),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || typeof data.url !== "string") {
-    throw new Error(data.error || "AutoDL 参考图上传失败，请先配置云端存储");
-  }
-  return data.url;
 }
 
 function safeFilenamePart(value: string, fallback: string) {
@@ -622,9 +575,7 @@ export default function AutoStudio() {
     const value = searchParams.get("tab");
     return value === "characters" || value === "scenes" || value === "props" || value === "storyboard" || value === "tools" || value === "settings" ? value : "script";
   });
-  const [projects, setProjects] = useState<StudioProject[]>(() => [
-    makeSampleProject(),
-  ]);
+  const [projects, setProjects] = useState<StudioProject[]>(() => [makeSampleProject()]);
   const [activeProjectId, setActiveProjectId] = useState(
     "project-super-memory",
   );
@@ -643,6 +594,8 @@ export default function AutoStudio() {
   );
   const [props, setProps] = useState<Prop[]>([]);
   const [shots, setShots] = useState(makeSeedShots);
+  const shotsRef = useRef(shots);
+  shotsRef.current = shots;
   const [selectedShotId, setSelectedShotId] = useState("");
   const [shotContextMenu, setShotContextMenu] = useState<{ shotId: string; x: number; y: number } | null>(null);
   const [videoQueues, setVideoQueues] = useState<Record<string, VideoQueueInfo>>(
@@ -710,9 +663,8 @@ export default function AutoStudio() {
   const stopped = useRef(new Set<string>());
   const videoPollControllers = useRef(new Map<string, AbortController>());
   const videoGenerationTokens = useRef(new Map<string, string>());
-  // 记录每个镜头已经自动重试的次数，避免失败任务无限重入。
-  const videoRetryCounts = useRef(new Map<string, number>());
-  const videoEndFrames = useRef(new Map<string, string>());
+  const restoredVideoTasks = useRef(new Set<string>());
+  const [batchProgress, setBatchProgress] = useState("");
   const activeH3Tasks = useRef(new Set<string>());
   const audioFinalizing = useRef(new Set<string>());
   const audioProcessingEnabledRef = useRef(audioProcessingEnabled);
@@ -1081,7 +1033,7 @@ export default function AutoStudio() {
         : [];
       if (Array.isArray(savedProjects) && savedProjects.length) {
         const savedActiveId =
-          window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) ||
+          searchParams.get("projectId") || window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) ||
           savedProjects[0].id;
         const activeProject =
           savedProjects.find((project) => project.id === savedActiveId) ||
@@ -1096,23 +1048,8 @@ export default function AutoStudio() {
         setProps(activeProject.props);
         const hasContinuitySetting =
           typeof activeProject.inheritPreviousShot === "boolean";
-        const hasLegacyCameraNotes = activeProject.shots.some(
-          (shot) =>
-            shot.story.includes("保持中景") || shot.story.includes("固定中景"),
-        );
-        const migratedShots =
-          hasLegacyCameraNotes && activeProject.script
-            ? scriptShotsFromText(
-                activeProject.script,
-                activeProject.characters,
-                activeProject.scenes,
-              )
-            : activeProject.shots.map((shot) => ({
-                ...shot,
-                continuity: hasContinuitySetting ? shot.continuity : false,
-                camera: shot.camera || "",
-              }));
-        setShots(migratedShots);
+        // 镜头正文可以包含“固定中景”等运镜词，不能据此重新拆镜并抹掉已生成的素材。
+        setShots(activeProject.shots);
         setModel(activeProject.model);
         setLanguageModel(activeProject.languageModel);
         setRatio(activeProject.ratio);
@@ -1165,23 +1102,7 @@ export default function AutoStudio() {
             return [];
           }
         })();
-        const localProjectMap = new Map(
-          localProjects.map((project) => [project.id, project]),
-        );
-        const remoteProjects = remoteRows
-          .map((project: unknown, index: number) =>
-            normalizeProject(project, index),
-          )
-          .filter((project: StudioProject | null): project is StudioProject =>
-            Boolean(project),
-          )
-          .map((project) => {
-            const localProject = localProjectMap.get(project.id);
-            return localProject &&
-              Date.parse(localProject.updatedAt) >= Date.parse(project.updatedAt)
-              ? { ...project, analysisTask: localProject.analysisTask }
-              : project;
-          });
+        const remoteProjects = mergeAutoProjects(remoteRows, localProjects);
         if (!cancelled && remoteProjects.length) {
           const savedActiveId =
             searchParams.get("projectId") || window.localStorage.getItem(`${PROJECT_STORAGE_KEY}:active`) || "";
@@ -1307,14 +1228,7 @@ export default function AutoStudio() {
     if (!remoteHydrated || !workspaceKey || !projects.length) return;
     const timer = window.setTimeout(() => {
       void Promise.all(
-        projects.map(async (project) => {
-          const response = await fetchAutoProjects("/api/auto/projects", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ workspaceKey, project }),
-          });
-          if (!response.ok) throw new Error("数据库保存失败");
-        }),
+        projects.map((project) => saveAutoProject(workspaceKey, project)),
       ).catch((remoteError) => {
         if (remoteSaveWarning.current) return;
         remoteSaveWarning.current = true;
@@ -2212,6 +2126,14 @@ export default function AutoStudio() {
     id: string,
     patch: Partial<Shot>,
   ) {
+    // 同一批的下一镜可能先于 React 渲染启动，必须立即读取最新的任务和尾帧。
+    if (isCurrentProject(projectId)) {
+      shotsRef.current = shotsRef.current.map((shot) => shot.id === id ? { ...shot, ...patch } : shot);
+      if (patch.taskId) {
+        const project = projectsRef.current.find((item) => item.id === projectId);
+        if (project) cacheAutoProject({ ...project, shots: shotsRef.current, updatedAt: new Date().toISOString() });
+      }
+    }
     setProjects((current) =>
       current.map((project) =>
         project.id === projectId
@@ -2235,7 +2157,8 @@ export default function AutoStudio() {
     updateProjectShot(activeProjectIdRef.current, id, patch);
   }
 
-  function openShotCanvas(shot: Shot) {
+  async function openShotCanvas(shot: Shot) {
+    if (batchActionRef.current || generating.current.size) { setNotice("请在生成结束或停止后再操作，以免中断当前任务"); return; }
     const key = workspaceKey || browserAutoWorkspaceKey();
     const params = new URLSearchParams({
       projectId: activeProjectId,
@@ -2243,7 +2166,15 @@ export default function AutoStudio() {
       workspace: key,
       mode: "shot",
     });
-    router.push(`/auto/canvas?${params.toString()}`);
+    const project = projectsRef.current.find((item) => item.id === activeProjectId);
+    if (!project || !remoteHydrated) { setNotice("项目正在加载，请稍后再打开画布"); return; }
+    const snapshot = { ...project, shots: shotsRef.current, updatedAt: new Date().toISOString() };
+    try {
+      await saveAutoProject(key, snapshot);
+    } catch {
+      if (!cacheAutoProject(snapshot)) { setError("无法保存当前分镜，请检查网络和浏览器存储空间后再打开画布"); return; }
+    }
+    if (isCurrentProject(snapshot.id)) router.push(`/auto/canvas?${params.toString()}`);
   }
 
   function normalizedShotParts(value: string): string[] {
@@ -2293,6 +2224,7 @@ export default function AutoStudio() {
   }
 
   function removeAutoShot(shot: Shot) {
+    if (batchActionRef.current || generating.current.size) { setNotice("请在生成结束或停止后再操作，以免中断当前任务"); return; }
     if (!window.confirm(`确定删除镜头 ${shot.number} 吗？删除后可通过撤销助手恢复，当前页面操作不会自动恢复。`)) return;
     const next = reorderAutoShots(shots.filter((item) => item.id !== shot.id));
     setShots(next);
@@ -2303,6 +2235,7 @@ export default function AutoStudio() {
   }
 
   function mergeAutoShotFromMenu(shot: Shot, direction: "previous" | "next") {
+    if (batchActionRef.current || generating.current.size) { setNotice("请先等待生成结束或停止任务"); return; }
     const index = shots.findIndex((item) => item.id === shot.id);
     const neighbor = direction === "previous" ? shots[index - 1] : shots[index + 1];
     if (!neighbor || neighbor.sceneNo !== shot.sceneNo || neighbor.sceneId !== shot.sceneId) {
@@ -2430,8 +2363,8 @@ export default function AutoStudio() {
   }
 
   function projectShotsFor(projectId: string): Shot[] {
-    if (isCurrentProject(projectId)) return shots;
-    return projects.find((project) => project.id === projectId)?.shots || [];
+    if (isCurrentProject(projectId)) return shotsRef.current;
+    return projectsRef.current.find((project) => project.id === projectId)?.shots || [];
   }
 
   function patchShotAudioVariant(
@@ -2457,22 +2390,12 @@ export default function AutoStudio() {
     updateProjectShot(projectId, shotId, { audioVariants: variants, ...legacy });
   }
 
-  function previousShotFor(projectId: string, shot: Shot): Shot | undefined {
-    return projectShotsFor(projectId)
-      .filter((item) => item.sceneNo === shot.sceneNo && item.number < shot.number)
-      .sort((a, b) => b.number - a.number)[0];
-  }
-
   async function ensureShotLastFrame(projectId: string, shot: Shot, videoUrl: string): Promise<string> {
-    const key = videoTaskKey(projectId, shot.id);
-    const cached = videoEndFrames.current.get(key) || shot.lastFrameUrl;
-    if (cached) {
-      videoEndFrames.current.set(key, cached);
-      return cached;
-    }
+    if (shot.lastFrameUrl && shot.lastFrameSourceUrl === videoUrl) return shot.lastFrameUrl;
     const frame = await captureVideoLastFrame(videoUrl, `auto_${projectId}_${shot.id}_last.jpg`);
-    videoEndFrames.current.set(key, frame);
-    updateProjectShot(projectId, shot.id, { lastFrameUrl: frame });
+    const latest = projectShotsFor(projectId).find((item) => item.id === shot.id);
+    if (latest?.videoUrl !== videoUrl || latest.status !== "ready") throw new Error("镜头视频已变更，请重新确认衔接画面");
+    updateProjectShot(projectId, shot.id, { lastFrameUrl: frame, lastFrameSourceUrl: videoUrl });
     return frame;
   }
 
@@ -2956,7 +2879,7 @@ export default function AutoStudio() {
 
   async function releaseH3VideoMemoryWhenIdle(taskKey: string) {
     activeH3Tasks.current.delete(taskKey);
-    if (!activeH3Tasks.current.size) await releaseH3VideoMemory();
+    if (!activeH3Tasks.current.size && !shotsRef.current.some((shot) => shot.status === "processing" && shot.provider === "h3")) await releaseH3VideoMemory();
   }
 
   function updateVideoQueue(queueKey: string, value: unknown) {
@@ -2984,148 +2907,49 @@ export default function AutoStudio() {
     return `当前第 ${queue.position} 位，前面还有 ${ahead} 个${queue.total ? `，共 ${queue.total} 个` : ""}`;
   }
 
-  async function pollVideo(
-    projectId: string,
-    shotId: string,
-    taskId: string,
-    provider: ModelKey,
-    queueKey: string,
-    taskStartedAt: number,
-    generationToken: string,
-  ): Promise<string> {
-    const endpoint = videoResultEndpoint(provider);
-    const deadline = taskStartedAt + VIDEO_POLL_MAX_DURATION_MS;
-    const taskKey = videoTaskKey(projectId, shotId);
+  async function applyVideoTaskResult(
+    projectId: string, shot: Shot, taskId: string, provider: ModelKey,
+    taskKey: string, taskStartedAt: number, generationToken: string,
+  ): Promise<boolean> {
     const controller = new AbortController();
+    const current = () => videoGenerationTokens.current.get(taskKey) === generationToken;
     videoPollControllers.current.set(taskKey, controller);
     try {
-      while (Date.now() < deadline) {
-        if (videoGenerationTokens.current.get(taskKey) !== generationToken)
-          throw new Error("STALE_VIDEO_TASK");
-        if (stopped.current.has(taskKey)) throw new Error("TASK_STOPPED");
-        await new Promise((resolve) =>
-          window.setTimeout(resolve, VIDEO_POLL_INTERVAL_MS),
-        );
-        if (videoGenerationTokens.current.get(taskKey) !== generationToken)
-          throw new Error("STALE_VIDEO_TASK");
-        if (stopped.current.has(taskKey)) throw new Error("TASK_STOPPED");
-        if (Date.now() >= deadline) break;
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ taskId }),
-          signal: controller.signal,
-        });
-        const data = await parseVideoApiResponse(response);
-        if (!response.ok || !data.ok)
-          throw new Error(data.error || "查询生成状态失败");
-        // 视频结果轮询同时刷新队列信息，让前端显示任务当前排位。
-        if (provider === "h3" && data.queue) updateVideoQueue(queueKey, data.queue);
-        if (data.status === "failed")
-          throw new Error(data.error || "视频生成失败");
-        if (data.status === "ready" && data.videoUrl) {
-          clearVideoQueue(queueKey);
-          return String(data.videoUrl);
-        }
-        updateProjectShot(projectId, shotId, { status: "processing" });
-      }
-      throw new Error(VIDEO_POLL_TIMEOUT);
-    } finally {
-      if (videoPollControllers.current.get(taskKey) === controller)
-        videoPollControllers.current.delete(taskKey);
-    }
-  }
-
-  async function applyVideoTaskResult(
-    projectId: string,
-    shot: Shot,
-    taskId: string,
-    provider: ModelKey,
-    queueKey: string,
-    taskStartedAt: number,
-    generationToken: string,
-    throwOnFailure = false,
-  ) {
-    const taskKey = videoTaskKey(projectId, shot.id);
-    try {
-      const videoUrl = await pollVideo(
-        projectId,
-        shot.id,
-        taskId,
-        provider,
-        queueKey,
-        taskStartedAt,
-        generationToken,
-      );
-      if (
-        videoGenerationTokens.current.get(taskKey) !== generationToken ||
-        stopped.current.has(taskKey)
-      )
-        return;
-      clearVideoQueue(queueKey);
-      updateProjectShot(projectId, shot.id, {
-        status: "ready",
-        videoUrl,
-        error: "",
-        taskId: undefined,
-        provider: undefined,
-        taskStartedAt: undefined,
+      const videoUrl = await waitForVideo({
+        provider, taskId, signal: controller.signal, deadline: taskStartedAt + VIDEO_POLL_WINDOW,
+        onProgress: (data) => {
+          if (current() && provider === "h3" && data.queue) updateVideoQueue(taskKey, data.queue);
+        },
       });
+      if (!current()) return false;
+      const patch = videoReadyPatch(videoUrl);
+      updateProjectShot(projectId, shot.id, patch);
+      const completed = { ...shot, ...patch };
       try {
-        await ensureShotLastFrame(projectId, { ...shot, videoUrl }, videoUrl);
-      } catch (frameError) {
-        // 尾帧提取失败不影响当前视频，但连续镜头会提示用户重新生成或手动补帧。
-        if (isCurrentProject(projectId)) {
-          setNotice(`视频已生成，但尾帧提取失败：${frameError instanceof Error ? frameError.message : "未知错误"}`);
-        }
+        const next = projectShotsFor(projectId).filter((item) => item.sceneNo === shot.sceneNo && item.number > shot.number)
+          .sort((a, b) => a.number - b.number)[0];
+        if (next?.continuity) await ensureShotLastFrame(projectId, completed, videoUrl);
+      } catch (error) {
+        if (isCurrentProject(projectId) && current()) setNotice(`视频已生成，但尾帧提取失败：${videoErrorMessage(error)}`);
       }
-      // 选择非中文语言后，生成视频默认同步生成当前语言配音；中文仍遵循原有 TTS 开关设置。
-      const shouldGenerateSelectedAudio = audioProcessingEnabledRef.current || audioLanguageRef.current !== "zh-CN";
-      const finalVideoUrl = shouldGenerateSelectedAudio
-        ? await (
-            finalizeShotAudioRef.current?.(projectId, { ...shot, videoUrl }, videoUrl)
-            || finalizeShotAudio(projectId, { ...shot, videoUrl }, videoUrl)
-          )
-        : videoUrl;
-      if (autoDownload) void downloadUrl(finalVideoUrl, getShotFilename(shot));
-      videoRetryCounts.current.delete(taskKey);
-    } catch (generationError) {
-      if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
-      clearVideoQueue(queueKey);
-      if (
-        stopped.current.has(taskKey) ||
-        (generationError instanceof Error &&
-          (generationError.message === "TASK_STOPPED" ||
-            generationError.name === "AbortError"))
-      ) {
-        updateProjectShot(projectId, shot.id, {
-          status: "stopped",
-          error: "",
-          taskId: undefined,
-          provider: undefined,
-          taskStartedAt: undefined,
-        });
-      } else if (
-        generationError instanceof Error &&
-        generationError.message === VIDEO_POLL_TIMEOUT
-      ) {
-        // 外部任务可能仍在排队，超时只停止前端等待，不把真实任务标记为失败。
-        updateProjectShot(projectId, shot.id, {
-          status: "processing",
-          error: "任务仍在后台生成，可点击“继续查询”获取结果",
-        });
-        if (isCurrentProject(projectId))
-          setNotice("视频任务仍在后台生成，已保留任务，可稍后继续查询");
-      } else {
-        updateProjectShot(projectId, shot.id, {
-          status: "failed",
-          error: videoErrorMessage(generationError),
-          taskId: undefined,
-          provider: undefined,
-          taskStartedAt: undefined,
-        });
-        if (throwOnFailure) throw generationError;
+      if (!current()) return false;
+      // 配音、下载失败不应让已完成的视频重新排队。
+      try {
+        const withAudio = audioProcessingEnabledRef.current || audioLanguageRef.current !== "zh-CN";
+        const result = withAudio
+          ? await (finalizeShotAudioRef.current?.(projectId, completed, videoUrl) || finalizeShotAudio(projectId, completed, videoUrl))
+          : videoUrl;
+        if (autoDownload && current()) await downloadUrl(result, getShotFilename(shot));
+      } catch (error) {
+        if (current()) setNotice(`视频已保留，后续处理失败：${videoErrorMessage(error)}`);
       }
+      return true;
+    } catch (error) {
+      if (current()) updateProjectShot(projectId, shot.id, videoFailurePatch(shot, error));
+      return false;
+    } finally {
+      if (current()) clearVideoQueue(taskKey);
+      if (videoPollControllers.current.get(taskKey) === controller) videoPollControllers.current.delete(taskKey);
     }
   }
 
@@ -3142,7 +2966,7 @@ export default function AutoStudio() {
     videoPollControllers.current.get(taskKey)?.abort();
     videoGenerationTokens.current.delete(taskKey);
     generating.current.delete(taskKey);
-    videoRetryCounts.current.delete(taskKey);
+    clearVideoQueue(taskKey);
     // 取消后立即从活动 H3 集合移除，避免批处理一直认为仍有任务占用模型。
     activeH3Tasks.current.delete(taskKey);
     if (taskId && provider === "h3") {
@@ -3168,26 +2992,21 @@ export default function AutoStudio() {
   async function generateShot(
     shot: Shot,
     projectId = activeProjectIdRef.current,
-    options?: { keepH3ModelLoaded?: boolean },
-  ) {
+    options?: { batch?: boolean },
+  ): Promise<boolean> {
     const taskKey = videoTaskKey(projectId, shot.id);
-    if (
-      generating.current.has(taskKey) ||
-      shot.status === "processing" ||
-      shot.status === "queued"
-    )
-      return;
+    if (generating.current.has(taskKey) || shot.status === "processing" || shot.status === "queued"
+      || (batchActionRef.current && !options?.batch) || (model === "h3" && activeH3Tasks.current.size)) return false;
     const assetIssue = videoAssetReadiness(shot);
     if (assetIssue) {
-      updateProjectShot(projectId, shot.id, { status: "idle", error: assetIssue });
       if (isCurrentProject(projectId)) setError(assetIssue);
-      return;
+      return false;
     }
     const queueKey = taskKey;
     const isH3 = model === "h3";
     const isAutoDL = model === "autodl-h3";
-    const keepH3ModelLoaded = options?.keepH3ModelLoaded === true;
     const generationToken = `${Date.now()}-${Math.random()}`;
+    const current = () => videoGenerationTokens.current.get(taskKey) === generationToken;
     videoGenerationTokens.current.set(taskKey, generationToken);
     stopped.current.delete(taskKey);
     generating.current.add(taskKey);
@@ -3199,27 +3018,16 @@ export default function AutoStudio() {
       taskId: undefined,
       provider: undefined,
       taskStartedAt: undefined,
-      // 重新生成视频时清除旧的配音结果，避免关闭音频开关后继续显示旧成片。
-      finalVideoUrl: undefined,
-      audioUrl: undefined,
-      audioTaskId: undefined,
-      audioStatus: undefined,
-      lipSyncStatus: undefined,
-      audioError: undefined,
     });
     try {
       const shotScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
-      const scene = shotScenes[0];
-      const previousShot = shot.continuity ? previousShotFor(projectId, shot) : undefined;
+      const previousShot = shot.continuity ? previousSceneShot(projectShotsFor(projectId), shot) : undefined;
       let previousFrameUrl = "";
       if (previousShot) {
-        // 连续镜头必须先提取上一镜尾帧；失败时停止本镜提交，避免悄悄退化成独立镜头。
-        const cachedFrame = videoEndFrames.current.get(videoTaskKey(projectId, previousShot.id)) || previousShot.lastFrameUrl;
-        previousFrameUrl = cachedFrame || (previousShot.videoUrl
-          ? await ensureShotLastFrame(projectId, previousShot, previousShot.videoUrl)
-          : "");
-        if (!previousFrameUrl) throw new Error("上一镜尚未生成完成，无法提取连续镜头首帧");
+        if (previousShot.status !== "ready" || !previousShot.videoUrl) throw new Error("上一镜尚未生成完成，无法提取连续镜头首帧");
+        previousFrameUrl = await ensureShotLastFrame(projectId, previousShot, previousShot.videoUrl);
       }
+      if (!current()) return false;
       const cast = shot.characterIds
         .map((id) => characterMap.get(id))
         .filter(Boolean) as Character[];
@@ -3255,9 +3063,8 @@ export default function AutoStudio() {
           })),
         )
       ).filter((item) => Boolean(item.url));
-      const videoReferenceImages = isH3 || isAutoDL
-        ? referenceImages.slice(0, 9)
-        : referenceImages;
+      if (!current()) return false;
+      const videoReferenceImages = referenceImages;
       // 明确参考图用途，避免模型把角色设定图的纯色底误认为视频场景。
       const referenceInstructions = videoReferenceImages.length
         ? [
@@ -3289,11 +3096,11 @@ export default function AutoStudio() {
               label: item.label,
               kind: item.label.startsWith("场景") ? "scene" : item.label.startsWith("上一镜") ? "frame" : item.label.startsWith("道具") ? "prop" : "character",
               description: item.label.startsWith("场景")
-                ? scene?.description || item.label
+                ? shotScenes.find((entry) => item.label === `场景参考图：${entry.name}`)?.description || item.label
                 : item.label.startsWith("道具")
-                  ? shotProps.find((prop) => item.label.includes(prop.name))?.description || item.label
+                  ? shotProps.find((prop) => item.label === `道具参考图：${prop.name}`)?.description || item.label
                 : item.label.startsWith("角色")
-                  ? cast.find((character) => item.label.includes(character.name))?.description || item.label
+                  ? cast.find((character) => item.label === `角色参考图：${character.name}`)?.description || item.label
                   : "the exact previous-shot composition, identity, clothing, position, and lighting",
             })),
           }),
@@ -3351,6 +3158,7 @@ export default function AutoStudio() {
             })),
             generateAudio: audioProcessingEnabledRef.current,
           };
+      if (!current()) return false;
       const response = await fetch(videoSubmitEndpoint(model), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3360,6 +3168,12 @@ export default function AutoStudio() {
       if (!response.ok || !data.ok || !data.taskId)
         throw new Error(data.error || "视频任务提交失败");
       const taskId = String(data.taskId);
+      if (!current()) {
+        if (isH3 && stopped.current.has(taskKey)) {
+          await fetch("/api/public/h3/video/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId }) }).catch(() => undefined);
+        }
+        return false;
+      }
       const taskStartedAt = Date.now();
       updateProjectShot(projectId, shot.id, {
         status: "processing",
@@ -3368,93 +3182,66 @@ export default function AutoStudio() {
         provider: model,
         taskStartedAt,
       });
-      await applyVideoTaskResult(
-        projectId,
-        shot,
-        taskId,
-        model,
-        queueKey,
-        taskStartedAt,
-        generationToken,
-        true,
-      );
-    } catch (generationError) {
-      if (videoGenerationTokens.current.get(taskKey) !== generationToken) return;
-      clearVideoQueue(queueKey);
-      const retryCount = videoRetryCounts.current.get(taskKey) || 0;
-      if (retryCount < 1 && isRetryableVideoError(generationError)) {
-        videoRetryCounts.current.set(taskKey, retryCount + 1);
-        updateProjectShot(projectId, shot.id, {
-          status: "idle",
-          taskId: undefined,
-          provider: undefined,
-          taskStartedAt: undefined,
-          error: `本次生成失败，正在自动重试（${retryCount + 1}/1）`,
-        });
-        // 等待 finally 清理令牌和并发集合后再重新提交，避免被当前尝试的 guard 拦截。
-        window.setTimeout(() => {
-          void generateShot(
-            {
-              ...shot,
-              status: "idle",
-              taskId: undefined,
-              provider: undefined,
-              taskStartedAt: undefined,
-            },
-            projectId,
-            options,
-          );
-        }, 0);
-      } else {
-        updateProjectShot(projectId, shot.id, {
-          status: "failed",
-          error: videoErrorMessage(generationError),
-        });
-      }
+      return await applyVideoTaskResult(projectId, shot, taskId, model, queueKey, taskStartedAt, generationToken);
+    } catch (error) {
+      if (current()) updateProjectShot(projectId, shot.id, videoFailurePatch(shot, error));
+      return false;
     } finally {
-      if (videoGenerationTokens.current.get(taskKey) === generationToken) {
+      if (current()) {
         generating.current.delete(taskKey);
         videoGenerationTokens.current.delete(taskKey);
-      }
-      if (isH3 && keepH3ModelLoaded) {
-        activeH3Tasks.current.delete(taskKey);
-      } else if (isH3) {
-        await releaseH3VideoMemoryWhenIdle(taskKey);
+        if (isH3 && options?.batch) activeH3Tasks.current.delete(taskKey);
+        else if (isH3) await releaseH3VideoMemoryWhenIdle(taskKey);
       }
     }
   }
 
-  async function continueVideoTask(shot: Shot) {
+  async function continueVideoTask(shot: Shot, manual = true) {
     const projectId = activeProjectIdRef.current;
     const taskKey = videoTaskKey(projectId, shot.id);
     if (!shot.taskId || generating.current.has(taskKey)) return;
     const provider = shot.provider || model;
-    const queueKey = taskKey;
-    const taskStartedAt = shot.taskStartedAt || Date.now();
     const generationToken = `${Date.now()}-${Math.random()}`;
+    const startedAt = manual ? Date.now() : shot.taskStartedAt || Date.now();
     videoGenerationTokens.current.set(taskKey, generationToken);
     stopped.current.delete(taskKey);
     generating.current.add(taskKey);
     if (provider === "h3") activeH3Tasks.current.add(taskKey);
     updateProjectShot(projectId, shot.id, { status: "processing", error: "" });
     try {
-      await applyVideoTaskResult(
-        projectId,
-        shot,
-        shot.taskId,
-        provider,
-        queueKey,
-        taskStartedAt,
-        generationToken,
-      );
+      await applyVideoTaskResult(projectId, shot, shot.taskId, provider, taskKey, startedAt, generationToken);
     } finally {
       if (videoGenerationTokens.current.get(taskKey) === generationToken) {
         generating.current.delete(taskKey);
         videoGenerationTokens.current.delete(taskKey);
+        if (provider === "h3") await releaseH3VideoMemoryWhenIdle(taskKey);
       }
-      if (provider === "h3") await releaseH3VideoMemoryWhenIdle(taskKey);
     }
   }
+
+  const resumeVideoRef = useRef(continueVideoTask);
+  resumeVideoRef.current = continueVideoTask;
+  useEffect(() => {
+    if (!projectsHydrated || !remoteHydrated) return;
+    for (const shot of shots) {
+      if (!shot.taskId || shot.status !== "processing" || shot.error) continue;
+      const key = videoTaskKey(activeProjectId, shot.id);
+      const restoreId = `${key}:${shot.taskId}`;
+      if (generating.current.has(key) || restoredVideoTasks.current.has(restoreId)) continue;
+      restoredVideoTasks.current.add(restoreId);
+      void resumeVideoRef.current(shot, false);
+    }
+  }, [projectsHydrated, remoteHydrated, shots, activeProjectId]);
+
+  useEffect(() => {
+    const controllers = videoPollControllers.current;
+    const tokens = videoGenerationTokens.current;
+    return () => {
+      batchCancelRef.current = true;
+      tokens.clear();
+      controllers.forEach((controller) => controller.abort());
+    };
+  }, []);
 
   function getSceneIndex(shot: Shot) {
     return shots.filter(
@@ -3468,151 +3255,54 @@ export default function AutoStudio() {
     return `${projectName}-${sceneName}-第${getSceneIndex(shot)}镜.mp4`;
   }
 
-  async function generateInStoryboardOrder(targets: Shot[], projectId: string) {
-    // 同场镜头按顺序生成，保证下一镜可以拿到上一镜尾帧；H3 使用单任务串行，避免多个任务同时占满显存。
-    const groups = new Map<string, Shot[]>();
-    for (const shot of targets) {
-      const group = groups.get(shot.sceneNo) || [];
-      group.push(shot);
-      groups.set(shot.sceneNo, group);
-    }
-    const orderedGroups = Array.from(groups.values()).map((group) =>
-      group.sort((a, b) => a.number - b.number),
-    );
-    try {
-      // 三个 worker 各自独占一个场次，完成当前场次后再领取下一个场次。
-      let nextGroupIndex = 0;
-      const runNextScene = async () => {
-        while (!batchCancelRef.current) {
-          const group = orderedGroups[nextGroupIndex++];
-          if (!group) return;
-          for (const shot of group) {
-            if (batchCancelRef.current) return;
-            await generateShot(shot, projectId, {
-              keepH3ModelLoaded: model === "h3",
-            });
-          }
-        }
-      };
-      await Promise.all([runNextScene(), runNextScene(), runNextScene()]);
-    } finally {
-      if (model === "h3") {
-        // 整批 H3 任务结束后才释放模型，避免相邻镜头之间反复加载模型。
-        if (!activeH3Tasks.current.size) await releaseH3VideoMemory();
-      }
-    }
-  }
-
-  async function generateAll() {
-    if (batchActionRef.current) return;
+  async function runVideoBatch(action: "generate" | "regenerate") {
+    if (batchActionRef.current || generating.current.size || hasPendingVideoTask || audioBatchRunning) return;
     const projectId = activeProjectIdRef.current;
-    const targets = shots.filter(
-      (shot) =>
-        shot.status === "idle" ||
-        shot.status === "failed" ||
-        shot.status === "stopped",
-    );
+    const targets = shots.filter((shot) => action === "regenerate" || shot.status !== "ready");
     if (!targets.length) {
       setNotice("没有需要生成的新分镜");
       return;
     }
-    batchActionRef.current = "generate";
+    batchActionRef.current = action;
     batchCancelRef.current = false;
-    setBatchAction("generate");
+    setBatchAction(action);
+    setError("");
+    const progress = (done: number, skipped: number, failed: number) => {
+      setBatchProgress(`${done + skipped + failed}/${targets.length} · 完成 ${done} · 跳过 ${skipped} · 未完成 ${failed}`);
+    };
+    progress(0, 0, 0);
     try {
-      await generateInStoryboardOrder(targets, projectId);
+      const result = await runStoryboardBatch({
+        targets, shots, model, validate: videoAssetReadiness, progress,
+        cancelled: () => batchCancelRef.current,
+        submit: (shot) => generateShot(shot, projectId, { batch: true }),
+        skip: (shot, reason) => updateProjectShot(projectId, shot.id, { error: `已跳过：${reason}` }),
+      });
+      if (isCurrentProject(projectId)) {
+        setNotice(`${batchCancelRef.current ? "已停止" : "批量处理结束"}：完成 ${result.completed}，跳过 ${result.skipped}，未完成 ${result.failed}`);
+      }
     } finally {
+      if (model === "h3" && !activeH3Tasks.current.size && !shotsRef.current.some((shot) => shot.status === "processing") && targets.some((shot) => !videoAssetReadiness(shot))) await releaseH3VideoMemory();
       batchActionRef.current = null;
       batchCancelRef.current = false;
       setBatchAction(null);
+      setBatchProgress("");
     }
   }
+
+  function generateAll() { return runVideoBatch("generate"); }
+  function regenerateAll() { return runVideoBatch("regenerate"); }
 
   async function cancelAllVideoGeneration() {
     if (!batchActionRef.current) return;
     const projectId = activeProjectIdRef.current;
     batchCancelRef.current = true;
-    const activeShots = shots.filter(
-      (shot) => shot.status === "queued" || shot.status === "processing" || Boolean(shot.taskId),
-    );
-    await Promise.all(activeShots.map((shot) => cancelVideoTask(projectId, shot.id, shot)));
-    activeShots.forEach((shot) => {
-      updateProjectShot(projectId, shot.id, {
-        status: "stopped",
-        error: "",
-        taskId: undefined,
-        provider: undefined,
-        taskStartedAt: undefined,
-      });
-    });
-    setNotice(`已停止全部视频生成，已处理 ${activeShots.length} 个任务`);
-  }
-
-  // 重新生成时清除旧结果，确保每个镜头都重新提交任务。
-  async function regenerateAll() {
-    if (batchActionRef.current) return;
-    const projectId = activeProjectIdRef.current;
-    const sourceShots = shots;
-    const targets = shots.map((shot) => ({
-      ...shot,
-      status: "idle" as ShotStatus,
-      videoUrl: "",
-      finalVideoUrl: undefined,
-      audioUrl: undefined,
-      audioTaskId: undefined,
-      audioStatus: undefined,
-      lipSyncStatus: undefined,
-      audioError: undefined,
-      audioVariants: Object.fromEntries(Object.entries(shot.audioVariants || {}).map(([language, variant]) => [language, {
-        ...variant,
-        finalVideoUrl: undefined,
-        sourceVideoUrl: undefined,
-        lipSyncStatus: undefined,
-        audioError: undefined,
-      }])),
-      lastFrameUrl: undefined,
-      error: "",
-      taskId: undefined,
-      provider: undefined,
-      taskStartedAt: undefined,
+    const active = shotsRef.current.filter((shot) => shot.status === "queued" || shot.status === "processing");
+    await Promise.all(active.map((shot) => {
+      const request = cancelVideoTask(projectId, shot.id, shot);
+      updateProjectShot(projectId, shot.id, videoFailurePatch(shot, "", true));
+      return request;
     }));
-    batchActionRef.current = "regenerate";
-    batchCancelRef.current = false;
-    setBatchAction("regenerate");
-    try {
-      // 先取消旧任务，再提交新的批次，避免旧任务继续占用远端队列。
-      await Promise.all(sourceShots.map((shot) => cancelVideoTask(projectId, shot.id, shot)));
-      targets.forEach((shot) => {
-        videoEndFrames.current.delete(videoTaskKey(projectId, shot.id));
-        updateProjectShot(projectId, shot.id, {
-          status: "idle",
-          videoUrl: "",
-          finalVideoUrl: undefined,
-          audioUrl: undefined,
-          audioTaskId: undefined,
-          audioStatus: undefined,
-          lipSyncStatus: undefined,
-          audioError: undefined,
-          audioVariants: Object.fromEntries(Object.entries(shot.audioVariants || {}).map(([language, variant]) => [language, {
-            ...variant,
-            finalVideoUrl: undefined,
-            sourceVideoUrl: undefined,
-            lipSyncStatus: undefined,
-            audioError: undefined,
-          }])),
-          lastFrameUrl: undefined,
-          error: "",
-          taskId: undefined,
-          provider: undefined,
-          taskStartedAt: undefined,
-        });
-      });
-      await generateInStoryboardOrder(targets, projectId);
-    } finally {
-      batchActionRef.current = null;
-      batchCancelRef.current = false;
-      setBatchAction(null);
-    }
   }
 
   async function downloadAll() {
@@ -3943,12 +3633,18 @@ export default function AutoStudio() {
     const missingCharacters = shot.characterIds
       .map((id) => characterMap.get(id))
       .filter((character): character is Character => Boolean(character))
-      .filter((character) => !character.description.trim() || !isUsableVisualAsset(character.image))
+      .filter((character) => !character.description?.trim() || !isUsableVisualAsset(character.image))
       .map((character) => character.name);
+    if (shot.characterIds.some((id) => !characterMap.has(id))) return "关联角色已删除，请重新关联";
+    if (shot.propIds.some((id) => !propMap.has(id))) return "关联道具已删除，请重新关联";
+    const missingProps = shot.propIds.map((id) => propMap.get(id)!).filter((prop) => !isUsableVisualAsset(prop.image));
+    if (missingProps.length) return `道具图片未就绪：${missingProps.map((item) => item.name).join("、")}`;
+    const count = shot.sceneIds.length + shot.characterIds.length + shot.propIds.length + Number(shot.continuity && hasPreviousShot(shot, shots));
+    if ((model === "h3" || model === "autodl-h3") && count > 9) return `共 ${count} 张参考图，含衔接帧最多 9 张，请减少绑定`;
     const missingSceneReferences = shot.sceneIds.filter((id) => !sceneMap.has(id));
     const referencedScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
     const missingScenes = referencedScenes
-      .filter((scene) => !scene.description.trim() || !isUsableVisualAsset(scene.image))
+      .filter((scene) => !scene.description?.trim() || !isUsableVisualAsset(scene.image))
       .map((scene) => scene.name);
     if (!referencedScenes.length) return "请至少关联一个已生成图片和提示词的场景";
     if (missingSceneReferences.length) return "关联场景已删除，请重新关联场景资产";
@@ -4498,6 +4194,7 @@ export default function AutoStudio() {
   }
 
   function switchProject(project: StudioProject) {
+    if (batchActionRef.current || generating.current.size) { setNotice("请在生成结束或停止后再操作，以免中断当前任务"); return; }
     setProjects((current) =>
       current.map((item) =>
         item.id === activeProjectId
@@ -4532,6 +4229,7 @@ export default function AutoStudio() {
   }
 
   function createNewProject() {
+    if (batchActionRef.current || generating.current.size) { setNotice("请在生成结束或停止后再操作，以免中断当前任务"); return; }
     // 新项目创建前先检查现有名称，保证列表中的每个草稿都能明确区分。
     const nextProject = makeEmptyProject(undefined, nextProjectTitle(projects));
     setProjects((current) => [
@@ -4568,6 +4266,7 @@ export default function AutoStudio() {
   }
 
   function deleteProject(projectId: string) {
+    if (batchActionRef.current || generating.current.size) { setNotice("请先等待生成结束或停止任务"); return; }
     if (projects.length <= 1) return;
     const targetProject = projects.find((project) => project.id === projectId);
     // 删除会同步移除本地和远程项目，执行前必须让用户确认，避免误删整部剧本。
@@ -4777,6 +4476,7 @@ export default function AutoStudio() {
                   >
                     {downloadAllRunning ? "下载中..." : "全部下载"} <span>{readyCount}</span>
                   </button>
+                  {batchAction && <span role="status">{batchProgress}</span>}
                   {batchAction && (
                     <button
                       type="button"
@@ -4790,7 +4490,7 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-primary-button"
-                    disabled={Boolean(batchAction || downloadAllRunning || hasPendingVideoTask)}
+                    disabled={Boolean(batchAction || downloadAllRunning || hasPendingVideoTask || audioBatchRunning || !shots.length)}
                     onClick={() => void generateAll()}
                   >
                     {batchAction === "generate" ? "生成中..." : "▶ 全部生成"}
@@ -4798,7 +4498,7 @@ export default function AutoStudio() {
                   <button
                     type="button"
                     className="auto-outline-button"
-                    disabled={Boolean(batchAction || downloadAllRunning || hasPendingVideoTask)}
+                    disabled={Boolean(batchAction || downloadAllRunning || hasPendingVideoTask || audioBatchRunning || !shots.length)}
                     onClick={() => void regenerateAll()}
                   >
                     {batchAction === "regenerate"
@@ -5446,9 +5146,9 @@ export default function AutoStudio() {
                         <td className="col-story">
                           <textarea
                             rows={12}
-                            value={shot.prompt || shot.story}
+                            value={shot.prompt ?? shot.story}
                             onChange={(event) =>
-                              updateShot(shot.id, { prompt: event.target.value, story: event.target.value })
+                              updateShot(shot.id, { prompt: event.target.value, videoPrompt: event.target.value, startFramePrompt: undefined, endFramePrompt: undefined })
                             }
                           />
                         </td>
@@ -5488,6 +5188,7 @@ export default function AutoStudio() {
                         </td>
                         <td className="col-result">
                           <div className={`result-box is-${shot.status}`}>
+                            {shot.error && !["processing", "queued", "failed"].includes(shot.status) && <small className="result-warning" role="status" title={shot.error}>{shot.error}</small>}
                             {shot.status === "ready" && resultVideoUrl ? (
                               <>
                                 <div className="result-media">
@@ -5510,7 +5211,7 @@ export default function AutoStudio() {
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={Boolean(assetIssue)}
+                                      disabled={Boolean(assetIssue || batchAction || audioBatchRunning || (model === "h3" && hasPendingVideoTask))}
                                       title={assetIssue || "重新生成视频"}
                                       onClick={() => void generateShot(shot)}
                                     >
@@ -5548,14 +5249,8 @@ export default function AutoStudio() {
                                     type="button"
                                     onClick={() => {
                                       const projectId = activeProjectIdRef.current;
-                                      cancelVideoTask(projectId, shot.id);
-                                      updateProjectShot(projectId, shot.id, {
-                                        status: "stopped",
-                                        error: "",
-                                        taskId: undefined,
-                                        provider: undefined,
-                                        taskStartedAt: undefined,
-                                      });
+                                      void cancelVideoTask(projectId, shot.id);
+                                      updateProjectShot(projectId, shot.id, videoFailurePatch(shot, "", true));
                                     }}
                                   >
                                     停止
@@ -5571,7 +5266,7 @@ export default function AutoStudio() {
                                 <div className="result-actions">
                                   <button
                                     type="button"
-                                    disabled={Boolean(assetIssue)}
+                                    disabled={Boolean(assetIssue || batchAction || audioBatchRunning || (model === "h3" && hasPendingVideoTask))}
                                     title={assetIssue || "重新生成视频"}
                                     onClick={() => void generateShot(shot)}
                                   >
@@ -5592,7 +5287,7 @@ export default function AutoStudio() {
                                 <div className="result-actions">
                                   <button
                                     type="button"
-                                    disabled={Boolean(assetIssue)}
+                                    disabled={Boolean(assetIssue || batchAction || audioBatchRunning || (model === "h3" && hasPendingVideoTask))}
                                     title={assetIssue || "生成视频"}
                                     onClick={() => void generateShot(shot)}
                                   >

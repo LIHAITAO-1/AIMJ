@@ -64,7 +64,20 @@
 .canvas-stage-shell { display: flex; min-height: 0; flex-direction: column; }
 .canvas-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: default; overscroll-behavior: contain; background-color: #f2f6f5; background-image: linear-gradient(#dbe7e4 1px, transparent 1px), linear-gradient(90deg, #dbe7e4 1px, transparent 1px); background-size: 28px 28px; touch-action: none; }
 .canvas-grid { position: absolute; width: 3200px; height: 2200px; }
-.auto-canvas-page .canvas-stage-head { display: none; }
+/* Auto has no secondary title bar. Keep job status and recovery controls visible. */
+.auto-canvas-page .canvas-stage-shell { position: relative; }
+.auto-canvas-page .canvas-stage-head {
+  position: absolute; z-index: 12; inset: 10px 14px auto 60px; min-height: 0;
+  display: flex; justify-content: center; padding: 0; pointer-events: none; border: 0;
+}
+.auto-canvas-page .canvas-stage-head > div:first-child { display: none; }
+.auto-canvas-page .canvas-status {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: min(720px, 100%);
+  padding: 6px 12px; border-radius: 8px; font-size: 13px; line-height: 1.5;
+  overflow-wrap: anywhere; background: #101d2ef5; box-shadow: 0 2px 8px #0003;
+}
+.auto-canvas-page .canvas-status button { pointer-events: auto; background: #1f4453; color: #d2fff9; padding: 4px 10px; border-radius: 5px; }
+.auto-canvas-page button:disabled { opacity: .55; cursor: not-allowed; }
 .canvas-node { user-select: none; }
 .canvas-node textarea { user-select: text; }
 .canvas-marquee { position: absolute; z-index: 2; border: 1px solid #1987f4; background: rgba(25,135,244,.14); pointer-events: none; }
@@ -873,10 +886,10 @@ select {
 .auto-canvas-page .canvas-zoom-control button { color: #b9cad8; }
 .auto-canvas-page .canvas-zoom-control span { color: #d6e8f5; }
 .auto-canvas-page .canvas-stage-shell { border-right-color: var(--auto-canvas-line); background: #090d13; }
-.auto-canvas-page .canvas-stage-head { background: linear-gradient(90deg, #0b1119, #0a0e15); }
+.auto-canvas-page .canvas-stage-head { background: transparent; }
 .auto-canvas-page .canvas-eyebrow { color: var(--auto-canvas-cyan); }
 .auto-canvas-page .canvas-stage-head h1 { color: #e5f1fa; }
-.auto-canvas-page .canvas-status { color: #8297a9; }
+.auto-canvas-page .canvas-status { color: #d2e3ef; }
 .auto-canvas-page .canvas-stage {
   background-color: #080c12;
   background-image: linear-gradient(rgba(95, 133, 160, .105) 1px, transparent 1px), linear-gradient(90deg, rgba(95, 133, 160, .105) 1px, transparent 1px);
@@ -1460,6 +1473,15 @@ html:has(.auto-canvas-page)::-webkit-scrollbar-corner {
 }
 .auto-storyboard-table tbody tr:hover td { background: #172635; }
 .auto-storyboard-table .result-box { min-height: 150px; height: 150px; }
+.auto-storyboard-table .result-box > .result-warning {
+  flex: 0 0 auto;
+  line-height: 1.45;
+  max-height: 3em;
+  overflow-y: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.auto-storyboard-table .result-box > .result-media { min-height: 0; flex: 1 1 auto; height: auto; }
 .auto-storyboard-table .result-video-frame,
 .auto-storyboard-table .result-box video { background: #080d14; }
 .auto-storyboard-table .result-status > strong { color: #c5d9e8; }
