@@ -1,6 +1,6 @@
 import { parseVideoApiResponse, videoErrorMessage, type VideoApiResponse } from "@/lib/auto-studio/normalization";
 import { pollUntil } from "./polling";
-import type { ModelKey, Shot } from "@/lib/auto-studio/types";
+import type { ModelKey, Shot, Take } from "@/lib/auto-studio/types";
 
 export function videoSubmitEndpoint(model: ModelKey): string {
   if (model === "h3") return "/api/public/h3/video";
@@ -79,6 +79,35 @@ export function videoReadyPatch(videoUrl: string): Partial<Shot> {
     ...clearTask, status: "ready", error: "", videoUrl, lastFrameUrl: undefined, lastFrameSourceUrl: undefined,
     finalVideoUrl: undefined, audioUrl: undefined, audioVariants: undefined, audioTaskId: undefined,
     audioStatus: undefined, lipSyncStatus: undefined, audioError: undefined,
+  };
+}
+
+// Keep immutable media references, not the entire shot or base64 frames, in each version.
+function currentTake(shot: Shot): Take {
+  const saved = shot.takes?.find((take) => take.id === shot.takeId);
+  return {
+    ...saved, id: shot.takeId || "original", createdAt: saved?.createdAt || new Date().toISOString(),
+    videoUrl: shot.videoUrl, finalVideoUrl: shot.finalVideoUrl, audioVariants: shot.audioVariants,
+    review: shot.review, prompt: saved?.prompt ?? shot.prompt,
+  };
+}
+
+export function replaceVideo(shot: Shot, url: string, model: ModelKey, takeId: string): Partial<Shot> {
+  const previous = shot.videoUrl ? currentTake(shot) : null;
+  const takes = (shot.takes || []).filter((item) => item.id !== takeId && item.id !== previous?.id);
+  if (previous && previous.id !== takeId) takes.push(previous);
+  takes.push({ id: takeId, model, createdAt: new Date().toISOString(), prompt: shot.prompt || shot.story, videoUrl: url });
+  return { ...videoReadyPatch(url), takeId, takes, review: undefined };
+}
+
+export function chooseTake(shot: Shot, id: string): Partial<Shot> {
+  const selected = shot.takes?.find((item) => item.id === id);
+  if (!selected || shot.status === "processing" || shot.status === "queued") throw new Error("该版本暂时不可用");
+  const current = currentTake(shot);
+  return {
+    ...videoReadyPatch(selected.videoUrl), takeId: id, review: selected.review,
+    takes: shot.takes?.map((item) => item.id === current.id ? current : item),
+    finalVideoUrl: selected.finalVideoUrl, audioVariants: selected.audioVariants,
   };
 }
 

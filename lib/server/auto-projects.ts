@@ -1,3 +1,5 @@
+import { batchActive } from "@/lib/auto-studio/storyboard";
+import type { VideoBatch } from "@/lib/auto-studio/types";
 import type { Pool } from "pg";
 import {
   normalizeLanguageModel,
@@ -5,6 +7,7 @@ import {
 } from "@/lib/language-model-types";
 
 export type AutoProjectInput = {
+  videoBatch?: VideoBatch;
   id: string;
   title: string;
   sourceScript: string;
@@ -62,6 +65,7 @@ type AutoProjectRow = {
   h3_workflow_profile: "standard" | "director";
   script_font_size: number;
   updated_at: Date | string;
+  video_batch?: VideoBatch;
 };
 
 let schemaReady: Promise<void> | null = null;
@@ -103,6 +107,9 @@ export async function ensureAutoProjectSchema(pool: Pool): Promise<void> {
       alter table auto_projects add column if not exists h3_quality text not null default 'high';
       alter table auto_projects add column if not exists h3_workflow_profile text not null default 'standard';
       alter table auto_projects add column if not exists script_font_size integer not null default 14;
+      alter table auto_projects add column if not exists video_batch jsonb;
+      alter table auto_projects add column if not exists video_cancel boolean not null default false;
+      create table if not exists auto_video_worker (id integer primary key, last_seen timestamptz not null);
       create index if not exists auto_projects_workspace_idx on auto_projects(workspace_key, updated_at desc);
     `).then(() => undefined).catch((error) => {
       // 初始化失败时允许下一次请求重新连接数据库并创建表。
@@ -155,9 +162,10 @@ function parseAnalysisTask(value: unknown): AutoProjectInput["analysisTask"] {
     : undefined;
 }
 
-function toProject(row: AutoProjectRow): AutoProjectRecord {
+export function toProject(row: AutoProjectRow): AutoProjectRecord {
   return {
     id: row.id,
+    videoBatch: row.video_batch || undefined,
     title: row.title,
     sourceScript: row.source_script || row.script,
     script: row.script,
@@ -234,7 +242,7 @@ export async function listAutoProjects(pool: Pool, workspaceKey: string): Promis
   await ensureAutoProjectSchema(pool);
   const key = normalizeKey(workspaceKey);
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, audio_language, visual_mode, auto_dl_quality, h3_quality, h3_workflow_profile, script_font_size, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
+    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, audio_language, visual_mode, auto_dl_quality, h3_quality, h3_workflow_profile, script_font_size, video_batch, updated_at from auto_projects where workspace_key = $1 order by updated_at desc",
     [key],
   );
   return result.rows.map(toProject);
@@ -247,8 +255,14 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const existing = await client.query<{ workspace_key: string }>("select workspace_key from auto_projects where id = $1 for update", [project.id]);
+    const existing = await client.query<{ workspace_key: string; video_batch?: VideoBatch }>("select workspace_key, video_batch from auto_projects where id = $1 for update", [project.id]);
     if (existing.rows[0] && existing.rows[0].workspace_key !== key) throw new Error("AUTO_PROJECT_ACCESS_DENIED");
+    const batch = existing.rows[0]?.video_batch;
+    // 运行中的批次必须优先保护，避免旧浏览器草稿覆盖 worker 正在推进的镜头。
+    // 已完成或已取消的批次仍保留在项目里用于恢复结果，允许没有批次字段的旧客户端继续保存项目。
+    if (batch && batchActive(batch)) {
+      throw new Error("AUTO_BATCH_CONFLICT");
+    }
     await client.query(
       `
         insert into auto_projects (
@@ -312,7 +326,7 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
   }
 
   const result = await pool.query<AutoProjectRow>(
-    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, audio_language, visual_mode, auto_dl_quality, h3_quality, h3_workflow_profile, script_font_size, updated_at from auto_projects where id = $1 and workspace_key = $2",
+    "select id, title, source_script, script, characters_json, scenes_json, props_json, shots_json, analysis_task_json, model, language_model, ratio, auto_download, inherit_previous_shot, audio_processing_enabled, audio_language, visual_mode, auto_dl_quality, h3_quality, h3_workflow_profile, script_font_size, video_batch, updated_at from auto_projects where id = $1 and workspace_key = $2",
     [project.id, key],
   );
   if (!result.rows[0]) throw new Error("AUTO_PROJECT_NOT_FOUND");
@@ -322,5 +336,6 @@ export async function saveAutoProject(pool: Pool, workspaceKey: string, input: u
 export async function deleteAutoProject(pool: Pool, workspaceKey: string, projectId: string): Promise<void> {
   await ensureAutoProjectSchema(pool);
   const key = normalizeKey(workspaceKey);
-  await pool.query("delete from auto_projects where id = $1 and workspace_key = $2", [projectId, key]);
+  const deleted = await pool.query("delete from auto_projects where id = $1 and workspace_key = $2 and coalesce(video_batch->>'state', 'completed') in ('completed', 'cancelled')", [projectId, key]);
+  if (!deleted.rowCount) throw new Error("AUTO_BATCH_CONFLICT");
 }

@@ -70,6 +70,30 @@ export type Prop = {
   imageTask?: PendingImageTask;
 };
 
+export type ShotReview = { url: string; status: "pass" | "review"; findings: string[]; engine: string; checkedAt: string };
+export type ShotState = { wardrobe?: string; position?: string; props?: string; surroundings?: string };
+export type Take = {
+  id: string;
+  createdAt: string;
+  videoUrl: string;
+  model?: ModelKey;
+  prompt?: string;
+  finalVideoUrl?: string;
+  audioVariants?: Record<string, AutoAudioVariant>;
+  review?: ShotReview;
+};
+export type VideoBatch = {
+  id: string;
+  state: "queued" | "submitting" | "processing" | "completed" | "cancelled";
+  ids: string[];
+  index: number;
+  failed: string[];
+  message?: string;
+  taskId?: string;
+  since?: number;
+  cancel?: boolean;
+};
+
 export type Shot = {
   id: string;
   number: number;
@@ -101,6 +125,11 @@ export type Shot = {
   lipSyncStatus?: "processing" | "ready" | "skipped" | "failed";
   audioError?: string;
   audioVariants?: Record<string, AutoAudioVariant>;
+  takes?: Take[];
+  takeId?: string;
+  review?: ShotReview;
+  sceneState?: ShotState;
+  directorFrame?: { url: string; note: string };
   lastFrameUrl?: string;
   lastFrameSourceUrl?: string;
   videoNodeId?: string;
@@ -142,6 +171,7 @@ export type GeneratedStoryboardShot = {
 };
 
 export type StudioProject = {
+  videoBatch?: VideoBatch;
   id: string;
   title: string;
   sourceScript: string;

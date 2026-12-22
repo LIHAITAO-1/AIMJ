@@ -10,7 +10,7 @@ export async function POST(request: NextRequest) {
   const mode = request.nextUrl.searchParams.get("mode");
   const scaleValue = Number(request.nextUrl.searchParams.get("scale"));
   const contentType = request.headers.get("content-type") || "";
-  if (mode !== "tiny" && mode !== "full") return NextResponse.json({ ok: false, error: "Invalid FlashVSR mode" }, { status: 400 });
+  if (mode !== "tiny" && mode !== "full" && mode !== "preview") return NextResponse.json({ ok: false, error: "Invalid FlashVSR mode" }, { status: 400 });
   if (scaleValue !== 2 && scaleValue !== 4 && scaleValue !== 6) return NextResponse.json({ ok: false, error: "Invalid FlashVSR scale" }, { status: 400 });
   if (!request.body) return NextResponse.json({ ok: false, error: "Video upload body is empty" }, { status: 400 });
   const maxBytes = Math.max(20 * 1024 * 1024, Number(process.env.FLASHVSR_MAX_UPLOAD_BYTES) || 1024 * 1024 * 1024);

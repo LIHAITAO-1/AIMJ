@@ -1,3 +1,4 @@
+import { sceneStatePrompt } from "./storyboard";
 import { collectCanvasReferenceMedia } from "./canvas-media";
 import { autoDLResolutionFor, isUsableVisualAsset } from "./normalization";
 import { resolveAutoDLReferenceImage, resolveReferenceImage } from "./media";
@@ -32,7 +33,7 @@ export async function canvasVideoRequest(
     : model === "h3" ? (quality === "high" || quality === "standard" ? quality : project.h3Quality)
     : model === "seedance-pro" && quality === "1080p" ? "1080p" : "720p";
   const common = {
-    prompt, duration: Math.min(15, Math.max(1, Math.round(params.duration || shot.duration))),
+    prompt: [prompt, sceneStatePrompt(project.shots, shot), shot.directorFrame?.note].filter(Boolean).join("\n"), duration: Math.min(15, Math.max(1, Math.round(params.duration || shot.duration))),
     videoAspectRatio: ratio, resolution,
     ...(model.startsWith("seedance") ? { modelKey: model } : {}),
     ...(model === "h3" ? { workflowProfile: project.h3WorkflowProfile } : {}),

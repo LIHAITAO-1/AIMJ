@@ -1946,7 +1946,11 @@ export const useDirectorStore = create<DirectorStore>((set, get) => {
           if (camera.id !== targetCameraId) return camera;
 
           updated = true;
-          const nextCaptures = buildCameraCaptures(camera, dataUrls);
+          const vector = (values: number[]) => values.map(value => value.toFixed(2)).join(", ");
+          const placement = state.project.objects.filter(item=>item.visible && (item.kind === "character" || item.kind === "prop"))
+            .slice(0,12).map(item => `${item.name} 坐标(${vector(item.transform.position)}) 朝向(${vector(item.transform.rotation)})`).join("；");
+          const blockingNote = `${camera.name}，视场角 ${camera.fov}°，机位(${vector(camera.transform.position)})，目标(${vector(camera.target)})。${placement}`;
+          const nextCaptures = buildCameraCaptures(camera, dataUrls).map(item=>({...item, blockingNote}));
 
           return {
             ...camera,

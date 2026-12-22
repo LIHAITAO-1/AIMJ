@@ -1,17 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  AUTO_DIALOGUE_SUBTITLE_RULE,
   buildAutoStoryboardPrompt,
-  compactStoryboardPrompt,
   parseAutoScriptScenes,
   splitAutoScriptScenes,
   type AutoDialogueSegment,
   type AutoSubshot,
 } from "@/lib/auto-storyboard";
 import { cacheAutoProject, mergeAutoProjects, saveAutoProject } from "@/lib/auto-studio/projects";
+import { BackgroundProgress, ProductionPanel, ShotInspector } from "@/components/auto-studio/ProductionPanel";
+import { assetIssue, batchActive, maps, storyboardRequest } from "@/lib/auto-studio/storyboard";
 import { browserAutoWorkspaceKey } from "@/lib/auto-studio/workspace";
 import type { AutoDLVideoResolution } from "@/lib/autodl-comfyui-types";
 import {
@@ -45,13 +45,11 @@ import {
   audioVariantFor,
   audioVideoUrlFor,
   isGroupCharacter,
-  isUsableVisualAsset,
   normalizeProject,
   mergeScenesWithScriptAssets,
   makeEmptyProject,
   normalizeShotForRender,
   primarySceneId,
-  autoDLResolutionFor,
   videoErrorMessage,
   parseVideoApiResponse,
   sceneNamesReferToSameAsset,
@@ -75,6 +73,7 @@ import type {
   AutoDLQuality,
   GeneratedStoryboardShot,
   Shot,
+  VideoBatch,
   VideoQueueInfo,
   ShotStatus,
 } from "@/lib/auto-studio/types";
@@ -82,7 +81,7 @@ import { LoadingImage, LoadingVideo } from "@/components/auto-studio/MediaPrevie
 import { AutoSidebar } from "@/components/auto-studio/Sidebar";
 import ToolsPanel from "@/components/ToolsPanel";
 import { fileToDataUrl, persistLegacyAutoImageUrl, resolveAutoDLReferenceImage, resolveReferenceImage } from "@/lib/auto-studio/media";
-import { previousSceneShot, runStoryboardBatch, videoFailurePatch, videoReadyPatch, videoSubmitEndpoint, VIDEO_POLL_WINDOW, waitForVideo } from "@/lib/auto-studio/tasks/video";
+import { previousSceneShot, runStoryboardBatch, videoFailurePatch, replaceVideo, videoSubmitEndpoint, VIDEO_POLL_WINDOW, waitForVideo } from "@/lib/auto-studio/tasks/video";
 import { pollAutoAudioTask, pollAutoLipSyncTask } from "@/lib/auto-studio/tasks/audio";
 
 function isUsableCharacterReference(value?: string): boolean {
@@ -596,6 +595,7 @@ export default function AutoStudio() {
   const [shots, setShots] = useState(makeSeedShots);
   const shotsRef = useRef(shots);
   shotsRef.current = shots;
+  const [inspectId, setInspectId] = useState("");
   const [selectedShotId, setSelectedShotId] = useState("");
   const [shotContextMenu, setShotContextMenu] = useState<{ shotId: string; x: number; y: number } | null>(null);
   const [videoQueues, setVideoQueues] = useState<Record<string, VideoQueueInfo>>(
@@ -1228,7 +1228,7 @@ export default function AutoStudio() {
     if (!remoteHydrated || !workspaceKey || !projects.length) return;
     const timer = window.setTimeout(() => {
       void Promise.all(
-        projects.map((project) => saveAutoProject(workspaceKey, project)),
+        projects.filter((project) => !batchActive(project.videoBatch)).map((project) => saveAutoProject(workspaceKey, project)),
       ).catch((remoteError) => {
         if (remoteSaveWarning.current) return;
         remoteSaveWarning.current = true;
@@ -1261,6 +1261,16 @@ export default function AutoStudio() {
     (shot) => shot.status === "processing" || shot.status === "queued",
   ).length;
   const activeProject = projects.find((project) => project.id === activeProjectId);
+  const videoProject: StudioProject = {
+    ...(activeProject || projects[0]), shots, characters, scenes, props, model, ratio, visualMode, h3Quality, h3WorkflowProfile, autoDLQuality, audioProcessingEnabled, audioLanguage,
+  };
+  const videoMaps = useMemo(() => maps({ characters, scenes, props }), [characters, scenes, props]);
+  const inspectorShot = shots.find((item) => item.id === inspectId);
+  const receiveBatch = useCallback((batch: VideoBatch, results?: Shot[]) => {
+    setProjects((current) => current.map(item => item.id === activeProjectId
+      ? { ...item, videoBatch: batch, shots: results || item.shots, updatedAt: new Date().toISOString() } : item));
+    if (results) { setShots(results); setNotice(`后台已处理 ${batch.index} 镜，未完成 ${batch.failed.length} 镜`); }
+  }, [activeProjectId]);
   const analysisTask = activeProject?.analysisTask;
   const analysisMatchesScript = Boolean(
     analysisTask &&
@@ -2187,6 +2197,8 @@ export default function AutoStudio() {
     const duration = Math.min(15, target.duration + source.duration);
     return {
       ...target,
+      takeId: undefined, takes: undefined, review: undefined,
+      videoPrompt: undefined, lastFrameSourceUrl: undefined,
       characterIds: Array.from(new Set([...target.characterIds, ...source.characterIds])),
       propIds: Array.from(new Set([...target.propIds, ...source.propIds])),
       sceneIds: Array.from(new Set([...target.sceneIds, ...source.sceneIds])),
@@ -2304,45 +2316,6 @@ export default function AutoStudio() {
         error: "",
       },
     ]);
-  }
-
-  function promptForShot(shot: Shot) {
-    const shotScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
-    const scene = shotScenes[0];
-    const cast = shot.characterIds
-      .map((id) => characterMap.get(id))
-      .filter(Boolean) as Character[];
-    const characterPrompt = cast
-      .map(
-        (item) =>
-          `${item.name}：${item.description}。视觉风格：${stylePromptFor(item.style)}`,
-      )
-      .join("；");
-    const propPrompt = shot.propIds
-      .map((id) => propMap.get(id))
-      .filter(Boolean)
-      .map((prop) => `${prop!.name}：${prop!.description}`)
-      .join("；");
-    const promptBody = compactStoryboardPrompt(shot.prompt?.trim() || [
-      shot.story,
-      shot.camera ? `镜头补充：${shot.camera}` : "",
-    ].filter(Boolean).join("\n"));
-    const visualModePrompt = visualMode === "anime"
-      ? "二维动漫表现，清晰线稿、赛璐璐光影、稳定角色比例，强调表情、眨眼、口型、发丝和衣物的有限动画，避免真人皮肤和摄影质感。"
-      : "电影化视频表现，保持角色形象、服装、空间和光影连续。";
-    return [
-      `场景基础信息：${shot.time}，${shotScenes.map((item) => item.name).join("、") || "未命名场景"}`,
-      `场景环境：${shotScenes.map((item) => `${item.name}：${item.description}`).join("；") || "保持当前环境连续"}`,
-      `主要角色资料：${characterPrompt || "根据剧情安排角色出镜"}`,
-      `固定道具资料：${propPrompt || "根据当前分镜剧情保持必要道具连续"}`,
-      `视觉风格：${stylePromptFor(scene?.style)}。${visualModePrompt}`,
-      shot.continuity
-        ? "镜头连续性：严格承接上一镜尾帧，保持人物、道具、空间关系、光影、视线和动作方向连续。"
-        : "镜头关系：本镜独立建立首帧，但保持角色和场景设定稳定。",
-      "分镜正文：",
-      promptBody,
-      AUTO_DIALOGUE_SUBTITLE_RULE,
-    ].filter(Boolean).join("\n");
   }
 
   function extractShotDialogue(story: string, segments?: AutoDialogueSegment[]): string {
@@ -2829,7 +2802,7 @@ export default function AutoStudio() {
   finalizeShotAudioRef.current = finalizeShotAudioWithCharacters;
 
   useEffect(() => {
-    if (!projectsHydrated || !remoteHydrated) return;
+    if (!projectsHydrated || !remoteHydrated || batchActive(activeProject?.videoBatch)) return;
     // 关闭开关时不恢复或补提交任何 TTS、音频合成和口型同步任务。
     if (!audioProcessingEnabled) return;
     // 页面刷新后，已提交的 TTS 任务继续查询；没有任务记录的镜头才重新提交。
@@ -2922,7 +2895,7 @@ export default function AutoStudio() {
         },
       });
       if (!current()) return false;
-      const patch = videoReadyPatch(videoUrl);
+      const patch = replaceVideo(shot, videoUrl, provider, generationToken);
       updateProjectShot(projectId, shot.id, patch);
       const completed = { ...shot, ...patch };
       try {
@@ -3020,7 +2993,6 @@ export default function AutoStudio() {
       taskStartedAt: undefined,
     });
     try {
-      const shotScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
       const previousShot = shot.continuity ? previousSceneShot(projectShotsFor(projectId), shot) : undefined;
       let previousFrameUrl = "";
       if (previousShot) {
@@ -3028,136 +3000,18 @@ export default function AutoStudio() {
         previousFrameUrl = await ensureShotLastFrame(projectId, previousShot, previousShot.videoUrl);
       }
       if (!current()) return false;
-      const cast = shot.characterIds
-        .map((id) => characterMap.get(id))
-        .filter(Boolean) as Character[];
-      const shotProps = shot.propIds
-        .map((id) => propMap.get(id))
-        .filter(Boolean) as Prop[];
-      const referenceSources = [
-        previousFrameUrl
-          ? { image: previousFrameUrl, label: "上一镜尾帧（本镜首帧）" }
-          : null,
-        ...shotScenes.filter((item) => Boolean(item.image)).map((item) => ({
-          image: item.image,
-          label: `场景参考图：${item.name}`,
-        })),
-        ...cast.map((character) => ({
-          image: character.image,
-          label: `角色参考图：${character.name}`,
-        })),
-        ...shotProps.map((prop) => ({
-          image: prop.image,
-          label: `道具参考图：${prop.name}`,
-        })),
-      ].filter((item): item is { image: string; label: string } =>
-        Boolean(item?.image),
-      );
-      const referenceImages = (
-        await Promise.all(
-          referenceSources.map(async (item) => ({
-            url: await (isAutoDL
-              ? resolveAutoDLReferenceImage(item.image)
-              : resolveReferenceImage(item.image)),
-            label: item.label,
-          })),
-        )
-      ).filter((item) => Boolean(item.url));
-      if (!current()) return false;
-      const videoReferenceImages = referenceImages;
-      // 明确参考图用途，避免模型把角色设定图的纯色底误认为视频场景。
-      const referenceInstructions = videoReferenceImages.length
-        ? [
-            "参考图使用规则：",
-            ...videoReferenceImages.map((item, index) =>
-              `${isH3 ? `<Picture ${index + 1}> ` : ""}${item.label}。只提取其中对应的${item.label.startsWith("场景") ? "环境与空间关系" : item.label.startsWith("道具") ? "道具外观、材质、尺寸、颜色和状态" : "人物身份、外貌、服装和动作特征"}。`,
-            ),
-            "角色参考图中的纯色或白色背景只是参考底色，不属于场景，禁止将其复制为视频背景；视频背景必须以场景描述和场景参考图为准。",
-            previousFrameUrl
-              ? "上一镜尾帧是本镜头的严格初始画面，必须从该画面自然开始，保持人物身份、服装、位置和光线连续。"
-              : "如果没有上一镜尾帧，按当前场景参考图和角色参考图建立新的镜头初始画面。",
-          ].join("\n")
-        : "";
-      const videoPrompt = [promptForShot(shot), referenceInstructions]
-        .filter(Boolean)
-        .join("\n");
-      const h3FirstFrame = videoReferenceImages.find((item) => item.label === "上一镜尾帧（本镜首帧）");
-      let optimizedH3Prompt = videoPrompt;
-      if (isH3) {
-        // H3 提交前统一经过六段式全参考提示词改写，避免原始分镜描述遗漏身份锁定和对白格式。
-        const promptResponse = await fetch("/api/ai/optimize-h3-video-prompt", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: videoPrompt,
-            durationSec: Math.min(15, shot.duration),
-            hasFirstFrame: Boolean(h3FirstFrame),
-            references: videoReferenceImages.map((item) => ({
-              label: item.label,
-              kind: item.label.startsWith("场景") ? "scene" : item.label.startsWith("上一镜") ? "frame" : item.label.startsWith("道具") ? "prop" : "character",
-              description: item.label.startsWith("场景")
-                ? shotScenes.find((entry) => item.label === `场景参考图：${entry.name}`)?.description || item.label
-                : item.label.startsWith("道具")
-                  ? shotProps.find((prop) => item.label === `道具参考图：${prop.name}`)?.description || item.label
-                : item.label.startsWith("角色")
-                  ? cast.find((character) => item.label === `角色参考图：${character.name}`)?.description || item.label
-                  : "the exact previous-shot composition, identity, clothing, position, and lighting",
-            })),
-          }),
-        });
-        const promptData = await promptResponse.json().catch(() => ({}));
-        if (!promptResponse.ok || !promptData.ok || typeof promptData.prompt !== "string") {
-          throw new Error(promptData.error || "H3 提示词优化失败，未提交视频任务");
-        }
-        optimizedH3Prompt = String(promptData.prompt);
-      }
-      const h3ExtraReferences = h3FirstFrame
-        ? videoReferenceImages.filter((item) => item !== h3FirstFrame)
-        : videoReferenceImages;
-      const referenceAudioUrls = cast
-        .map((character) => character.voiceAsset?.referenceAudioUrl?.trim())
-        .filter((url): url is string => Boolean(url))
-        .slice(0, 3);
-      const body = isH3
-        ? {
-            mode: h3FirstFrame && !h3ExtraReferences.length
-              ? "image2video-first"
-              : h3FirstFrame || h3ExtraReferences.length
-                ? "reference2video"
-                : "text2video",
-            prompt: optimizedH3Prompt,
-            duration: Math.min(15, shot.duration),
-            videoAspectRatio: ratio,
-            resolution: h3Quality,
-            workflowProfile: h3WorkflowProfile,
-            imageUrl: h3FirstFrame?.url,
-            startImageUrl: h3FirstFrame?.url,
-            referenceImageUrls: h3ExtraReferences
-              .map((item) => item.url),
-          }
-        : isAutoDL
-          ? {
-              mode: "storyboard2video",
-              prompt: videoPrompt,
-              duration: Math.max(1, Math.min(15, Math.round(shot.duration))),
-              resolution: autoDLResolutionFor(ratio, autoDLQuality),
-              referenceImageUrls: videoReferenceImages.map((item) => item.url),
-              referenceAudioUrls,
-            }
-        : {
-            modelKey: model,
-            mode: previousFrameUrl ? "image2video-first" : "text2video",
-            prompt: videoPrompt,
-            duration: Math.min(15, shot.duration),
-            videoAspectRatio: ratio,
-            imageUrl: previousFrameUrl || undefined,
-            referenceImages: videoReferenceImages.map((item) => ({
-              url: item.url,
-              role: "reference_image",
-              label: item.label,
-            })),
-            generateAudio: audioProcessingEnabledRef.current,
-          };
+      const body = await storyboardRequest(shot, videoProject, previousFrameUrl, {
+        resolve: isAutoDL ? resolveAutoDLReferenceImage : resolveReferenceImage,
+        optimize: async (input) => {
+          if (!current()) throw new Error("任务已停止");
+          const response = await fetch("/api/ai/optimize-h3-video-prompt", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || !data.ok || !data.prompt) throw new Error(data.error || "H3 提示词优化失败");
+          return data.prompt;
+        },
+      });
       if (!current()) return false;
       const response = await fetch(videoSubmitEndpoint(model), {
         method: "POST",
@@ -3222,7 +3076,7 @@ export default function AutoStudio() {
   const resumeVideoRef = useRef(continueVideoTask);
   resumeVideoRef.current = continueVideoTask;
   useEffect(() => {
-    if (!projectsHydrated || !remoteHydrated) return;
+    if (!projectsHydrated || !remoteHydrated || batchActive(activeProject?.videoBatch)) return;
     for (const shot of shots) {
       if (!shot.taskId || shot.status !== "processing" || shot.error) continue;
       const key = videoTaskKey(activeProjectId, shot.id);
@@ -3629,30 +3483,8 @@ export default function AutoStudio() {
     setShots((current) => current.map((shot) => ({ ...shot, propIds: shot.propIds.filter((id) => id !== propId) })));
   }
 
-  function videoAssetReadiness(shot: Shot): string | null {
-    const missingCharacters = shot.characterIds
-      .map((id) => characterMap.get(id))
-      .filter((character): character is Character => Boolean(character))
-      .filter((character) => !character.description?.trim() || !isUsableVisualAsset(character.image))
-      .map((character) => character.name);
-    if (shot.characterIds.some((id) => !characterMap.has(id))) return "关联角色已删除，请重新关联";
-    if (shot.propIds.some((id) => !propMap.has(id))) return "关联道具已删除，请重新关联";
-    const missingProps = shot.propIds.map((id) => propMap.get(id)!).filter((prop) => !isUsableVisualAsset(prop.image));
-    if (missingProps.length) return `道具图片未就绪：${missingProps.map((item) => item.name).join("、")}`;
-    const count = shot.sceneIds.length + shot.characterIds.length + shot.propIds.length + Number(shot.continuity && hasPreviousShot(shot, shots));
-    if ((model === "h3" || model === "autodl-h3") && count > 9) return `共 ${count} 张参考图，含衔接帧最多 9 张，请减少绑定`;
-    const missingSceneReferences = shot.sceneIds.filter((id) => !sceneMap.has(id));
-    const referencedScenes = shot.sceneIds.map((id) => sceneMap.get(id)).filter(Boolean) as Scene[];
-    const missingScenes = referencedScenes
-      .filter((scene) => !scene.description?.trim() || !isUsableVisualAsset(scene.image))
-      .map((scene) => scene.name);
-    if (!referencedScenes.length) return "请至少关联一个已生成图片和提示词的场景";
-    if (missingSceneReferences.length) return "关联场景已删除，请重新关联场景资产";
-    const reasons = [
-      missingCharacters.length ? `角色资产未就绪：${missingCharacters.join("、")}` : "",
-      missingScenes.length ? `场景资产未就绪：${missingScenes.join("、")}` : "",
-    ].filter(Boolean);
-    return reasons.length ? reasons.join("；") : null;
+  function videoAssetReadiness(shot: Shot) {
+    return assetIssue(shot, videoProject, videoMaps);
   }
 
   function updatePropImageTask(projectId: string, id: string, imageTask: PendingImageTask | undefined) {
@@ -4288,8 +4120,16 @@ export default function AutoStudio() {
     setNotice("剧本已删除");
   }
 
+  if (activeProject?.videoBatch && batchActive(activeProject.videoBatch) && remoteHydrated) {
+    return <div className="auto-app" data-theme={workspaceTheme}><div className="production-overlay">
+      <BackgroundProgress key={activeProject.id} project={activeProject} workspaceKey={workspaceKey} onResult={receiveBatch} />
+      <button type="button" className="auto-outline-button" onClick={createNewProject}>新建其他剧本</button>
+      {projects.filter(p=>p.id!==activeProject.id).map(p=><button key={p.id} className="auto-outline-button" onClick={()=>switchProject(p)}>{p.title}</button>)}
+    </div></div>;
+  }
   return (
     <div className="auto-app" data-theme={workspaceTheme}>
+      {inspectorShot && <ShotInspector key={inspectorShot.id} shot={inspectorShot} shots={shots} disabled={Boolean(batchAction || hasPendingVideoTask || audioBatchRunning)} patch={data=>updateShot(inspectorShot.id,data)} close={()=>setInspectId("")} />}
       <AutoSidebar
         projects={projects}
         activeProjectId={activeProjectId}
@@ -4883,6 +4723,7 @@ export default function AutoStudio() {
                   onChange={(event) => setModel(event.target.value as ModelKey)}
                 >
                   <option value="h3">MiniMax H3 · ≤15 秒</option>
+                  <option value="autodl-h3">AutoDL H3 · ≤15 秒</option>
                   <option value="seedance-mini">
                     Seedance 2.0 mini · ≤15 秒
                   </option>
@@ -4960,6 +4801,11 @@ export default function AutoStudio() {
                 {activeCount ? `${activeCount} 个任务正在排队` : "队列空闲"}
               </div>
             </div>
+            <ProductionPanel key={activeProjectId} project={videoProject} workspaceKey={workspaceKey}
+              disabled={!remoteHydrated || Boolean(batchAction || hasPendingVideoTask || audioBatchRunning || analysisTask || hasPendingCharacterImageTask || hasPendingPropImageTask || hasPendingSceneImageTask)} onQueue={receiveBatch}
+              onReview={(id,review)=>{if(shotsRef.current.some(shot=>shot.id===id && shot.videoUrl===review.url)) updateShot(id,{review});}}
+              onPick={(id)=>{setSelectedShotId(id); document.getElementById(`auto-shot-${id}`)?.scrollIntoView({block:"center"});}} />
+            <small className="production-message" role="status">{error || notice}</small>
             <div className="auto-table-shell">
               <table className="auto-storyboard-table">
                 <thead>
@@ -4992,6 +4838,7 @@ export default function AutoStudio() {
                     return (
                       <tr
                         key={shot.id}
+                        id={`auto-shot-${shot.id}`}
                         className={`auto-storyboard-row ${selectedShotId === shot.id ? "is-selected" : ""}`}
                         role="button"
                         tabIndex={0}
@@ -5014,7 +4861,7 @@ export default function AutoStudio() {
                           setShotContextMenu({ shotId: shot.id, x: event.clientX, y: event.clientY });
                         }}
                         onKeyDown={(event) => {
-                          if (event.key !== "Enter" && event.key !== " ") return;
+                          if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
                           event.preventDefault();
                           openShotCanvas(shot);
                         }}
@@ -5172,6 +5019,7 @@ export default function AutoStudio() {
                           </select>
                         </td>
                         <td className="col-continuity">
+                          <button type="button" className="shot-inspector-open" onClick={()=>setInspectId(shot.id)}>版本{shot.takes?.length ? ` ${shot.takes.length}` : ""} / 状态</button>
                           <select
                             value={shot.continuity ? "yes" : "no"}
                             disabled={!hasPreviousShot(shot)}

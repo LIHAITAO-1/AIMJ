@@ -33,7 +33,9 @@ export function mergeAutoProjects(remote: unknown[], local: StudioProject[]): St
     const project = normalizeProject(row, index);
     if (!project) return;
     const draft = stored.get(project.id);
-    result.push(draft && Date.parse(draft.updatedAt) > Date.parse(project.updatedAt) ? draft : project);
+    const batch = project.videoBatch;
+    const serverOwnsBatch = batch && (batch.id !== draft?.videoBatch?.id || batch.state !== draft?.videoBatch?.state || !["completed", "cancelled"].includes(batch.state));
+    result.push(!serverOwnsBatch && draft && Date.parse(draft.updatedAt) > Date.parse(project.updatedAt) ? draft : project);
     stored.delete(project.id);
   });
   return result.concat(Array.from(stored.values()));

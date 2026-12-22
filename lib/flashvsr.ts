@@ -7,7 +7,7 @@ import { Readable, pipeline as pipelineCallback } from "node:stream";
 import { promisify } from "node:util";
 import busboy from "busboy";
 
-export type FlashVSRMode = "tiny" | "full";
+export type FlashVSRMode = "tiny" | "full" | "preview";
 export type FlashVSRScale = 2 | 4 | 6;
 type AnyRecord = Record<string, any>;
 type GraphNode = { id: number | string; type: string; mode?: number; inputs?: Array<{ name: string; link?: number | null; widget?: { name?: string } }>; widgets_values?: unknown[] | Record<string, unknown> };
@@ -15,7 +15,7 @@ type WorkflowGraph = { nodes?: GraphNode[]; links?: Array<[number, number | stri
 type OutputFile = { filename: string; subfolder: string; type: "output" | "temp" };
 type TaskClaims = { kind: "task"; promptId?: string; jobId?: string; expiresAt: number };
 type FileClaims = { kind: "file"; file?: OutputFile; jobId?: string; expiresAt: number };
-type VideoProbe = { frameCount: number; duration: number; fps: number; width: number; height: number };
+type VideoProbe = { frameCount: number; duration: number; fps: number; width: number; height: number; constantRate: boolean; codec: string };
 type FlashJob = {
   version: 1;
   jobId: string;
@@ -28,6 +28,9 @@ type FlashJob = {
   fps: number;
   width: number;
   height: number;
+  constantRate: boolean;
+  startedAt?: number;
+  phase?: string;
   chunkFrames: number;
   overlapFrames: number;
   totalChunks: number;
@@ -48,6 +51,7 @@ const JOB_ROOT = join(tmpdir(), "aimj-flashvsr");
 const execFile = promisify(execFileCallback);
 const pipeline = promisify(pipelineCallback);
 let flashVSRRunnerTail: Promise<void> = Promise.resolve();
+let previewTail: Promise<void> = Promise.resolve();
 
 function secret(): string {
   const value = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
@@ -105,11 +109,10 @@ async function readJob(jobId: string): Promise<FlashJob | null> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
 }
 async function writeJob(job: FlashJob): Promise<void> {
-  const existing = await readJob(job.jobId);
-  if (existing?.cancelRequested && job.status === "processing") job.cancelRequested = true;
+  if (job.status === "processing" && await isCancelled(job)) throw new FlashVSRCancelled("任务已取消");
   job.updatedAt = Date.now();
   const path = jobManifestPath(job.jobId);
-  const tempPath = `${path}.tmp`;
+  const tempPath = `${path}.${randomUUID()}.tmp`;
   await fs.writeFile(tempPath, JSON.stringify(job, null, 2), "utf8");
   await fs.rename(tempPath, path);
 }
@@ -125,9 +128,9 @@ function parseFrameRate(value: unknown): number {
   const rate = denominator ? numerator / denominator : Number(text);
   return Number.isFinite(rate) && rate > 0 ? rate : 30;
 }
-async function runCommand(command: string, args: string[], timeoutMs = 30 * 60 * 1000): Promise<{ stdout: string; stderr: string }> {
+async function runCommand(command: string, args: string[], timeoutMs = 30 * 60 * 1000, cwd?: string): Promise<{ stdout: string; stderr: string }> {
   try {
-    return await execFile(command, args, { maxBuffer: 8 * 1024 * 1024, timeout: timeoutMs, windowsHide: true });
+    return await execFile(command, args, { maxBuffer: 8 * 1024 * 1024, timeout: timeoutMs, windowsHide: true, cwd });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`${basename(command)} 执行失败：${detail.slice(0, 1200)}`);
@@ -136,19 +139,21 @@ async function runCommand(command: string, args: string[], timeoutMs = 30 * 60 *
 async function probeVideo(inputPath: string): Promise<VideoProbe> {
   const { stdout } = await runCommand(ffprobePath(), [
     "-v", "error", "-select_streams", "v:0", "-show_entries",
-    "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration:format=duration", "-of", "json", inputPath,
+    "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration:format=duration", "-of", "json", inputPath,
   ], 60_000);
   let data: AnyRecord;
   try { data = JSON.parse(stdout) as AnyRecord; } catch { throw new Error("无法读取视频信息，请确认视频文件没有损坏"); }
   const stream = Array.isArray(data.streams) ? data.streams[0] as AnyRecord | undefined : undefined;
   if (!stream) throw new Error("视频中没有可读取的视频轨道");
   const fps = parseFrameRate(stream.avg_frame_rate || stream.r_frame_rate);
-  const duration = Number(stream.duration || (data.format as AnyRecord | undefined)?.duration || 0);
+  const duration = Number(stream.duration) || Number(data.format?.duration || 0);
   const reportedFrames = Number(stream.nb_frames);
   const frameCount = Number.isFinite(reportedFrames) && reportedFrames > 0 ? Math.round(reportedFrames) : Math.round(duration * fps);
   const width = Number(stream.width), height = Number(stream.height);
-  if (!frameCount || !duration || !width || !height) throw new Error("无法确定视频帧数或时长，请先转换为常见 MP4 格式");
-  return { frameCount, duration, fps, width, height };
+  if (!Number.isSafeInteger(frameCount) || frameCount < 1 || !Number.isFinite(duration) || duration <= 0 || !width || !height) throw new Error("无法确定视频帧数或时长，请先转换为常见 MP4 格式");
+  const constantRate = Boolean(reportedFrames && stream.r_frame_rate && stream.avg_frame_rate &&
+    Math.abs(parseFrameRate(stream.r_frame_rate) - fps) < 0.00001 && Math.abs(duration * fps - frameCount) < 1);
+  return { frameCount, duration, fps, width, height, constantRate, codec: String(stream.codec_name || "") };
 }
 async function saveMultipartVideo(body: ReadableStream<Uint8Array>, contentType: string, outputPath: string, maxBytes: number): Promise<string> {
   const parser = busboy({ headers: { "content-type": contentType }, limits: { files: 1, fileSize: maxBytes } });
@@ -295,13 +300,27 @@ export function createFlashVSRChunkRanges(frameCount: number, chunkFrames = DEFA
 function chunkPath(job: FlashJob, index: number): string { return join(jobDirectory(job.jobId), `chunk-${index}.mp4`); }
 function processedChunkPath(job: FlashJob, index: number): string { return join(jobDirectory(job.jobId), `processed-${index}.mp4`); }
 class FlashVSRCancelled extends Error {}
+async function isCancelled(job: FlashJob) {
+  return Boolean(job.cancelRequested || await fs.stat(join(jobDirectory(job.jobId), "cancel")).then(() => true, () => false));
+}
+async function checkCancel(job: FlashJob) {
+  if (await isCancelled(job)) throw new FlashVSRCancelled("任务已取消");
+}
+
+// CFR 可以按时间准确定位；VFR 按帧号截取，避免时间定位造成漏帧。
+export function chunkInputArgs(probe: Pick<VideoProbe, "fps" | "constantRate">, range: FlashVSRChunkRange, source: string) {
+  const seek = probe.constantRate && range.start > 0;
+  return [
+    ...(seek ? ["-ss", (range.start / probe.fps).toFixed(8)] : []), "-i", source,
+    "-vf", `trim=start_frame=${seek ? 0 : range.start}:end_frame=${seek ? range.end - range.start : range.end},setpts=N/${probe.fps}/TB`,
+    "-frames:v", String(range.end - range.start), "-an", "-vsync", "0",
+  ];
+}
+const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p"];
+const quiet = ["-y", "-hide_banner", "-loglevel", "error"];
 async function extractChunk(job: FlashJob, range: FlashVSRChunkRange, index: number): Promise<string> {
   const outputPath = chunkPath(job, index);
-  const filter = `select=between(n\\,${range.start}\\,${range.end - 1}),setpts=N/${job.fps}/TB`;
-  await runCommand(ffmpegPath(), [
-    "-y", "-hide_banner", "-loglevel", "error", "-i", job.inputPath, "-vf", filter,
-    "-an", "-vsync", "0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", outputPath,
-  ]);
+  await runCommand(ffmpegPath(), [...quiet, ...chunkInputArgs(job, range, job.inputPath), ...encode, outputPath]);
   return outputPath;
 }
 async function uploadChunk(base: URL, filePath: string, index: number): Promise<string> {
@@ -349,13 +368,14 @@ async function queryComfyPrompt(base: URL, promptId: string): Promise<OutputFile
 }
 async function waitForComfyOutput(job: FlashJob, promptId: string): Promise<OutputFile> {
   const base = comfyBase();
-  while (true) {
-    const latest = await readJob(job.jobId);
-    if (latest?.cancelRequested) throw new FlashVSRCancelled("任务已取消");
+  const deadline = Date.now() + 6 * 60 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await checkCancel(job);
     const file = await queryComfyPrompt(base, promptId);
     if (file) return file;
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await new Promise((resolve) => setTimeout(resolve, 1200));
   }
+  throw new Error("超分片段等待超时");
 }
 async function downloadComfyFile(file: OutputFile, outputPath: string): Promise<void> {
   const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder, type: file.type });
@@ -363,69 +383,105 @@ async function downloadComfyFile(file: OutputFile, outputPath: string): Promise<
   if (!response.ok || !response.body) throw new Error(`下载 FlashVSR 片段结果失败（HTTP ${response.status}）`);
   await pipeline(fromWebStream(response.body), createWriteStream(outputPath, { flags: "wx" }));
 }
-async function trimProcessedChunk(inputPath: string, outputPath: string, dropLeading: number, fps: number): Promise<void> {
-  const filter = `select=gte(n\\,${dropLeading}),setpts=N/${fps}/TB`;
-  await runCommand(ffmpegPath(), ["-y", "-hide_banner", "-loglevel", "error", "-i", inputPath, "-vf", filter, "-an", "-vsync", "0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", outputPath]);
-}
-async function mergeProcessedChunks(job: FlashJob, ranges: FlashVSRChunkRange[]): Promise<void> {
-  const trimmedPaths: string[] = [];
-  for (let index = 0; index < ranges.length; index += 1) {
-    const trimmedPath = join(jobDirectory(job.jobId), `trimmed-${index}.mp4`);
-    await trimProcessedChunk(processedChunkPath(job, index), trimmedPath, ranges[index].dropLeading, job.fps);
-    trimmedPaths.push(trimmedPath);
+async function prepareOutput(job: FlashJob, range: FlashVSRChunkRange, file: OutputFile, index: number) {
+  const input = processedChunkPath(job, index);
+  const target = join(jobDirectory(job.jobId), `trimmed-${index}.mp4`);
+  await downloadComfyFile(file, input);
+  await checkCancel(job);
+  const probe = await probeVideo(input);
+  const frames = range.end - range.start;
+  if (probe.frameCount < frames) throw new Error(`第 ${index + 1} 段超分输出不足 ${frames} 帧，请检查工作流帧数限制`);
+  if (job.totalChunks === 1 && probe.frameCount === frames && Math.abs(probe.fps - job.fps) < 0.0001 && probe.codec === "h264") {
+    await fs.rename(input, target);
+    return;
   }
-  const concatPath = join(jobDirectory(job.jobId), "concat.txt");
-  const concatContent = trimmedPaths.map((path) => `file '${path.replace(/'/g, "'\\''")}'`).join("\n");
-  await fs.writeFile(concatPath, `${concatContent}\n`, "utf8");
-  const videoOnlyPath = join(jobDirectory(job.jobId), "video-only.mp4");
-  await runCommand(ffmpegPath(), ["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", concatPath, "-c", "copy", videoOnlyPath]);
-  await runCommand(ffmpegPath(), [
-    "-y", "-hide_banner", "-loglevel", "error", "-i", videoOnlyPath, "-i", job.inputPath,
-    "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac", "-shortest", "-movflags", "+faststart", job.outputPath,
-  ]);
+  const filter = `trim=start_frame=${range.dropLeading}:end_frame=${frames},setpts=N/${job.fps}/TB`;
+  await runCommand(ffmpegPath(), [...quiet, "-i", input, "-vf", filter, "-r", String(job.fps), "-an", "-vsync", "1", "-frames:v", String(frames - range.dropLeading), ...encode, target]);
+  await fs.rm(input, { force: true });
 }
+async function mergeProcessedChunks(job: FlashJob): Promise<void> {
+  const dir = jobDirectory(job.jobId);
+  const path = join(dir, "concat.txt");
+  // 使用相对路径，兼容 Windows；拼接和恢复原声合并为一次封装。短音轨不截断视频。
+  const files = Array.from({ length: job.totalChunks }, (_, i) => `file 'trimmed-${i}.mp4'`);
+  await fs.writeFile(path, files.join("\n") + "\n", "utf8");
+  await runCommand(ffmpegPath(), [...quiet, "-f", "concat", "-safe", "0", "-i", "concat.txt", "-i", job.inputPath,
+    "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac", "-t", String(job.frameCount / job.fps), "-movflags", "+faststart", job.outputPath], undefined, dir);
+}
+
 async function cleanupJobWorkFiles(job: FlashJob): Promise<void> {
   const names = ["upload.bin", "concat.txt", "video-only.mp4", ...Array.from({ length: job.totalChunks }, (_, index) => `chunk-${index}.mp4`), ...Array.from({ length: job.totalChunks }, (_, index) => `processed-${index}.mp4`), ...Array.from({ length: job.totalChunks }, (_, index) => `trimmed-${index}.mp4`)];
   await Promise.all([fs.rm(job.inputPath, { force: true }), ...names.map((name) => fs.rm(join(jobDirectory(job.jobId), name), { force: true }))]);
 }
 async function runChunkedJob(job: FlashJob, promptTemplate: Record<string, AnyRecord>, mode: FlashVSRMode, scale: FlashVSRScale): Promise<void> {
-  const base = comfyBase();
   const ranges = createFlashVSRChunkRanges(job.frameCount, job.chunkFrames, job.overlapFrames);
+  const stage = async (phase: string) => { job.phase = phase; await writeJob(job); };
+  const prepare = async (i: number) => {
+    await checkCancel(job);
+    const direct = ranges.length === 1 && job.constantRate && extname(job.inputPath) === ".mp4";
+    const path = direct ? job.inputPath : await extractChunk(job, ranges[i], i);
+    await checkCancel(job);
+    const name = await uploadChunk(comfyBase(), path, i);
+    if (!direct) await fs.rm(path, { force: true });
+    return name;
+  };
+  // 预取和回收都最多一个片段。先捕获异常，避免并行步骤提前拒绝造成未处理的 Promise。
+  function settle<T>(work: Promise<T>) {
+    return work.then(value => () => value, error => () => { throw error; });
+  }
+  let next: Promise<() => string> | undefined;
+  let output: Promise<() => void> | undefined;
   try {
-    for (let index = 0; index < ranges.length; index += 1) {
-      const current = await readJob(job.jobId);
-      if (current?.cancelRequested) throw new FlashVSRCancelled("任务已取消");
-      job.currentChunk = index + 1;
-      job.currentPromptId = undefined;
-      await writeJob(job);
-      await extractChunk(job, ranges[index], index);
-      const videoName = await uploadChunk(base, chunkPath(job, index), index);
-      const promptId = await submitComfyPrompt(base, promptTemplate, videoName, mode, scale, job.jobId, index);
-      job.currentPromptId = promptId;
-      await writeJob(job);
-      const output = await waitForComfyOutput(job, promptId);
-      await downloadComfyFile(output, processedChunkPath(job, index));
-      job.currentPromptId = undefined;
-      job.completedChunks = index + 1;
-      await writeJob(job);
+    job.startedAt = Date.now();
+    if (mode === "preview") {
+      await stage("快速放大中（不使用 AI）");
+      await runCommand(ffmpegPath(), [...quiet, "-i", job.inputPath, "-map", "0:v:0", "-map", "0:a?",
+        "-vf", `scale=iw*${scale}:ih*${scale}:flags=lanczos`, ...encode, "-c:a", "aac", "-movflags", "+faststart", job.outputPath]);
+      job.completedChunks = 1;
+    } else {
+      const base = comfyBase();
+      for (let index = 0; index < ranges.length; index++) {
+        job.currentChunk = index + 1;
+        await stage("准备片段");
+        const video = next ? (await next)() : await prepare(index);
+        await checkCancel(job);
+        const id = await submitComfyPrompt(base, promptTemplate, video, mode, scale, job.jobId, index);
+        job.currentPromptId = id;
+        await stage("AI 超分");
+        next = index + 1 < ranges.length ? settle(prepare(index + 1)) : undefined;
+        const file = await waitForComfyOutput(job, id);
+        job.currentPromptId = undefined;
+        if (output) (await output)();
+        job.completedChunks = index;
+        output = settle(prepareOutput(job, ranges[index], file, index));
+      }
+      await stage("接收并校验最后一段");
+      if (output) (await output)();
+      job.completedChunks = ranges.length;
+      await stage("合并并恢复原声");
+      await mergeProcessedChunks(job);
     }
-    const latest = await readJob(job.jobId);
-    if (latest?.cancelRequested) throw new FlashVSRCancelled("任务已取消");
-    await mergeProcessedChunks(job, ranges);
+    await checkCancel(job);
+    const final = await probeVideo(job.outputPath);
+    if (mode !== "preview" && final.frameCount !== job.frameCount) throw new Error(`合并后帧数异常：${final.frameCount}/${job.frameCount}`);
     job.status = "ready";
-    job.currentPromptId = undefined;
     await writeJob(job);
   } catch (error) {
-    job.status = error instanceof FlashVSRCancelled ? "cancelled" : "failed";
+    job.status = error instanceof FlashVSRCancelled || await isCancelled(job) ? "cancelled" : "failed";
     job.currentPromptId = undefined;
-    job.error = error instanceof Error ? error.message.slice(0, 1400) : String(error).slice(0, 1400);
+    job.error = job.status === "cancelled" ? "任务已取消" : String(error instanceof Error ? error.message : error).slice(0, 1400);
     await writeJob(job);
   } finally {
+    await Promise.allSettled([next, output]);
     await cleanupJobWorkFiles(job).catch(() => undefined);
   }
 }
 // 5090 只有一个 FlashVSR 工作流时串行执行整项任务，避免多个长视频同时争抢显存。
 function scheduleChunkedJob(job: FlashJob, promptTemplate: Record<string, AnyRecord>, mode: FlashVSRMode, scale: FlashVSRScale): void {
+  if (mode === "preview") {
+    previewTail = previewTail.then(() => runChunkedJob(job, promptTemplate, mode, scale)).catch(() => undefined);
+    return;
+  }
   const run = flashVSRRunnerTail.then(() => runChunkedJob(job, promptTemplate, mode, scale));
   flashVSRRunnerTail = run.catch(() => undefined);
 }
@@ -433,6 +489,7 @@ export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint
   if (!/^multipart\/form-data;\s*boundary=/i.test(options.contentType)) throw new Error("请以视频表单格式上传文件");
   const maxBytes = Math.max(20 * 1024 * 1024, Number(process.env.FLASHVSR_MAX_UPLOAD_BYTES) || 1024 * 1024 * 1024);
   const jobId = randomUUID();
+  secret();
   const directory = jobDirectory(jobId);
   await fs.mkdir(directory, { recursive: true });
   try {
@@ -441,11 +498,14 @@ export async function submitFlashVSR(options: { requestBody: ReadableStream<Uint
     const extension = extname(originalName).toLowerCase().replace(/[^a-z0-9.]/g, "") || ".mp4";
     const inputPath = join(directory, `input${extension}`);
     await fs.rename(uploadPath, inputPath);
-    await ensureComfyRunning();
-    const promptTemplate = workflowGraphToPrompt(await loadWorkflow()) as Record<string, AnyRecord>;
-    const probe = await probeVideo(inputPath);
-    const chunkFrames = envPositiveInt("FLASHVSR_CHUNK_FRAMES", DEFAULT_CHUNK_FRAMES);
-    const overlapFrames = Math.min(envPositiveInt("FLASHVSR_OVERLAP_FRAMES", DEFAULT_OVERLAP_FRAMES), chunkFrames - 1);
+    const preview = options.mode === "preview";
+    const [probe, promptTemplate] = await Promise.all([
+      probeVideo(inputPath),
+      preview ? Promise.resolve({}) : Promise.all([ensureComfyRunning(), loadWorkflow()]).then(([, graph]) => workflowGraphToPrompt(graph)),
+    ]);
+    if (preview && probe.width * probe.height * options.scale ** 2 > 4096 * 2160) throw new Error("快速预览最多输出 4K，请选择较小的放大倍率");
+    const chunkFrames = preview ? probe.frameCount : envPositiveInt("FLASHVSR_CHUNK_FRAMES", DEFAULT_CHUNK_FRAMES);
+    const overlapFrames = preview ? 0 : Math.min(process.env.FLASHVSR_OVERLAP_FRAMES === "0" ? 0 : envPositiveInt("FLASHVSR_OVERLAP_FRAMES", DEFAULT_OVERLAP_FRAMES), chunkFrames - 1);
     const totalChunks = createFlashVSRChunkRanges(probe.frameCount, chunkFrames, overlapFrames).length;
     const job: FlashJob = { version: 1, jobId, status: "processing", inputPath, outputPath: join(directory, "result.mp4"), originalName, ...probe, chunkFrames, overlapFrames, totalChunks, completedChunks: 0, currentChunk: 0, updatedAt: Date.now() };
     await writeJob(job);
@@ -470,8 +530,7 @@ export async function cancelFlashVSR(taskToken: string): Promise<void> {
     const job = await readJob(task.jobId);
     if (!job) throw new Error("FlashVSR 任务记录不存在，可能服务刚刚重启");
     if (job.status !== "processing") return;
-    job.cancelRequested = true;
-    await writeJob(job);
+    await fs.writeFile(join(jobDirectory(job.jobId), "cancel"), "1");
     if (job.currentPromptId) await interruptComfyPrompt(job.currentPromptId);
     return;
   }
@@ -519,10 +578,11 @@ async function queryChunkedFlashVSR(jobId: string): Promise<FlashVSRResult> {
   if (job.status === "cancelled") return { status: "cancelled", error: job.error || "任务已取消" };
   if (job.status === "ready") {
     const fileToken: FileClaims = { kind: "file", jobId, expiresAt: Date.now() + TOKEN_TTL_MS };
-    return { status: "ready", fileUrl: `/api/flashvsr/file?token=${encodeURIComponent(signToken(fileToken))}` };
+    return { status: "ready", message: job.startedAt ? `处理用时 ${((job.updatedAt - job.startedAt) / 1000).toFixed(1)} 秒` : "", fileUrl: `/api/flashvsr/file?token=${encodeURIComponent(signToken(fileToken))}` };
   }
+  if (await isCancelled(job)) return { status: "cancelled", error: "已取消" };
   const progress = job.totalChunks > 0 ? Math.min(0.99, job.completedChunks / job.totalChunks) : 0;
-  const message = job.currentChunk > 0 ? `正在处理第 ${job.currentChunk} / ${job.totalChunks} 段（每段 ${job.chunkFrames} 帧，重叠 ${job.overlapFrames} 帧）` : "正在分析视频并准备分段";
+  const message = job.startedAt ? `${job.phase || "处理中"} ${job.currentChunk ? `· ${job.currentChunk}/${job.totalChunks} 段` : ""} · 已用 ${Math.floor((Date.now() - job.startedAt) / 1000)} 秒` : "任务已入队";
   return { status: "processing", progress, message };
 }
 // 按任务令牌轮询结果；分段任务从本地清单读取进度，旧版令牌继续查询 ComfyUI 历史。

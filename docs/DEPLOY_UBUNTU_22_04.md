@@ -6,7 +6,7 @@ This guide targets a fresh Ubuntu 22.04 server such as your ECS instance.
 
 ```bash
 sudo apt update
-sudo apt install -y curl git nginx build-essential
+sudo apt install -y curl git nginx build-essential ffmpeg
 ```
 
 ## 2. Install Node.js 20
@@ -105,6 +105,9 @@ Also fill in any AI provider keys your project needs, such as:
 - `DEEPSEEK_API_KEY`
 - `BLOB_READ_WRITE_TOKEN`
 - any `MINIMAX_*` variables you actually use
+- `AUTO_VIDEO_WORKER_TOKEN`，Web 服务和视频 worker 使用同一个随机值
+- `AUTO_MEDIA_ENABLED=true`，启用成片导出与技术质检
+- `AUTO_REVIEW_API_URL`、`AUTO_REVIEW_API_KEY`、`AUTO_REVIEW_MODEL`，按需启用 AI 抽帧质检
 
 ## 7. Install dependencies and build
 
@@ -135,6 +138,8 @@ Stop the manual process after the check.
 cd /var/www/aimj
 pm2 start ecosystem.config.cjs
 pm2 status
+
+该配置会同时启动 `aimj-auto-analysis-worker` 和 `aimj-auto-video-worker`。视频后台队列需要 PostgreSQL 和 `AUTO_VIDEO_WORKER_TOKEN`，成片导出需要 FFmpeg 与 ffprobe。
 pm2 save
 pm2 startup systemd
 ```

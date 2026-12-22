@@ -11,7 +11,7 @@ const c = {
   mode: "\u6a21\u5f0f", scale: "\u8d85\u5206\u500d\u7387", input: "\u8f93\u5165\u89c6\u9891", output: "\u8f93\u51fa\u89c6\u9891",
   tinyHint: "tiny\uff1a\u66f4\u5feb\u901f\u5ea6", fullHint: "full\uff1a\u66f4\u9ad8\u8d28\u91cf\uff08\u5904\u7406\u65f6\u95f4\u8f83\u957f\uff09",
   choose: "\u9009\u62e9\u6216\u62d6\u5165\u89c6\u9891", formats: "\u652f\u6301 MP4\u3001WebM\u3001MOV\u3001MKV \u7b49\u5e38\u89c1\u683c\u5f0f", remove: "\u79fb\u9664",
-  readyTitle: "5090 \u5de5\u4f5c\u6d41\u5df2\u8fde\u63a5", readyBody: "\u9009\u62e9\u89c6\u9891\u5e76\u786e\u8ba4\u6a21\u5f0f\u548c\u500d\u7387\uff0c\u4efb\u52a1\u5b8c\u6210\u540e\u4f1a\u5728\u672c\u9875\u663e\u793a\u7ed3\u679c\u3002",
+  readyTitle: "准备就绪", readyBody: "\u9009\u62e9\u89c6\u9891\u5e76\u786e\u8ba4\u6a21\u5f0f\u548c\u500d\u7387\uff0c\u4efb\u52a1\u5b8c\u6210\u540e\u4f1a\u5728\u672c\u9875\u663e\u793a\u7ed3\u679c\u3002",
   uploading: "\u6b63\u5728\u4e0a\u4f20\u89c6\u9891\u5e76\u63d0\u4ea4\u4efb\u52a1...", processing: "5090 \u6b63\u5728\u5904\u7406\u89c6\u9891\u5206\u6bb5\uff0c\u5b8c\u6210\u540e\u4f1a\u81ea\u52a8\u5408\u5e76\u3002", ready: "\u8d85\u5206\u5b8c\u6210", failed: "\u5904\u7406\u5931\u8d25", cancelled: "\u4efb\u52a1\u5df2\u53d6\u6d88", cancelling: "\u6b63\u5728\u53d6\u6d88...", cancel: "\u53d6\u6d88\u4efb\u52a1", download: "\u4e0b\u8f7d\u7ed3\u679c",
   start: "\u5f00\u59cb\u89c6\u9891\u8d85\u5206", startTitle: "\u8bf7\u5148\u9009\u62e9\u89c6\u9891",
   outputWaiting: "\u8d85\u5206\u7ed3\u679c\u5c06\u663e\u793a\u5728\u8fd9\u91cc",
@@ -23,7 +23,7 @@ const c = {
 };
 
 type ToolView = "catalog" | "flashvsr" | "text2image" | "whiteblock";
-type UpscaleMode = "tiny" | "full";
+type UpscaleMode = "tiny" | "full" | "preview";
 type Scale = 2 | 4 | 6;
 type TaskStatus = "idle" | "uploading" | "processing" | "cancelling" | "ready" | "failed" | "cancelled";
 type ApiResponse = Record<string, unknown>;
@@ -51,7 +51,7 @@ function formatFileSize(size: number) { return size < 1024 * 1024 ? `${Math.max(
 export default function ToolsPanel() {
   const [view, setView] = useState<ToolView>("catalog");
   const [mode, setMode] = useState<UpscaleMode>("tiny");
-  const [scale, setScale] = useState<Scale>(4);
+  const [scale, setScale] = useState<Scale>(2);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [taskStatus, setTaskStatus] = useState<TaskStatus>("idle");
@@ -67,6 +67,18 @@ export default function ToolsPanel() {
   const [imageError, setImageError] = useState("");
   const submitLock = useRef(false);
   const busy = taskStatus === "uploading" || taskStatus === "processing" || taskStatus === "cancelling";
+  useEffect(() => {
+    try {
+      const token = window.sessionStorage.getItem("aimj:upscale-task");
+      if (token) { setTaskToken(token); setTaskStatus("processing"); }
+    } catch { /* 存储不可用时仍可正常提交 */ }
+  }, []);
+  useEffect(() => {
+    try {
+      if (taskStatus === "processing" && taskToken) window.sessionStorage.setItem("aimj:upscale-task", taskToken);
+      if (["cancelled", "ready", "failed"].includes(taskStatus)) window.sessionStorage.removeItem("aimj:upscale-task");
+    } catch { /* 当前标签页继续轮询 */ }
+  }, [taskStatus, taskToken]);
   useEffect(() => {
     if (!file) { setPreviewUrl(""); return; }
     const url = URL.createObjectURL(file); setPreviewUrl(url);
@@ -85,7 +97,7 @@ export default function ToolsPanel() {
         if (!response.ok || data.ok === false) throw new Error(errorText(data.error) || `\u72b6\u6001\u67e5\u8be2\u5931\u8d25\uff08HTTP ${response.status}\uff09`);
         if (!active) return;
         setTaskError("");
-        if (data.status === "ready" && typeof data.fileUrl === "string") { setResultUrl(data.fileUrl); setTaskProgress(1); setTaskMessage(""); setTaskStatus("ready"); }
+        if (data.status === "ready" && typeof data.fileUrl === "string") { setResultUrl(data.fileUrl); setTaskProgress(1); setTaskMessage(errorText(data.message)); setTaskStatus("ready"); }
         else if (data.status === "processing") {
           setTaskProgress(typeof data.progress === "number" ? Math.max(0, Math.min(1, data.progress)) : 0);
           setTaskMessage(typeof data.message === "string" ? data.message : c.processing);
@@ -100,7 +112,7 @@ export default function ToolsPanel() {
       } finally { polling = false; }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 5000);
+    const timer = window.setInterval(() => void poll(), 2000);
     return () => { active = false; window.clearInterval(timer); };
   }, [taskToken, taskStatus]);
 
@@ -174,6 +186,7 @@ export default function ToolsPanel() {
     const selected = event.target.files?.[0] || null;
     if (!selected) return;
     if (!selected.type.startsWith("video/") && !/\.(mp4|webm|mov|mkv|avi|m4v|flv|wmv)$/i.test(selected.name)) { event.target.value = ""; return; }
+    setResultUrl(""); setTaskMessage(""); setTaskError(""); setTaskStatus("idle"); setTaskToken("");
     setFile(selected);
     event.target.value = "";
   }
@@ -211,15 +224,15 @@ export default function ToolsPanel() {
           <div className="flashvsr-video-panel">
             <div className="flashvsr-label-row"><strong><Sparkles size={17} />{c.output}</strong>{resultUrl && <a className="flashvsr-download-link" href={resultUrl} download>{c.download}</a>}</div>
             <div className={`flashvsr-output-preview ${resultUrl ? "has-result" : ""}`}>
-              {resultUrl ? <video src={resultUrl} controls playsInline /> : <span><Film size={22} /><b>{busy ? c.processing : c.outputWaiting}</b></span>}
+              {resultUrl ? <video src={resultUrl} controls playsInline /> : <span><Film size={22} /><b>{busy ? "处理中" : c.outputWaiting}</b></span>}
             </div>
           </div>
         </div>
         <div className="flashvsr-options-row">
           <div className="flashvsr-setting">
             <div className="flashvsr-label-row"><strong><Gauge size={17} />{c.mode}</strong></div>
-            <div className="flashvsr-segment flashvsr-mode">{(["tiny", "full"] as const).map(item => <button key={item} type="button" disabled={busy} className={mode === item ? "is-active" : ""} onClick={() => setMode(item)} aria-pressed={mode === item}>{item}</button>)}</div>
-            <p>{mode === "tiny" ? c.tinyHint : c.fullHint}</p>
+            <div className="flashvsr-segment flashvsr-mode">{(["preview", "tiny", "full"] as const).map(item => <button key={item} type="button" disabled={busy} className={mode === item ? "is-active" : ""} onClick={() => setMode(item)} aria-pressed={mode === item}>{item === "preview" ? "快速预览" : item === "tiny" ? "AI 快速" : "AI 精细"}</button>)}</div>
+            <p>{mode === "preview" ? "Lanczos 插值放大，最高 4K。无需 GPU，不补画细节。" : mode === "tiny" ? c.tinyHint : c.fullHint}</p>
           </div>
           <div className="flashvsr-setting">
             <label className="flashvsr-label-row" htmlFor="flashvsr-scale"><strong><Sparkles size={17} />{c.scale}</strong></label>
@@ -228,9 +241,8 @@ export default function ToolsPanel() {
             </select>
           </div>
         </div>
-         <div className={`flashvsr-connection-note ${taskStatus === "failed" ? "is-error" : taskStatus === "ready" ? "is-ready" : ""}`} role="status"><span className="flashvsr-status-dot" /><div><strong>{taskStatus === "idle" ? c.readyTitle : taskStatus === "uploading" ? c.uploading : taskStatus === "processing" ? c.processing : taskStatus === "cancelling" ? c.cancelling : taskStatus === "ready" ? c.ready : taskStatus === "cancelled" ? c.cancelled : c.failed}</strong><p>{taskError || taskMessage || (taskStatus === "idle" ? c.readyBody : taskStatus === "failed" ? c.failed : "")}</p>{taskStatus === "processing" && taskProgress > 0 && <div className="flashvsr-progress" aria-label={`\u5df2\u5b8c\u6210 ${Math.round(taskProgress * 100)}%`}><span style={{ width: `${Math.round(taskProgress * 100)}%` }} /></div>}</div></div>
-        {/* ???????????????????? 5090 ??????? */}
-        <div className="flashvsr-actions"><button type="button" className="flashvsr-start" disabled={!file || busy} onClick={() => void startUpscale()} title={!file ? c.startTitle : ""}><WandSparkles size={19} />{taskStatus === "uploading" ? c.uploading : taskStatus === "processing" || taskStatus === "cancelling" ? taskStatus === "cancelling" ? c.cancelling : c.processing : c.start}</button>{taskStatus === "processing" && <button type="button" className="flashvsr-cancel" onClick={() => void cancelUpscale()}>{c.cancel}</button>}</div>
+         <div className={`flashvsr-connection-note ${taskStatus === "failed" ? "is-error" : taskStatus === "ready" ? "is-ready" : ""}`} role="status"><span className="flashvsr-status-dot" /><div><strong>{taskStatus === "idle" ? c.readyTitle : taskStatus === "uploading" ? c.uploading : taskStatus === "processing" ? "正在处理视频" : taskStatus === "cancelling" ? c.cancelling : taskStatus === "ready" ? c.ready : taskStatus === "cancelled" ? c.cancelled : c.failed}</strong><p>{taskError || taskMessage || (taskStatus === "idle" ? c.readyBody : taskStatus === "failed" ? c.failed : "")}</p>{taskStatus === "processing" && taskProgress > 0 && <div className="flashvsr-progress" aria-label={`\u5df2\u5b8c\u6210 ${Math.round(taskProgress * 100)}%`}><span style={{ width: `${Math.round(taskProgress * 100)}%` }} /></div>}</div></div>
+        <div className="flashvsr-actions"><button type="button" className="flashvsr-start" disabled={!file || busy} onClick={() => void startUpscale()} title={!file ? c.startTitle : ""}><WandSparkles size={19} />{taskStatus === "uploading" ? c.uploading : taskStatus === "processing" || taskStatus === "cancelling" ? taskStatus === "cancelling" ? c.cancelling : "处理中" : mode === "preview" ? "生成快速预览" : c.start}</button>{taskStatus === "processing" && <button type="button" className="flashvsr-cancel" onClick={() => void cancelUpscale()}>{c.cancel}</button>}</div>
       </div>
     </section>
   );

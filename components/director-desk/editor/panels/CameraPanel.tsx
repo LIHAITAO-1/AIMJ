@@ -132,7 +132,7 @@ export function CameraPanel() {
   const sendCaptureToCanvas = useCallback((capture: DirectorCameraCapture) => {
     postDirectorDeskCapturesToHost([
       {
-        dataUrl: capture.dataUrl,
+        dataUrl: capture.dataUrl, blockingNote: capture.blockingNote,
         fileName: `${capture.name}.png`,
       },
     ]);
@@ -142,7 +142,7 @@ export function CameraPanel() {
     postDirectorDeskCapturesToHost(
       cameraCaptureGroups.flatMap((group) =>
         group.captures.map((capture) => ({
-          dataUrl: capture.dataUrl,
+          dataUrl: capture.dataUrl, blockingNote: capture.blockingNote,
           fileName: `${capture.name}.png`,
         }))
       )

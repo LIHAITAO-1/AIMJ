@@ -6,8 +6,10 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowUp, Box } from "lucide-react";
 import { fetchGeneratedImageWithJimengPoll } from "@/lib/fetch-generated-image";
 import { type Character, type Prop, type Scene, type Shot, type StudioProject } from "@/lib/auto-studio/normalization";
-import { videoFailurePatch, videoReadyPatch, videoSubmitEndpoint, waitForVideo, VIDEO_POLL_WINDOW } from "@/lib/auto-studio/tasks/video";
+import { videoFailurePatch, replaceVideo, videoSubmitEndpoint, waitForVideo, VIDEO_POLL_WINDOW } from "@/lib/auto-studio/tasks/video";
 import { isReferenceVideoNode } from "@/lib/auto-studio/canvas-media";
+import { executeCanvas, planCanvas } from "@/lib/auto-studio/canvas-runner";
+import { batchActive, sceneStatePrompt } from "@/lib/auto-studio/storyboard";
 import { canvasVideoRequest, canvasVideoSettings } from "@/lib/auto-studio/canvas-video";
 import { cachedAutoProject, cacheAutoProject, mergeAutoProjects, saveAutoProject } from "@/lib/auto-studio/projects";
 import { parseVideoApiResponse, videoErrorMessage } from "@/lib/auto-studio/normalization";
@@ -594,6 +596,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
         setLoadingError(value ? "这个项目还没有分镜，请先生成分镜。" : "找不到这个项目，请检查工作区或返回分镜。");
         return;
       }
+      if (batchActive(value.videoBatch)) { setLoadingError("项目正在后台生成，请回到分镜查看进度"); return; }
       setProject(value);
       setTargetShotId(value.shots.some((item) => item.id === initialShotId) ? initialShotId : value.shots[0].id);
       setReady(true);
@@ -634,8 +637,9 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     next.nodes = next.nodes.map((node) => {
       const shot = byId.get(node.shotId || "");
       if (!shot) return node;
-      if (!restored && node.kind === "video-generate") return { ...node, generationParameters: canvasVideoSettings(project, shot.duration) };
+      if (!restored && node.kind === "video-generate") return { ...node, url: shot.videoUrl, generationParameters: canvasVideoSettings(project, shot.duration) };
       if (!restored && node.kind === "image-generate" && node.generationParameters) return { ...node, generationParameters: { ...node.generationParameters, aspectRatio: project.ratio } };
+      if (node.kind === "video-generate" && (node.id === "generate-video" || node.id === `scene-generate-video-${shot.id}`) && shot.videoUrl) return { ...node, url: shot.videoUrl };
       if (node.frameType === "startFrame" && shot.startFrameUrl) return { ...node, url: shot.startFrameUrl };
       if (node.frameType === "endFrame" && shot.endFrameUrl) return { ...node, url: shot.endFrameUrl };
       if (node.id === "source-shot" || node.id === `scene-video-prompt-${shot.id}`) return { ...node, text: shotPrompt(shot) };
@@ -782,12 +786,19 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
 
       void (async () => {
         if (!document || !targetShot) return;
-        let referenceNodeId = document.nodes.find((node) => isReferenceVideoNode(node) && node.shotId === targetShot.id)?.id || createId();
-        for (const capture of payload.captures as Array<{ dataUrl?: unknown; fileName?: unknown }>) {
+        const referenceNodeId = document.nodes.find((node) => isReferenceVideoNode(node) && node.shotId === targetShot.id)?.id || createId();
+        let bound = false;
+        for (const capture of payload.captures.slice(0,9) as Array<{ dataUrl?: unknown; fileName?: unknown; blockingNote?: unknown }>) {
           const dataUrl = typeof capture.dataUrl === "string" ? capture.dataUrl.trim() : "";
           if (!dataUrl) continue;
           const fileName = typeof capture.fileName === "string" && capture.fileName.trim() ? capture.fileName.trim() : `director-desk-${createId()}.png`;
           const url = (await uploadDataUrlToCloud(dataUrl, fileName)) || dataUrl;
+          if (documentRef.current?.scopeId !== document.scopeId || documentRef.current.mode !== document.mode) return;
+          const note = typeof capture.blockingNote === "string" && capture.blockingNote.trim() ? capture.blockingNote.slice(0,1500) : fileName;
+          if (!bound) {
+            updateShot(targetShot.id, {directorFrame:{url,note}});
+            bound = true;
+          }
           const imageNodeId = createId();
           setDocument((current) => {
             if (!current || current.scopeId !== document.scopeId || current.mode !== document.mode) return current;
@@ -801,7 +812,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
               text: shotPrompt(targetShot),
               toolMode: "reference-to-video",
               generationMode: "reference-to-video",
-              generationParameters: defaultCanvasGenerationParameters("reference-to-video"),
+              generationParameters: project ? canvasVideoSettings(project, targetShot.duration) : defaultCanvasGenerationParameters("reference-to-video"),
               shotId: targetShot.id,
             };
             const imageNode: CanvasNode = {
@@ -811,6 +822,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
               x: 800,
               y: 620 + current.nodes.filter((node) => node.y >= 620).length * 18,
               url,
+              text: note,
               toolMode: "director-desk-capture",
               shotId: targetShot.id,
             };
@@ -824,8 +836,8 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
           setSelectedNodeId(imageNodeId);
           setSelectedNodeIds([imageNodeId]);
         }
-        setNotice("导演台截图已加入画布，并连接到参考生视频。可直接生成视频。");
-      })();
+        if (bound) setNotice("已将首个机位与站位绑定到当前分镜，截图已接入参考视频节点。可在分镜的版本 / 状态中解除。");
+      })().catch(error => setNotice(videoErrorMessage(error, "导演台素材导入失败")));
     }
 
     window.addEventListener("message", handleDirectorDeskMessage);
@@ -849,6 +861,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   }
 
   function updateNode(nodeId: string, patch: Partial<CanvasNode>) {
+    if (running) return;
     const node = document?.nodes.find((item) => item.id === nodeId);
     setDocument((current) => {
       if (!current || current.mode !== document?.mode || current.scopeId !== document.scopeId) return current;
@@ -1255,7 +1268,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     return `M ${targetX} ${targetY} C ${targetX + 80} ${targetY}, ${x - 80} ${y}, ${x} ${y}`;
   }
 
-  async function runJob(action: (signal: AbortSignal) => Promise<void>) {
+  async function runJob(action: (signal: AbortSignal) => Promise<unknown>) {
     if (activeJob.current) return;
     const controller = new AbortController();
     activeJob.current = controller;
@@ -1284,15 +1297,37 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     setNotice(`已生成 ${data.prompts.length} 个镜头的首尾帧与视频提示词。`);
   }
 
-  async function generateFrame(frameType: "startFrame" | "endFrame", nodeId?: string) {
+  async function runCanvas(signal: AbortSignal) {
+    if (!document || !project) return;
+    const resultShots = project.shots.filter(item => item.status === "processing" && item.taskId);
+    if (resultShots.length) throw new Error("有未完成任务，请先继续查询，避免重复提交");
+    const plan = planCanvas(document, selectedNodeIds);
+    if (!plan.length) { setNotice("所选流程已有结果。要重拍，请点击节点内的生成按钮。"); return; }
+    if (!window.confirm(`将依次运行 ${plan.length} 个节点，复用已有结果。模型调用可能产生费用，是否继续？\n${plan.map(n=>n.title).join(" → ").slice(0,420)}`)) return;
+    setCanPause(true);
+    try {
+      await executeCanvas(document, plan, signal, async (node, graph, index) => {
+        setNotice(`画布执行 ${index+1}/${plan.length} · ${node.title}`);
+        if (node.kind === "image-generate") return generateFrame(node.frameType === "endFrame" ? "endFrame" : "startFrame", node.id, graph);
+        if (node.kind === "audio-generate") return generateAudio(node.id, graph);
+        return generateVideo(signal, node.id, graph);
+      });
+      setNotice(`画布执行完成，共 ${plan.length} 个节点`);
+    } catch (error) {
+      if (signal.aborted) setNotice("已停止后续节点，可复用已生成的结果");
+      else throw error;
+    }
+  }
+
+  async function generateFrame(frameType: "startFrame" | "endFrame", nodeId?: string, graph = document) {
     if (!project || !targetShot) return;
     nodeId ??= mode === "scene" ? sceneNodeId(targetShot.id, frameType === "startFrame" ? "generate-start" : "generate-end") : frameType === "startFrame" ? "generate-start" : "generate-end";
-    const imageNode = document?.nodes.find((node) => node.id === nodeId);
+    const imageNode = graph?.nodes.find((node) => node.id === nodeId);
     if (!imageNode) { setNotice("请先选择图片生成节点"); return; }
     const shotForNode = shots.find((shot) => shot.id === imageNode?.shotId) || targetShot;
     const imageMode = imageNode?.generationMode || (imageNode?.toolMode as CanvasGenerationMode | undefined) || "text-to-image";
-    const connectedEdges = document?.edges.filter((edge) => edge.target === nodeId) || [];
-    const connectedNodes = connectedEdges.map((edge) => document?.nodes.find((node) => node.id === edge.source)).filter((node): node is CanvasNode => Boolean(node));
+    const connectedEdges = graph?.edges.filter((edge) => edge.target === nodeId) || [];
+    const connectedNodes = connectedEdges.map((edge) => graph?.nodes.find((node) => node.id === edge.source)).filter((node): node is CanvasNode => Boolean(node));
     const scene = scenes.find((item) => item.id === shotForNode.sceneId);
     const connectedTextNode = connectedNodes.find((node) => node.kind === "text");
     const connectedText = connectedTextNode?.text?.trim();
@@ -1304,28 +1339,29 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     const useFramePrompt = imageNode.frameType && connectedTextNode?.id === "source-shot" && connectedText === shotForNode.videoPrompt?.trim();
     const prompt = (useFramePrompt && framePrompt) || connectedText || framePrompt || shotPrompt(shotForNode);
     setNotice(`正在生成${imageNode?.title || (frameType === "startFrame" ? "首帧图片" : "尾帧图片")}...`);
-    const result = await fetchGeneratedImageWithJimengPoll({ kind: "shot", name: `镜头${shotForNode.number}`, description: prompt, sceneName: scene?.name, characterNames: shotForNode.characterIds.map((id) => characters.find((item) => item.id === id)?.name || "").filter(Boolean), shotType: frameType === "startFrame" ? "首帧" : "尾帧", useImageToImage: imageMode !== "text-to-image" || refs.length > 0, referenceImageUrls: refs, aspectRatio: imageNode?.generationParameters?.aspectRatio, resolution: imageNode?.generationParameters?.resolution });
-    if (!result.imageUrl) { setNotice(result.error || "图片生成失败"); return; }
+    const result = await fetchGeneratedImageWithJimengPoll({ kind: "shot", name: `镜头${shotForNode.number}`, description: [prompt, sceneStatePrompt(shots, shotForNode)].filter(Boolean).join("\n"), sceneName: scene?.name, characterNames: shotForNode.characterIds.map((id) => characters.find((item) => item.id === id)?.name || "").filter(Boolean), shotType: frameType === "startFrame" ? "首帧" : "尾帧", useImageToImage: imageMode !== "text-to-image" || refs.length > 0, referenceImageUrls: refs, aspectRatio: imageNode?.generationParameters?.aspectRatio, resolution: imageNode?.generationParameters?.resolution });
+    if (!result.imageUrl) throw new Error(result.error || "图片生成失败");
     const imageUrl = result.imageUrl;
     if (imageNode?.frameType || nodeId === "generate-start" || nodeId === "generate-end") updateShot(shotForNode.id, frameType === "startFrame" ? { startFrameUrl: imageUrl } : { endFrameUrl: imageUrl });
     setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === (nodeId || (frameType === "startFrame" ? "generate-start" : "generate-end")) ? { ...node, url: imageUrl } : node) } : current);
     setNotice("图片已生成，并回写到当前图片节点。");
+    return imageUrl;
   }
 
-  async function generateVideo(signal: AbortSignal, nodeId?: string) {
-    if (!document || !project || !targetShot) return;
+  async function generateVideo(signal: AbortSignal, nodeId?: string, graph = document) {
+    if (!graph || !project || !targetShot) return;
     nodeId ??= mode === "scene" ? sceneNodeId(targetShot.id, "generate-video") : "generate-video";
-    const node = document.nodes.find((item) => item.id === nodeId);
+    const node = graph.nodes.find((item) => item.id === nodeId);
     if (node?.kind === "audio-generate") return generateAudio(node.id);
     if (node?.kind !== "video-generate") throw new Error("请先选择视频生成节点");
-    const shot = shots.find((item) => item.id === node.shotId) || targetShot;
+    const shot = projectRef.current?.shots.find((item) => item.id === node.shotId) || targetShot;
     let taskId = shot.status === "processing" ? shot.taskId : undefined;
     let provider = shot.provider || project.model;
     const outputNodeId = taskId ? shot.videoNodeId : node.id;
     try {
       let url: string | undefined;
       if (!taskId) {
-        const request = await canvasVideoRequest(document, node, shot, project);
+        const request = await canvasVideoRequest(graph, node, shot, project);
         provider = request.model;
         signal.throwIfAborted();
         setNotice("正在提交视频任务…");
@@ -1349,10 +1385,11 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
       }
       signal.throwIfAborted();
       if (!url) throw new Error("任务未返回视频");
-      updateShot(shot.id, videoReadyPatch(url));
+      updateShot(shot.id, replaceVideo(shot, url, provider, createId()));
       setDocument((current) => current ? { ...current, nodes: current.nodes.map((item) =>
         item.id === outputNodeId || (item.kind === "output" && item.shotId === shot.id) ? { ...item, url } : item) } : current);
       setNotice(`第 ${shot.number} 镜视频已生成`);
+      return url;
     } catch (error) {
       if (signal.aborted) { setNotice("已暂停查询，任务仍保留"); return; }
       if (taskId) updateShot(shot.id, videoFailurePatch(shot, error));
@@ -1360,24 +1397,24 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     }
   }
 
-  async function generateAudio(nodeId: string) {
-    if (!targetShot || !document) return;
-    const audioNode = document.nodes.find((node) => node.id === nodeId);
+  async function generateAudio(nodeId: string, graph = document) {
+    if (!targetShot || !graph) return;
+    const audioNode = graph.nodes.find((node) => node.id === nodeId);
     const shotForNode = shots.find((shot) => shot.id === audioNode?.shotId) || targetShot;
     if (audioNode?.generationMode === "video-to-audio") throw new Error("暂不支持从视频提取音频，请改用文本配音");
-    const inputText = document.edges.filter((edge) => edge.target === nodeId && edge.targetPort === "prompt").map((edge) => document.nodes.find((node) => node.id === edge.source)?.text?.trim()).find(Boolean) || audioNode?.text?.trim() || shotForNode.story || shotForNode.prompt || "";
+    const inputText = graph.edges.filter((edge) => edge.target === nodeId && edge.targetPort === "prompt").map((edge) => graph.nodes.find((node) => node.id === edge.source)?.text?.trim()).find(Boolean) || audioNode?.text?.trim() || shotForNode.story || shotForNode.prompt || "";
     if (!inputText) { setNotice("生成音频需要连接文本节点。"); return; }
     setNotice("正在生成音频...");
     const response = await fetch("/api/auto/audio/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: inputText, language: project?.audioLanguage || "zh-CN" }) });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.ok === false) { setNotice(data.error || "音频生成失败"); return; }
+    if (!response.ok || data.ok === false) throw new Error(data.error || "音频生成失败");
     let audioUrl = typeof data.audioUrl === "string" ? data.audioUrl : "";
     if (!audioUrl && data.status === "queued" && typeof data.taskId === "string") {
       for (let attempt = 0; attempt < 120; attempt += 1) {
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
         const resultResponse = await fetch("/api/auto/audio/tts/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: data.taskId }) });
         const result = await resultResponse.json().catch(() => ({}));
-        if (result.status === "failed") { setNotice(result.error || "音频生成失败"); return; }
+        if (result.status === "failed") throw new Error(result.error || "音频生成失败");
         if (typeof result.audioUrl === "string" && result.audioUrl) { audioUrl = result.audioUrl; break; }
       }
     }
@@ -1385,6 +1422,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
     updateShot(shotForNode.id, { audioUrl });
     setDocument((current) => current ? { ...current, nodes: current.nodes.map((node) => node.id === nodeId ? { ...node, url: audioUrl } : node) } : current);
     setNotice("音频已生成，并回写到当前音频节点。");
+    return audioUrl;
   }
 
   async function executeAction(action: Action) {
@@ -1428,7 +1466,7 @@ export default function AutoCanvasWorkspace({ projectId, workspaceKey: initialWo
   if (!ready || !project || !document || !targetShot) return <div className="canvas-page-loading">正在打开镜界工作台...</div>;
   return (
     <div className="canvas-page auto-canvas-page">
-      <header className="canvas-topbar"><div className="canvas-title"><button type="button" className="canvas-back" disabled={busy || running} onClick={() => void backToStoryboard()} aria-label="返回 Auto 分镜">←</button><div><strong>镜界工作台</strong><span>{project.title} / Auto 分镜</span></div></div><div className="canvas-toolbar"><div className="canvas-segment"><button type="button" className={mode === "shot" ? "is-active" : ""} disabled={busy || running} onClick={() => { if (mode !== "shot" && persistDocument()) setMode("shot"); }}>单镜头</button><button type="button" className={mode === "scene" ? "is-active" : ""} disabled={busy || running} onClick={() => { if (mode !== "scene" && persistDocument()) setMode("scene"); }}>场景合并</button></div><select disabled={busy || running} value={targetShot.sceneNo} onChange={(event) => { const nextShot = shots.filter((shot) => shot.sceneNo === event.target.value).slice().sort((left, right) => left.number - right.number)[0]; if (nextShot && persistDocument()) setTargetShotId(nextShot.id); }} aria-label="选择场次">{sceneNumbers.map((sceneNo) => <option key={sceneNo} value={sceneNo}>场次 {sceneNo}</option>)}</select><select value={targetShot.id} disabled={busy || running || mode === "scene"} className={mode === "scene" ? "canvas-shot-select is-disabled" : "canvas-shot-select"} onChange={(event) => { if (persistDocument()) setTargetShotId(event.target.value); }} aria-label="选择镜头">{shotsInSelectedScene.map((shot) => <option key={shot.id} value={shot.id}>镜头 {shotNumberById.get(shot.id) || shot.shotIndex || 1}</option>)}</select><button type="button" disabled={running || busy} onClick={() => void runJob(generatePrompts)}>统一生成提示词</button><button type="button" className={directorDeskOpen ? "is-active" : ""} onClick={() => setDirectorDeskOpen((current) => !current)} title="打开 3D 导演台"><Box size={15} aria-hidden="true" />3D导演台</button><div className="canvas-zoom-control"><button type="button" onClick={() => setZoom((value) => Math.max(0.35, value - 0.1))} aria-label="缩小画布">−</button><span>{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => Math.min(1.8, value + 0.1))} aria-label="放大画布">＋</button></div></div></header>
+      <header className="canvas-topbar"><div className="canvas-title"><button type="button" className="canvas-back" disabled={busy || running} onClick={() => void backToStoryboard()} aria-label="返回 Auto 分镜">←</button><div><strong>镜界工作台</strong><span>{project.title} / Auto 分镜</span></div></div><div className="canvas-toolbar"><div className="canvas-segment"><button type="button" className={mode === "shot" ? "is-active" : ""} disabled={busy || running} onClick={() => { if (mode !== "shot" && persistDocument()) setMode("shot"); }}>单镜头</button><button type="button" className={mode === "scene" ? "is-active" : ""} disabled={busy || running} onClick={() => { if (mode !== "scene" && persistDocument()) setMode("scene"); }}>场景合并</button></div><select disabled={busy || running} value={targetShot.sceneNo} onChange={(event) => { const nextShot = shots.filter((shot) => shot.sceneNo === event.target.value).slice().sort((left, right) => left.number - right.number)[0]; if (nextShot && persistDocument()) setTargetShotId(nextShot.id); }} aria-label="选择场次">{sceneNumbers.map((sceneNo) => <option key={sceneNo} value={sceneNo}>场次 {sceneNo}</option>)}</select><select value={targetShot.id} disabled={busy || running || mode === "scene"} className={mode === "scene" ? "canvas-shot-select is-disabled" : "canvas-shot-select"} onChange={(event) => { if (persistDocument()) setTargetShotId(event.target.value); }} aria-label="选择镜头">{shotsInSelectedScene.map((shot) => <option key={shot.id} value={shot.id}>镜头 {shotNumberById.get(shot.id) || shot.shotIndex || 1}</option>)}</select><button type="button" disabled={running || busy} onClick={() => void runJob(generatePrompts)}>统一生成提示词</button><button type="button" disabled={running || busy} onClick={() => void runJob(runCanvas)} title="按连线执行，复用已有结果；选择生成节点可只运行该分支">{selectedNodeIds.some(id=>document.nodes.some(n=>n.id===id && (n.kind.endsWith("-generate") || n.kind==="output"))) ? "运行所选分支" : "运行画布"}</button><button type="button" className={directorDeskOpen ? "is-active" : ""} onClick={() => setDirectorDeskOpen((current) => !current)} title="打开 3D 导演台"><Box size={15} aria-hidden="true" />3D导演台</button><div className="canvas-zoom-control"><button type="button" onClick={() => setZoom((value) => Math.max(0.35, value - 0.1))} aria-label="缩小画布">−</button><span>{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => Math.min(1.8, value + 0.1))} aria-label="放大画布">＋</button></div></div></header>
       {directorDeskOpen && <div className="director-desk-overlay"><DirectorDeskEmbed /></div>}
       <main className="canvas-layout"><section className="canvas-stage-shell"><div className="canvas-stage-head"><div><span className="canvas-eyebrow">AUTO / {mode === "scene" ? "SCENE" : "SHOT"}</span><h1>{mode === "scene" ? `${targetScene?.name || "当前场景"} · 合并编辑` : `镜头 ${targetShot.number} · 精细编辑`}</h1></div><div className="canvas-status" role="status">{saveError && <button type="button" onClick={() => void flushProject()}>{saveError} · 重试</button>}{canPause && <button type="button" onClick={() => activeJob.current?.abort()}>暂停查询</button>}{notice || (connectingFrom ? "已选择输出点，请拖到另一个节点的输入点完成连线" : "右键拖动画布，左键框选对象，Ctrl + 滚轮缩放")}</div></div><div ref={canvasRef} className="canvas-stage" style={{ backgroundImage: `linear-gradient(rgba(95, 133, 160, ${minorGridAlpha}) 1px, transparent 1px), linear-gradient(90deg, rgba(95, 133, 160, ${minorGridAlpha}) 1px, transparent 1px), linear-gradient(rgba(95, 133, 160, .2) 1px, transparent 1px), linear-gradient(90deg, rgba(95, 133, 160, .2) 1px, transparent 1px)`, backgroundSize: `${gridSize}px ${gridSize}px, ${gridSize}px ${gridSize}px, ${majorGridSize}px ${majorGridSize}px, ${majorGridSize}px ${majorGridSize}px`, backgroundPosition: `${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px` }} onPointerDown={startCanvasPointer} onPointerMove={moveCanvas} onPointerUp={finishCanvasPointer} onPointerCancel={finishCanvasPointer} onPointerLeave={finishCanvasPointer} onContextMenu={handleCanvasContextMenu}><CanvasToolRail activeMenu={activeToolMenu} onToggleMenu={setActiveToolMenu} onAddNode={addToolNode} /><div className="canvas-grid" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: "0 0" }}><svg className="canvas-edges" width="3200" height="2200">{document.edges.map((edge) => { const source = document.nodes.find((node) => node.id === edge.source); const target = document.nodes.find((node) => node.id === edge.target); if (!source || !target) return null; const sourcePort = canvasNodePort(source, edge.sourcePort || "output", "output"); const targetPort = canvasNodePort(target, edge.targetPort || "input", "input"); const sourceY = source.y + ((sourcePort?.top || 50) / 100) * 150; const targetY = target.y + ((targetPort?.top || 50) / 100) * 150; return <path key={edge.id} d={`M ${source.x + 220} ${sourceY} C ${source.x + 300} ${sourceY}, ${target.x - 80} ${targetY}, ${target.x} ${targetY}`} />; })}{connectionDrag && <path className="canvas-connection-preview" d={connectionPath(connectionDrag.sourceId, connectionDrag.sourcePortId, connectionDrag.currentX, connectionDrag.currentY)} />}</svg>{document.nodes.map((node) => <AutoCanvasNodeView key={node.id} node={node} selected={selectedNodeIds.includes(node.id)} historyUrls={document.nodes.filter((item) => item.url && ((node.kind === "image" && (item.kind === "image" || item.kind === "image-generate")) || (node.kind === "video" && (item.kind === "video" || item.kind === "video-generate" || item.kind === "output")))).map((item) => item.url as string)} onSelect={(id) => { setSelectedNodeId(id); setSelectedNodeIds([id]); }} onPortClick={handlePortClick} onDragStart={startDrag} onChange={updateNode} running={running} pending={shots.some((item) => item.id === (node.shotId || targetShot.id) && item.status === "processing" && item.taskId)} onGenerateFrame={(frameType, id) => void runJob(() => generateFrame(frameType, id))} onGenerateVideo={(id) => void runJob((signal) => generateVideo(signal, id))} onRemove={(nodeId) => setDocument((current) => current ? { ...current, nodes: current.nodes.filter((item) => item.id !== nodeId), edges: current.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId) } : current)} />)}</div>{selectionBounds && <div className="canvas-selection-bounds" style={selectionBounds} />}{marquee && <div className="canvas-marquee" style={{ left: Math.min(marquee.startX, marquee.currentX), top: Math.min(marquee.startY, marquee.currentY), width: Math.abs(marquee.startX - marquee.currentX), height: Math.abs(marquee.currentY - marquee.startY) }} />}{contextMenu && <div className={`canvas-context-menu canvas-context-menu-rich ${contextMenu.x > window.innerWidth - 440 ? "opens-left" : ""}`} style={{ left: contextMenu.x, top: contextMenu.y }} ref={contextMenuRef} onPointerDown={(event) => event.stopPropagation()}><strong>添加节点</strong>{(["video", "image", "audio"] as const).map((category) => <div className={`canvas-context-submenu ${openGenerationSubmenu === category ? "is-open" : ""}`} key={category} onMouseEnter={() => setOpenGenerationSubmenu(category)} onMouseLeave={() => setOpenGenerationSubmenu((current) => current === category ? null : current)}><button type="button" className="canvas-context-submenu-trigger" aria-haspopup="true" aria-expanded={openGenerationSubmenu === category} onClick={() => setOpenGenerationSubmenu(category)}><span>{category === "video" ? "生成视频" : category === "image" ? "生成图片" : "生成音频"}</span><span className="canvas-context-submenu-arrow" aria-hidden="true">›</span></button><div className="canvas-context-submenu-panel">{generationModesForCategory(category).map((generationMode) => <button type="button" key={generationMode} onClick={() => { addToolNode(generationToolSpec(category, generationMode), { x: contextMenu.canvasX, y: contextMenu.canvasY }); setOpenGenerationSubmenu(null); }}>{CANVAS_GENERATION_MODE_LABELS[generationMode]}</button>)}</div></div>)}<div className="canvas-context-group"><span>输入 / 输出</span><button type="button" onClick={() => addToolNode({ label: "文本节点", kind: "text", toolMode: "text-input" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>插入文本</button><button type="button" onClick={() => addToolNode({ label: "图片节点", kind: "image", toolMode: "image-reference" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>插入图片</button><button type="button" onClick={() => addToolNode({ label: "视频节点", kind: "video", toolMode: "video-reference" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>插入视频</button><button type="button" onClick={() => addToolNode({ label: "镜头结果", kind: "output", toolMode: "output" }, { x: contextMenu.canvasX, y: contextMenu.canvasY })}>镜头结果</button></div></div>}</div></section><aside className="canvas-agent"><div className="canvas-agent-head"><div><strong>镜界 Agent</strong><span>{mode === "scene" ? "正在关注当前场景" : `正在关注镜头 ${targetShot.number}`}</span></div><span className="agent-online">在线</span></div><div className="canvas-agent-messages">{!messages.length && <div className="canvas-agent-empty">可以让我重写首尾帧提示词、补充动作连续性，或生成当前镜头的图片和视频。</div>}{messages.map((message) => <div key={message.id} className={`canvas-message ${message.role}`}><div>{message.content}</div></div>)}{busy && <div className="canvas-message assistant"><div className="agent-typing">正在分析当前画布...</div></div>}{pendingAction && <div className="canvas-confirm"><strong>需要确认生成操作</strong><p>{pendingAction.summary || "执行当前镜头生成操作"}</p><div><button type="button" onClick={() => setPendingAction(null)}>取消</button><button type="button" className="agent-confirm" onClick={async () => { const action = pendingAction; setPendingAction(null); await executeAction(action); }}>确认执行</button></div></div>}</div><div className="canvas-agent-compose"><textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="描述你想修改的镜头内容..." rows={3} /><button type="button" onClick={() => void sendMessage()} disabled={busy || !input.trim()} aria-label="发送">↑</button></div></aside></main>
     </div>

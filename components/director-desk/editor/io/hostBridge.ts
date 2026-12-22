@@ -128,6 +128,7 @@ function openHostSession(payload: HostSessionPayload) {
 export function postDirectorDeskCapturesToHost(
   captures: Array<{
     dataUrl: string;
+    blockingNote?: string;
     fileName?: string;
   }>
 ) {
@@ -140,10 +141,11 @@ export function postDirectorDeskCapturesToHost(
 
       return {
         dataUrl,
+        blockingNote: normalizeString(capture.blockingNote),
         fileName: normalizeString(capture.fileName) || `director-desk-capture-${index + 1}.png`,
       };
     })
-    .filter((capture): capture is { dataUrl: string; fileName: string } => Boolean(capture));
+    .filter((capture): capture is { dataUrl: string; fileName: string; blockingNote: string } => Boolean(capture));
 
   if (normalizedCaptures.length === 0) {
     return;

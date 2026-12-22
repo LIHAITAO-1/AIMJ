@@ -6,6 +6,7 @@ export const dynamic = "force-dynamic";
 
 function errorResponse(error: unknown, fallback: string) {
   const code = error instanceof Error ? error.message : "";
+  if (code === "AUTO_BATCH_CONFLICT") return NextResponse.json({ ok: false, error: "项目正在后台生成或已有新结果，请刷新后再编辑。" }, { status: 409 });
   const status = code === "INVALID_WORKSPACE_KEY" || code === "INVALID_AUTO_PROJECT" || code === "INVALID_AUTO_PROJECT_ID" ? 400
     : code === "AUTO_PROJECT_ACCESS_DENIED" ? 403
       : code === "AUTO_PROJECT_TOO_LARGE" ? 413 : 500;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { comfyPromptSubmissionError, createFlashVSRChunkRanges, workflowGraphToPrompt } from "@/lib/flashvsr";
+import { chunkInputArgs, comfyPromptSubmissionError, createFlashVSRChunkRanges, workflowGraphToPrompt } from "@/lib/flashvsr";
 
 const widget = (name: string) => ({ name });
 
@@ -88,3 +88,14 @@ describe("FlashVSR chunk planning", () => {
     expect(() => createFlashVSRChunkRanges(10, 16, 16)).toThrow(/重叠帧数/);
   });
 });
+
+  it("seeks before decoding CFR segments and counts source frames for variable rate footage", () => {
+    const range = { start: 240, end: 336, dropLeading: 16 };
+    const args = chunkInputArgs({ fps: 24, constantRate: true }, range, "source.mp4");
+    expect(args.indexOf("-ss")).toBeLessThan(args.indexOf("-i"));
+    expect(Number(args[args.indexOf("-ss") + 1])).toBe(10);
+    const variable = chunkInputArgs({ fps: 24, constantRate: false }, range, "source.mp4");
+    expect(variable).not.toContain("-ss");
+    expect(variable.join(" ")).toContain("start_frame=240:end_frame=336");
+    expect(variable[variable.indexOf("-frames:v") + 1]).toBe("96");
+  });

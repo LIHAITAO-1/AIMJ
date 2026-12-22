@@ -79,6 +79,7 @@ export interface DirectorObject {
 }
 
 export interface DirectorCameraCapture {
+  blockingNote?: string;
   id: string;
   index: number;
   name: string;

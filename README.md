@@ -56,6 +56,18 @@ node --env-file=.env.local scripts/auto-analysis-worker.mjs
 
 worker 默认连接本机 `3000` 端口，端口不同时可设置 `AUTO_ANALYSIS_WORKER_URL`。正式部署时为 Web 服务和 worker 设置相同的 `AUTO_ANALYSIS_WORKER_TOKEN`，并限制后台与生成接口的访问。密钥只放在服务端，不要提交 `.env.local` 或把密钥放到 `NEXT_PUBLIC_*`。
 
+### 后台视频队列、超分和成片导出
+
+Auto 的后台视频队列使用 PostgreSQL 保存批次状态，浏览器关闭后仍由 worker 继续处理。Web 服务和 worker 需要配置同一个 `AUTO_VIDEO_WORKER_TOKEN`，然后启动完整的 PM2 配置。
+
+`pm2 start ecosystem.config.cjs`
+
+其中包含 `aimj-auto-video-worker`。后台队列还需要可用的 PostgreSQL，worker 会按镜头顺序提交任务，并在服务重启后继续查询已经提交的任务。
+
+Auto 的「工具」页提供 FlashVSR 超分。`快速预览` 使用 FFmpeg Lanczos 放大，不经过 AI 模型，默认 2x 并限制到 4K。AI 超分会按视频分段提交到 ComfyUI，真实耗时仍取决于工作流、分辨率、显存和模型推理速度。
+
+成片导出与技术质检需要服务端安装 FFmpeg 和 ffprobe，并设置 `AUTO_MEDIA_ENABLED=true`。成片读取外部视频时，只允许站内视频代理、Vercel Blob 或列在 `AUTO_MEDIA_HOSTS` 中的 HTTPS 主机。AI 抽帧质检默认关闭，配置 `AUTO_REVIEW_API_URL`、`AUTO_REVIEW_API_KEY` 和 `AUTO_REVIEW_MODEL` 后，在制作面板中主动勾选才会调用视觉服务。
+
 ## 技术栈与开发文档
 
 - **Web**：Next.js App Router、React、TypeScript、Tailwind CSS。

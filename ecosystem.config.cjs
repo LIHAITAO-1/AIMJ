@@ -28,5 +28,14 @@ module.exports = {
         AUTO_ANALYSIS_WORKER_URL: "http://127.0.0.1:3000",
       },
     },
+    {
+      name: "aimj-auto-video-worker",
+      cwd: __dirname,
+      script: "scripts/auto-video-worker.mjs",
+      instances: 1,
+      exec_mode: "fork",
+      stop_exit_codes: [0],
+      env: { NODE_ENV: "production" },
+    },
   ],
 };
